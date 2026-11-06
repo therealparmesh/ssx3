@@ -92,6 +92,38 @@ function setup(mode) {
     }
     assert.equal(worker.Module.yieldResumesLeft, 0, 'Worker task completion must not enable synchronous refresh bursts');
   }
+  for (const mode of ['native', 'missing', 'throw']) {
+    const delayedWorker = setup(mode);
+    delayedWorker.Module.pixelProducer = {};
+    const delayed = delayedWorker.yield();
+    delayedWorker.advance(20);
+    if (mode === 'native') delayedWorker.tasks.shift().resolve();
+    else delayedWorker.deliver();
+    await delayed;
+    assert.equal(delayedWorker.Module.yieldResumesLeft, 8,
+      'A split-worker task delayed past a refresh must enable bounded catch-up without a RAF');
+    const recoveryUntil = delayedWorker.Module.yieldTaskRetryUntil;
+    for (let i = 0; i < 8; ++i) await delayedWorker.yield();
+    assert.equal(delayedWorker.immediate(), 8);
+    const recovering = delayedWorker.yield();
+    assert.equal(delayedWorker.refreshes.size, 0, 'Recovery must not restore per-slice refresh callbacks');
+    assert.equal(delayedWorker.timers.size, 1, 'Recovery races a timer against scheduler and message delivery');
+    const lateTask = mode === 'native' ? delayedWorker.tasks.shift() : null;
+    const staleTimer = [...delayedWorker.timers.values()][0];
+    delayedWorker.retry(); await recovering;
+    assert.equal(delayedWorker.Module.yieldTaskRetryUntil, recoveryUntil,
+      'A recovery timer must not keep its own mode alive');
+    if (lateTask) lateTask.reject(Error('Late split-worker rejection'));
+    else delayedWorker.deliver();
+    staleTimer(); await flush();
+    assert.equal(delayedWorker.completed(), 10, 'Late recovery callbacks must not resume twice');
+    delayedWorker.advance(251);
+    const normalAgain = delayedWorker.yield();
+    assert.equal(delayedWorker.timers.size, 0, 'Split-worker recovery must expire');
+    if (mode === 'native') delayedWorker.tasks.shift().resolve();
+    else delayedWorker.deliver();
+    await normalAgain;
+  }
   const rejectedWorker = setup('native');
   rejectedWorker.Module.pixelProducer = {};
   const workerWait = rejectedWorker.yield();

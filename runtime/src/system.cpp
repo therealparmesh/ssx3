@@ -642,15 +642,21 @@ EM_JS(void, ps2_browser_yield, (), {
             return;
         }
         Module.yieldResumesLeft = 0;
+        const began = performance.now();
         let finished = false;
         let retry;
         const finish = (stamp, recovered = false) => {
             if (finished) return;
             finished = true;
-            if (typeof stamp === 'number') {
-                Module.yieldResumeUntil = performance.now() + (recovered ? 1 : 3);
+            const now = performance.now();
+            // Split presentation has no per-slice RAF to win this race. A
+            // task delivered after a whole refresh needs the same bounded
+            // catch-up; otherwise every following slice can lose a refresh.
+            const delayedWorkerTask = Module.pixelProducer && now - began >= 1000 / 60;
+            if (typeof stamp === 'number' || delayedWorkerTask) {
+                Module.yieldResumeUntil = now + (recovered ? 1 : 3);
                 Module.yieldResumesLeft = 8;
-                if (!recovered) Module.yieldTaskRetryUntil = performance.now() + 250;
+                if (!recovered) Module.yieldTaskRetryUntil = now + 250;
             }
             if (refresh !== null) cancelAnimationFrame(refresh);
             if (retry !== undefined) clearTimeout(retry);
@@ -688,11 +694,6 @@ EM_JS(void, ps2_browser_yield, (), {
                 Module.yieldWaiters.push(finish);
                 Module.yieldPort.postMessage(0);
             } else Module.yieldNextPost = post;
-            // A refresh win identifies delayed posted tasks. Temporarily race
-            // a timer from another task source so GPU readbacks need not wait
-            // for yet another refresh. Normal task delivery stays unchanged.
-            if (!finished && retry === undefined && !Module.bufferedSurface && Module.yieldTaskRetryUntil > performance.now())
-                retry = setTimeout(() => finish(performance.now(), true), 0);
         };
         // Let the browser prioritize rendering/input between native slices.
         // A refresh still wins if task delivery is deferred during input.
@@ -700,6 +701,11 @@ EM_JS(void, ps2_browser_yield, (), {
             try { globalThis.scheduler.yield().then(finish, post); }
             catch (_) { post(); }
         } else post();
+        // A refresh win or a late split-worker task identifies delayed task
+        // delivery. Briefly race another task source on both scheduling paths.
+        // Timer wins never extend recovery, and normal yields add no timer.
+        if (!finished && !Module.bufferedSurface && Module.yieldTaskRetryUntil > performance.now())
+            retry = setTimeout(() => finish(performance.now(), true), 0);
     });
 });
 void browser_yield() { ps2_browser_yield(); }
