@@ -1,10 +1,156 @@
 # Release status
 
-The November 2 runtime at `ec0a2ba` passed fresh five-minute desktop WebGPU
-race/results checks in Chrome 156 and Firefox 158 at 60 Hz. The exact native
-build and scope are recorded below. Saved version 71 is live on the owner-private
-site with that exact runtime; historical failures below retain their original
-results and configurations.
+Version 73 is deployed privately with delayed-worker scheduling recovery and
+unmodified player HTML delivery. Local desktop qualification passes, but hosted
+audio qualification still fails. Production readiness remains **not passed**
+and native app implementation is still held. WebGL has been abandoned and is
+not a fallback.
+
+## November 6 hosted HTML integrity and remaining audio gaps
+
+The hosting layer appended 1,114 bytes of Cloudflare JavaScript Detections code
+to the prepared HTML. Player HTML responses now include
+`Cache-Control: private, no-cache, no-transform`, using Cloudflare's documented
+[origin opt-out](https://developers.cloudflare.com/cloudflare-challenges/challenge-types/javascript-detections/).
+GET and HEAD checks cover all three HTML aliases. Authentication, audience,
+isolation, disc ranges and game assets are unchanged.
+
+Saved version 73 uses Site source `c8c880bbeffa0e97a9aed74540c703533ccce439` and
+the same desktop game release recorded below. The served HTML now exactly
+matches its prepared 54,010-byte source, SHA-256
+`45408609ca022ba8a070e53fc412fb3332fc350f86a1d759e51a08a3bb6676bf`.
+The injected loader is absent. Both desktop routes, all 20 raw/gzip objects,
+33-object health readiness, isolation, disc ranges and anonymous denial (403)
+pass fresh HTTP checks. Sharing remains owner-private.
+
+Removing that workload does **not** resolve all runtime shortages:
+
+| Hosted five-minute race/results window | Fresh submissions/s | Longest submission interval | Missing PCM | Result |
+| --- | ---: | ---: | ---: | --- |
+| Chrome 156.0.8078.79 | 59.945804 | 35.850 ms | 14,272 frames / 297.3 ms | Fail |
+| Firefox 159.0 | 60.000060 | 20.020 ms | 192 frames / 4.0 ms | Fail |
+
+Both keep valid image ownership, stable heaps and passing source clocks, with
+no application errors or warnings. Firefox has zero long presentation gaps,
+but its two underfilled audio quanta still fail the unchanged zero-shortage
+gate. Its browser-recorded disc timings were read only after native measurement
+ended: 107 requests overlap the window, including a 1.596-second request,
+while presentation remains at 60 fps. Slow HTTP responses alone are therefore
+not evidence of a blocking read or the cause of frame stalls. Chromium needs
+its own timing correlation before assigning a cause.
+
+The 40 ms copy-path audio reserve and Chromium's upload inside its presentation
+callback remain investigation candidates, not proven causes. No gate was
+relaxed, no failed gameplay window was replaced by a retry, and native work has
+not started. Private evidence is retained under
+`qa/webgpu-stall-fix-2026-11-05`. No GitHub CI was run or triggered.
+
+## November 5 delayed-worker task recovery
+
+The split renderer stopped registering a refresh callback for every native work
+slice, but its recovery logic still required a refresh callback to win. A worker
+task delayed past a refresh therefore could not activate bounded catch-up or
+temporary timer recovery. The correction recognizes that delay directly and
+races the recovery timer on both scheduler and message-channel paths. Normal
+task delivery adds no timer. Recovery retains the existing eight-continuation /
+three-millisecond bound, expires after 250 ms, and cannot extend itself through
+timer wins. Existing FIFO and single-resume ownership are preserved.
+
+A regression using the actual `EM_JS` body fails before the correction and
+passes afterward for scheduler, missing API and synchronous-throw delivery.
+It covers delayed delivery, count bounds, timer recovery, late rejection and
+expiry. Queue wait, audio refill, pixel ownership, presentation, prefetch and
+priming checks also pass locally. No GitHub CI was run or triggered.
+
+The runtime source commit is `5ffe8e000d50962bfbc02e38d4f67a81e7ab8fac`.
+The new Wasm SHA-256 is
+`d14c07a1726444b0c160497d1d61386c765991647c572c3a1ec39ca1fc52803e`.
+Only `ps2web.js` and `ps2web.wasm` differ from the previously qualified raw
+release assets. The audio reserve, three-image pool, shaders and delivery gates
+are unchanged. Each browser passed all eight actual GPU fixture modes,
+including deliberate shader faults and two controlled readback failures, and
+27 keyboard/standard-gamepad checkpoints through the real worker exports.
+
+| Local five-minute race/results window | Fresh submissions/s | Longest submission interval | Missing PCM | Clock interval |
+| --- | ---: | ---: | ---: | --- |
+| Chrome 156.0.8078.79 | 60.002468 | 18.570 ms | 0 | −4.50 to +0.50 ms |
+| Firefox 159.0 | 60.000007 | 18.960 ms | 0 | −3.14 to +1.80 ms |
+
+Both reached race results, retained stable heaps and valid image ownership,
+lost/replaced no images during measurement, and produced no application errors
+or warnings. These were first qualification windows of the new runtime, with
+ordinary card/menu startup and no profiling or concurrent builds/GPU tests.
+The scope remains Linux desktop, 1280×800 DPR 1, 60 Hz and explicitly enabled
+WebGPU; physical phone testing remains outside the requested scope.
+
+The version 72 owner-private deployment used source commit
+`792f107a851f43db46ca2b437654e4e28743b943`, desktop release
+`c683778b4b76d0d799352f0d4fe57856a2d40cebe0bc01e03310a92a6924f0ab`.
+All 20 uploaded raw/gzip objects match their hashes. Post-publication HTTP
+checks confirm both desktop routes select the new release, all 33 required
+objects are ready, isolation and disc ranges work, and anonymous access is
+denied (403). Sharing remains owner-private.
+
+The first eligible hosted Chromium five-minute race/results window failed:
+59.855904 fresh submissions/s, 59.180 ms maximum interval and 35,200 missing
+audio frames (733.3 ms total at 48 kHz). Image ownership, stable heap and source
+clock checks passed, with no application errors or warnings. This is a real
+failed hosted window and is retained; local passes do not override it. Hosted
+Firefox verification was cancelled before measurement to evaluate the verified
+hosting transformation difference; no completed Firefox gameplay result was
+discarded. Version 73 results above supersede the pending hosting investigation.
+
+A separate coalesced GPU-completion experiment passed Firefox but failed
+Chromium's frame/audio gate and was withdrawn; it is absent from this release.
+Profiling windows do not replace qualification. An initial hosted automation
+window stopped at a menu and is explicitly excluded from gameplay evidence.
+Private evidence and retained failures are under
+`qa/webgpu-stall-fix-2026-11-05`; the preceding failures below remain unchanged.
+
+## November 5 desktop requalification
+
+The selected Wasm remains `92f54f9afd4cb2f4fb71b6ccadd0eda9f87f27f3794e5de6a2431d3778c02bb1`
+from runtime commit `ec0a2ba`. All 11 local release assets and 20 published
+raw/gzip desktop objects match the previously qualified bytes. The private
+deployment still serves the expected release, isolation headers and disc byte
+ranges, and rejects anonymous access.
+
+Each fresh five-minute window entered Snow Jam through ordinary menus and the
+QA card, at 1280×800 DPR 1 and 60 Hz, with WebGPU explicitly enabled. Profiling,
+concurrent builds and GPU tests were excluded from these windows.
+
+| Browser | Fresh submissions/s | Longest submission interval | Missing audio frames (48 kHz) | Gate |
+| --- | ---: | ---: | ---: | --- |
+| Chrome 156.0.8078.79 | 59.992422 | 32.310 ms | 512 | Fail |
+| Firefox 159.0 | 59.890040 | 65.660 ms | 27,840 | Fail |
+
+Both retained stable heaps, valid image ownership, zero image replacements
+during measurement, passing source-clock checks and no application errors or
+warnings. The unchanged gate requires no missing audio and a maximum successful
+submission interval of 25 ms; the averages above do not override these failures.
+
+Asset-free checks passed locally: 30 browser source commands, 20 native CTest
+tests and 14 Wasm compile/execute commands. Actual GPU fixtures passed all eight
+modes in each browser, including four deliberate shader faults and readback
+failure recovery. No GitHub CI was run or triggered.
+
+Both browsers also passed 27 keyboard and standard-gamepad checkpoints through
+the production polling path and real native worker exports. These cover two
+controllers, axes and trigger pressure, disconnect/reconnect, API denial and
+recovery, hidden-tab pause, neutral input and resume ordering. The real browser
+Gamepad API was checked before installing simulated controller snapshots;
+physical controller hardware was not tested.
+
+A separate 120-second Firefox timing diagnostic reproduced the shortage. Its
+producer queue drained during a burst of delayed GPU mappings (read maps up to
+34.38 ms), while presentation callbacks also arrived late. This narrows the
+investigation; it does not establish a root cause or qualify a fix. Diagnostic
+timings do not replace either failed five-minute baseline. Private evidence is
+retained under `qa/webgpu-production-audit-2026-11-05`.
+
+Saved version 71 remains on the owner-private site. No deployment or runtime
+change was made during this audit. The November 2 successful results below
+remain historical evidence for their exact browser versions and configurations.
 
 ## November 2 split-renderer scheduling correction
 
@@ -81,7 +227,7 @@ progression. Physical phone testing is outside the requested release scope.
 
 The preceding `webgpu-v70` desktop checkpoint is described in
 [its release notes](webgpu-v70.md). The version 71 correction above updates the
-desktop WebGPU runtime. WebGL work remains separate.
+desktop WebGPU runtime. WebGL work was subsequently abandoned on November 5.
 
 The release target is now the WebGPU player with keyboard and standard browser
 gamepad support. The owner explicitly selected one graphics backend and removed
