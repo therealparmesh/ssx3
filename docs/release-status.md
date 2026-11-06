@@ -1,10 +1,83 @@
 # Release status
 
-Version 73 is deployed privately with delayed-worker scheduling recovery and
-unmodified player HTML delivery. Local desktop qualification passes, but hosted
-audio qualification still fails. Production readiness remains **not passed**
-and native app implementation is still held. WebGL has been abandoned and is
-not a fallback.
+Version 74 is deployed privately with the split renderer's audio reserve raised
+from 40 to 64 ms to match buffered presentation. Candidate windows pass in both
+browsers, and both pass all 27 keyboard/gamepad checkpoints. The deployed
+runtime now passes the unchanged desktop release gate in both browsers.
+Native work may proceed. These desktop checks do not certify physical phones,
+controllers, display/audio output or complete campaign coverage. WebGL remains
+abandoned.
+
+## November 6 split-renderer audio reserve
+
+The three-image split renderer now receives the same 3,072-frame (64 ms) audio
+target as direct buffered presentation. Legacy copying retains 1,920 frames
+(40 ms). Conversion and native field pacing share the selected target. This
+adds 24 ms to the split path's target; ring capacity, video buffering, shaders,
+controller mappings and readiness thresholds are unchanged. Native tests cover
+all four path combinations, reserve boundaries, acknowledged pauses and the
+post-resume budget. Negative controls reject a missing split-path reserve, an
+80 ms pacing ceiling and both earlier pause/resume regressions. Refill checks
+and 59 source-clock checks against four native PCM fixtures pass.
+
+Runtime source is `9f7ac3441756a03ec0745648c9b1ad637cf9231e`. The Wasm SHA-256 is
+`5c55f82db79b24c67d07f28a09f044d823be1fdb926a70db34deec7c01a74c47`.
+The temporary test overlay exposed two delivery errors: worker response
+isolation headers were missing, and page interception left nested CPU workers
+on the previous JavaScript. Asset-free tests reproduce both problems. Supplying
+identical runtime JavaScript to the parent and nested workers reaches normal
+startup. An optional request-type diagnostic also required removal for
+Firefox's automation protocol. Failed startup attempts are retained; none
+started a gameplay measurement.
+
+| Five-minute hosted-traffic candidate | Fresh submissions/s | Maximum interval | Missing PCM |
+| --- | ---: | ---: | ---: |
+| Chromium 156.0.8078.79 | 60.002528 | 20.715 ms | 0 |
+| Firefox 159.0 | 60.000035 | 18.780 ms | 0 |
+
+Both runs entered an actual Snow Jam race through menus and a QA card. The
+published root and disc were used with only matching compiled JS/Wasm supplied
+by the harness. Profiling was disabled. Both pass unchanged image ownership,
+heap stability and source-clock gates, with no native disc waits during the
+window and no application errors/warnings. All 27 keyboard/standard-gamepad
+checks pass independently in each browser through actual native exports.
+Physical controller/phone/display/audio timing and whole-game coverage are not
+claimed by these desktop tests. Candidate results do not replace qualification
+of the actual published artifact.
+
+Private saved version 74 uses Site source
+`e4f45b3eb649156c685bdd383999db3880b95314`, deployment
+`appgdep_6aed8b2987a08191985c5f8a83a5e51c`, and immutable desktop release
+`4a5abd266cedbffe24d57588b0edf3c55821452a6454151038acc5b13aefed05`.
+All 20 raw/gzip object hashes, isolation headers, 33-object health readiness,
+both desktop browser routes, disc ranges and anonymous denial (403) pass HTTP
+checks. The served 54,010-byte HTML matches its prepared source exactly, SHA-256
+`c3c1dd25dc89fde9a310ce61a8a45771462b35ab5499aae504b49bb863c6e96a`.
+Owner-only access and `no-transform` delivery remain in place. The previous
+release remains available as fallback. No GitHub CI was run or triggered;
+Sites source was synchronized to its Cloudflare artifact repository.
+
+Actual published-runtime checks also pass, without replacement JS/Wasm or
+CPU-worker overrides:
+
+| Published v74 five-minute race/results window | Fresh submissions/s | Maximum interval | Missing PCM |
+| --- | ---: | ---: | ---: |
+| Chromium 156.0.8078.79 | 60.002589 | 19.430 ms | 0 |
+| Firefox 159.0 | 60.000071 | 18.720 ms | 0 |
+
+An independent per-invariant audit checks the actual published release ID,
+measurement duration, submission rate/gaps, ownership, PCM consumption, full
+source-clock bounds, stable heap/pool/replacement counts, active audio target,
+secure Gamepad API and page isolation. All pass. Both finish the race and keep
+zero native disc waits during the measured window. Source-clock difference
+bounds are −7.43..−1.90 ms in Chromium and +0.63..+6.04 ms in Firefox. The
+322,174,976-byte Wasm heap and three-image pool remain stable. No failed v74 gameplay
+window was replaced by a retry.
+
+The desktop WebGPU gate is closed; the native app deliverable remains open.
+Evidence and the per-invariant audit are retained in
+`qa/webgpu-audio-reserve-2026-11-06/published-release-gate.json`, with race
+windows under `qa/webgpu-stall-fix-2026-11-05`.
 
 ## November 6 unpublished timing diagnostics
 
