@@ -26,10 +26,10 @@ void audio_test_sleep(unsigned microseconds) {
 void expect(bool condition, const char *message) {
     if (!condition) { std::fprintf(stderr, "%s\n", message); std::exit(1); }
 }
-void test_budget(bool surface) {
+void test_budget(bool surface, bool split) {
     using namespace std::chrono_literals;
-    configure_audio_reserve(surface);
-    const unsigned target = surface ? 3072 : 1920;
+    configure_audio_reserve(surface, split);
+    const unsigned target = (surface || split) ? 3072 : 1920;
     expect(g_audio_target_frames == target, "Wrong presentation-path reserve");
     g_audio.write = target + 48; g_audio.read = 0; g_audio.active = 1;
     g_paused = false; sleeps = 0;
@@ -44,9 +44,9 @@ void test_budget(bool surface) {
     expect(work.wait_for(3s) == std::future_status::ready, "Reserve boundary did not release pacing");
     work.get();
 }
-void test_pause(bool drain_while_paused, bool surface) {
+void test_pause(bool drain_while_paused, bool surface, bool split) {
     using namespace std::chrono_literals;
-    configure_audio_reserve(surface);
+    configure_audio_reserve(surface, split);
     g_audio.write = 5000; g_audio.read = 0; g_audio.active = 1;
     g_paused = false; g_pause_request = 0; g_pause_acknowledged = 0; sleeps = 0;
     g_next_frame = 123;
@@ -75,10 +75,10 @@ void test_pause(bool drain_while_paused, bool surface) {
     expect(g_next_frame == 0, "Audio pacing retained a wall-clock deadline");
 }
 int main() {
-    for (bool surface : {false, true}) {
-        test_budget(surface);
-        test_pause(false, surface);
-        test_pause(true, surface);
+    for (bool surface : {false, true}) for (bool split : {false, true}) {
+        test_budget(surface, split);
+        test_pause(false, surface, split);
+        test_pause(true, surface, split);
     }
-    std::puts("Native audio pacing: copy40ms/surface64ms reserve boundaries, pause acknowledgement, frozen field, and post-resume budget passed.");
+    std::puts("Native audio pacing: legacy-copy40ms/surface64ms/split64ms reserve boundaries, pause acknowledgement, frozen field, and post-resume budget passed.");
 }

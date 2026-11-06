@@ -453,12 +453,14 @@ void wait_while_paused() {
     g_pause_acknowledged.store(0);
 }
 
-void configure_audio_reserve(bool surface) {
+void configure_audio_reserve(bool surface, bool split_presenter) {
     // GPU presentation waits before acknowledging its GS field. Cover its
     // 40 ms pacing gate, a refresh, and packet/phase margin while the queue
-    // waits for capacity. Copying acknowledges first and can refill sooner.
-    // This is selected once, before starting either emulation worker.
-    g_audio_target_frames = surface ? 3072.0 : 1920.0;
+    // waits for capacity. Split presentation also buffers three images, so
+    // it needs the same reserve even though it acknowledges copies earlier.
+    // The legacy copy path keeps its smaller reserve. Select this once,
+    // before starting either emulation worker.
+    g_audio_target_frames = (surface || split_presenter) ? 3072.0 : 1920.0;
 }
 
 void push_audio(const std::int16_t *samples, std::size_t frames) {
@@ -727,7 +729,7 @@ int main(int argc, char **argv) {
         surface = ps2::attach_window(target);
     }
     copy = copy || (!surface && !no_surface);
-    configure_audio_reserve(surface);
+    configure_audio_reserve(surface, EM_ASM_INT({ return Module.pixelProducer ? 1 : 0; }) != 0);
     std::fprintf(stderr, "[web] %s\n", surface ? "presenting through WebGPU" : copy ? "presenting through a 2D canvas copy" : "not presenting");
 
     ps2::start_render_thread();

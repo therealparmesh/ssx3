@@ -27,6 +27,8 @@ def fragment(text):
     return (wait + '\n' + reserve + '\n' + queue + '\n' + pace).replace('usleep(', 'audio_test_sleep(')
 
 variants = [('current', source, None),
+            ('missing-split-reserve', source.replace('(surface || split_presenter)', 'surface'),
+             'Wrong presentation-path reserve'),
             ('fixed-80ms-ceiling', source.replace(fixed, fixed.replace('g_audio_target_frames / 48.0', '80.0')),
              'Configured audio reserve bypassed'),
             ('old-pause-escape', source.replace(fixed, old), 'Pause escaped without acknowledgement'),
@@ -48,4 +50,4 @@ with tempfile.TemporaryDirectory(prefix='ps2-audio-pacing-') as temp:
         else:
             assert result.returncode == 0, result.stderr
             print(result.stdout.strip())
-print('Native pacing negative controls: fixed80ms ceiling, pause escape and skipped resume budget rejected.')
+print('Native pacing negative controls: missing split reserve, fixed80ms ceiling, pause escape and skipped resume budget rejected.')
