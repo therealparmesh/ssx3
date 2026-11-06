@@ -29,6 +29,8 @@ void post_main(int);
 void post_main(const char *) {}
 #define MAIN_THREAD_ASYNC_EM_ASM(code,...) post_main(__VA_ARGS__)
 namespace ps2 { void wake_render_thread() {} void halt(const char *s) { throw std::runtime_error(s); } }
+double qa_wait_clock = 0.0;
+double emscripten_get_now() { return qa_wait_clock; }
 void usleep(unsigned) {}
 void emscripten_futex_wait(void *,unsigned,double);
 void ps2web_fetch(const char *,double,int,void *,std::atomic<std::uint32_t> *);

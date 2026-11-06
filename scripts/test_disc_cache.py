@@ -40,13 +40,19 @@ namespace ps2 {
 void wake_render_thread() {}
 void halt(const char *message) { throw std::runtime_error(message); }
 }
+double qa_wait_clock = 0.0;
+double emscripten_get_now() { return qa_wait_clock; }
 void usleep(unsigned) {}
 void emscripten_futex_wait(void *, unsigned, double);
 '''
 tests = r'''
 unsigned fetch_waits = 0;
+bool qa_spurious_wake = false;
 void emscripten_futex_wait(void *address, unsigned, double) {
     ++fetch_waits;
+    if (g_disc_wait_active.load() != 1) throw std::runtime_error("Blocked wait must be observable before it returns");
+    if (qa_spurious_wake) { qa_spurious_wake = false; qa_wait_clock += 2.0; return; }
+    qa_wait_clock += 12.5;
     for (auto &slot : g_slots) if (&slot.state == address) {
         if (!slot.data) slot.data = new std::uint8_t[kChunk];
         std::memset(slot.data, static_cast<unsigned char>(slot.index), slot.size);
@@ -159,6 +165,24 @@ int main() {
             ++failures;
             break;
         }
+    }
+    // Measure native blocking, not speculative background requests or hits.
+    fill_cache(kReady);
+    const auto before_count = g_disc_wait_count.load();
+    const auto before_us = g_disc_wait_us.load();
+    std::uint8_t cold = 0;
+    qa_spurious_wake = true;
+    if (read_disc(1500ull * kChunk + 11, &cold, 1) != 1 || cold != static_cast<std::uint8_t>(1500) ||
+        g_disc_wait_count.load() != before_count + 1 || g_disc_wait_us.load() != before_us + 14500 ||
+        g_disc_max_wait_us.load() != 14500 || g_disc_wait_active.load() != 0 ||
+        g_disc_wait_ended.load() - g_disc_wait_started.load() != 14.5) {
+        std::fputs("FAIL: blocked disc wait metrics do not describe the actual cold read\n", stderr);
+        ++failures;
+    }
+    if (!disc_ready(1500ull * kChunk + 11, 1) || read_disc(1500ull * kChunk + 11, &cold, 1) != 1 ||
+        g_disc_wait_count.load() != before_count + 1 || g_disc_wait_us.load() != before_us + 14500) {
+        std::fputs("FAIL: ready/cache-hit reads changed blocked-wait metrics\n", stderr);
+        ++failures;
     }
     for (auto &slot : g_slots) delete[] slot.data;
     if (failures) return 1;

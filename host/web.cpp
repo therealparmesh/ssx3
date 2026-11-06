@@ -286,6 +286,11 @@ double g_audio_target_frames = 1920.0;
 std::atomic<bool> g_paused{false};
 std::atomic<std::uint32_t> g_pause_request{0}, g_pause_acknowledged{0};
 Slot g_slots[kSlots];
+// Read-only diagnostics distinguish a native disc wait from background HTTP.
+// Cache hits take no timestamps and update no counters.
+std::atomic<std::uint64_t> g_disc_wait_count{0}, g_disc_wait_us{0}, g_disc_max_wait_us{0};
+std::atomic<std::uint32_t> g_disc_wait_active{0};
+std::atomic<double> g_disc_wait_started{0.0}, g_disc_wait_ended{0.0};
 std::uint64_t g_disc_size = 0, g_use_clock = 0, g_last_chunk = ~0ull, g_run = 0;
 char *g_disc_url = nullptr;
 char *g_state_url = nullptr;
@@ -361,8 +366,24 @@ const Slot *chunk(std::uint64_t index, std::uint64_t keep_first, std::uint64_t k
     // prefetch allocates other slots, until read_disc has copied its bytes.
     read_ahead(std::max(index, g_last_chunk), s, keep_first, keep_last);
     while (s) {
-        for (std::uint32_t state = s->state.load(); state != kReady && state != kFailed; state = s->state.load())
-            emscripten_futex_wait(&s->state, state, INFINITY);
+        std::uint32_t state = s->state.load();
+        if (state != kReady && state != kFailed) {
+            const double began = emscripten_get_now();
+            g_disc_wait_started.store(began);
+            g_disc_wait_active.fetch_add(1);
+            g_disc_wait_count.fetch_add(1);
+            do {
+                emscripten_futex_wait(&s->state, state, INFINITY);
+                state = s->state.load();
+            } while (state != kReady && state != kFailed);
+            const double ended = emscripten_get_now();
+            const auto elapsed = static_cast<std::uint64_t>(std::max(0.0, ended - began) * 1000.0);
+            g_disc_wait_us.fetch_add(elapsed);
+            auto maximum = g_disc_max_wait_us.load();
+            while (elapsed > maximum && !g_disc_max_wait_us.compare_exchange_weak(maximum, elapsed)) {}
+            g_disc_wait_ended.store(ended);
+            g_disc_wait_active.fetch_sub(1);
+        }
         if (s->state.load() == kReady) {
             s->used = ++g_use_clock;
             return s;
@@ -618,6 +639,18 @@ extern "C" EMSCRIPTEN_KEEPALIVE void ps2web_resize(int width, int height) {
     ps2::resize_window(static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height));
 }
 
+// Independent samples; callers must not treat these fields as one snapshot.
+extern "C" EMSCRIPTEN_KEEPALIVE double ps2web_disc_wait_stats(int which) {
+    switch (which) {
+    case 0: return static_cast<double>(g_disc_wait_count.load());
+    case 1: return static_cast<double>(g_disc_wait_us.load()) / 1000.0;
+    case 2: return static_cast<double>(g_disc_max_wait_us.load()) / 1000.0;
+    case 3: return static_cast<double>(g_disc_wait_active.load());
+    case 4: return g_disc_wait_started.load();
+    case 5: return g_disc_wait_ended.load();
+    default: return 0.0;
+    }
+}
 extern "C" EMSCRIPTEN_KEEPALIVE double ps2web_gpu_ms() { return ps2::gpu_busy_ms(); }
 extern "C" EMSCRIPTEN_KEEPALIVE double ps2web_frames() { return static_cast<double>(ps2::frames_run()); }
 extern "C" EMSCRIPTEN_KEEPALIVE double ps2web_primitives() { return static_cast<double>(ps2::primitives_drawn()); }

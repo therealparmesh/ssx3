@@ -6,6 +6,47 @@ audio qualification still fails. Production readiness remains **not passed**
 and native app implementation is still held. WebGL has been abandoned and is
 not a fallback.
 
+## November 6 unpublished timing diagnostics
+
+Preparing Chromium uploads between refreshes, while retaining its aligned
+buffer-copy path, passes real GPU pixel/lifecycle checks in both browsers
+(six checks each). The expanded ownership test fails against the previous
+Chromium scheduling and passes for the candidate. This does not qualify the
+candidate: its local five-minute race records 59.932394 submissions/s, a
+50.105 ms maximum gap and 17,120 missing PCM frames (356.7 ms). Nineteen long
+presentation gaps cluster within approximately 1.1 seconds. The test controller
+keeps its one-second heartbeat within 1,003 ms. The candidate was withdrawn
+from runtime source and retained only as a private QA patch; it is not deployed.
+This does not establish that upload preparation caused the interruption.
+
+The host now exposes read-only `ps2web_disc_wait_stats(which)` diagnostics:
+0 = native wait count, 1 = total blocked ms, 2 = maximum blocked ms,
+3 = active waits, 4/5 = most recent wait start/end clock readings. Fields are
+independent samples. Ready cache hits take no timestamps or counter updates;
+background fetches alone do not count as blocked reads. Actual C++ cache tests
+cover a cold read, a spurious futex wake, exact accumulated duration, active
+wait visibility and cache-hit exclusion, alongside existing prefetch and retry
+checks. A separate Wasm build compiles successfully. These diagnostics are
+not deployed and change no disc readiness, fetch, retry or pacing policy.
+
+A two-minute local timing diagnostic using the original presenter records
+59.994529 submissions/s, a 33.850 ms maximum gap and zero missing PCM. Native
+wait count and duration remain unchanged throughout that window (four startup
+waits totaling 7.553 ms, longest 2.704 ms). Thus those measured frame gaps do
+not require native disc blocking. A roughly 30 ms GPU readback completion and
+late presenter callbacks were observed; this does not yet isolate the cause.
+Profiling is enabled, so this run is diagnostic evidence, not qualification.
+An authenticated hosted test with a temporary JS/Wasm telemetry overlay timed
+out during startup before any race window. Its failure and screenshot are
+retained separately; it neither qualifies the overlay nor establishes a new
+failure of the unchanged published release. Verify worker asset delivery before
+using that overlay again. The published runtime remains version 73.
+
+Evidence is retained in `qa/webgpu-upload-preparation-2026-11-06`, with game
+windows under `qa/webgpu-stall-fix-2026-11-05`. The published version, readiness
+gates, WebGL abandonment and conditional native scope are unchanged. No
+GitHub CI was run or triggered.
+
 ## November 6 hosted HTML integrity and remaining audio gaps
 
 The hosting layer appended 1,114 bytes of Cloudflare JavaScript Detections code
