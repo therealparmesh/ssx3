@@ -55,3 +55,9 @@ The private hosted check must also verify authentication on every asset,
 COOP/COEP, Wasm/JavaScript MIME types, exact asset hashes and range responses.
 Any change to game data or rendering invalidates inherited gameplay assumptions;
 retain failures and investigate them before publishing.
+
+The private compact release verifies all 20 raw/compressed runtime objects by
+SHA-256, pins its pack URL by payload SHA-256, rejects anonymous requests and
+removes the hosted ISO. Release identity includes both compressed and raw bytes.
+Hosted controller automation must record Cloudflare cookie-domain notifications
+separately from application errors; retain every original failing check.

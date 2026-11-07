@@ -86,7 +86,7 @@ Generic recompiler flags are available from the tools’ `--help` output. See [U
 
 ## Compact game assets (candidate)
 
-The ISO is a local build input, not the planned hosted artifact:
+The ISO is a local build input. Private hosting uses the compact pack:
 
 ```sh
 python3 scripts/pack_game_assets.py games/ssx3/disc.iso build/assets/game-assets.pack
