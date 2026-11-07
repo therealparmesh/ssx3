@@ -327,12 +327,12 @@ const delay = (ms) => new Promise((r) => setTimeout(r, ms));
   );
   console.log("PASS", kind, checks.length, "native controller checks");
 })()
-  .catch((e) => {
+  .catch(async (e) => {
     console.error(e);
     fs.writeFileSync(
       out + "/failure.json",
       JSON.stringify(
-        { error: e.message, nativeGamepad, checks, errors, warnings },
+        { error: e.message, player: page ? await page.evaluate(() => ({ help: document.getElementById('help')?.textContent, status: document.getElementById('status')?.textContent, failed: !!globalThis.Module?.failed })).catch(() => null) : null, nativeGamepad, checks, errors, warnings },
         null,
         2,
       ),

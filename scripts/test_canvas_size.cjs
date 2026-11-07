@@ -34,7 +34,7 @@ for (const worker of [false, true]) for (const running of [false, true]) {
   const Module = { running, offscreenTransferred: worker, _ps2web_resize: (...args) => resizes.push(args) };
   const context = vm.createContext({ canvas, Module, window: {}, document: {
     getElementById(id) { assert.equal(id, 'bar'); return { getBoundingClientRect: () => ({ height: 47 }) }; },
-    body: { style: { setProperty: (...args) => properties.push(args) } },
+    body: { style: { getPropertyValue: name => properties.findLast(p => p[0] === name)?.[1] || '', setProperty: (...args) => properties.push(args) } },
   } });
   vm.runInContext(source, context);
   for (const [cssWidth, cssHeight, dpr, expectedWidth, expectedHeight] of cases) {
@@ -46,9 +46,10 @@ for (const worker of [false, true]) for (const running of [false, true]) {
     assert.deepEqual(properties.at(-1), ['--toolbar-height', '47px']);
     if (worker || running) assert.deepEqual(resizes.at(-1), dimensions);
     else assert.equal(resizes.length, 0, 'A direct runtime must not be called before startup');
-    const count = resizes.length;
+    const count = resizes.length, propertyCount = properties.length;
     context.fitCanvas();
     assert.equal(resizes.length, count, 'An unchanged display must not trigger another native resize');
+    assert.equal(properties.length, propertyCount, 'An unchanged toolbar must not invalidate layout');
     ++checked;
   }
 }

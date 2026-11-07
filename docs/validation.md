@@ -32,6 +32,7 @@ WebGPU enabled and a compatible graphics adapter.
 ```sh
 SSX3_TEST_URL=http://127.0.0.1:8620/ node scripts/test_browser_gamepad.cjs chrome
 SSX3_TEST_URL=http://127.0.0.1:8620/ node scripts/test_browser_gamepad.cjs firefox
+SSX3_TEST_URL=http://127.0.0.1:8620/ node scripts/test_browser_layout.cjs
 node scripts/test_canvas_size.cjs
 node scripts/test_input_resume.cjs
 node scripts/test_disc_fetch.cjs
@@ -43,7 +44,10 @@ node scripts/test_pixel_presenter_browser.cjs firefox
 `CHROMIUM_EXECUTABLE`, `FIREFOX_EXECUTABLE` and `SSX3_TEST_OUTPUT` select browser
 paths and evidence output. The integration scripts explicitly enable Linux
 WebGPU where needed; they do not prove stock-browser or physical-device support.
-Standalone presenter tests need no game assets.
+Standalone presenter tests need no game assets. The Chromium layout check uses
+emulated touch viewports from 320×568 to 768×1024, actual touch scrolling and
+native input observation across rotation/cancellation; it also checks keyboard
+startup and unchanged controller labels during play.
 
 For a release, exercise real gameplay, keyboard/controller reconnect, pause and
 focus changes, audio interruption, memory-card persistence/import/export,

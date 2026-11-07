@@ -30,10 +30,10 @@ function fixture() {
   const pads = [], nativePads = {}, nativePressure = {}, connected = {}, resumes = [], notes = [];
   const elements = new Map(), windowEvents = new Map(), documentEvents = new Map(), audioEvents = new Map(), audioRequests = [];
   let blocked = false, clock = 0, pauseReady = true, nativePaused = true;
-  const calls = [], wakeChanges = [];
+  const calls = [], wakeChanges = [], orientationEvents = new Map();
   const element = id => {
     if (!elements.has(id)) elements.set(id, { hidden: false, open: false, disabled: false,
-      listeners: new Map(), addEventListener(type, fn) { this.listeners.set(type, fn); } });
+      classList: { toggle() {} }, listeners: new Map(), addEventListener(type, fn) { this.listeners.set(type, fn); } });
     return elements.get(id);
   };
   const Module = { running: true, paused: true, failed: false,
@@ -54,6 +54,8 @@ function fixture() {
     window: { addEventListener(type, fn) { windowEvents.set(type, fn); } },
     navigator: { getGamepads() { if (blocked) throw Error('Controller access denied'); return pads; } },
     performance: { now: () => ++clock },
+    matchMedia: () => ({ addEventListener(type, fn) { orientationEvents.set(type, fn); } }),
+    fitCanvas() {},
     audio: { state: 'suspended',
       resume: () => new Promise((resolve, reject) => { audioRequests.push({ resolve, reject }); }),
       suspend() { this.state = 'suspended'; return Promise.resolve(); },
@@ -84,6 +86,7 @@ function fixture() {
     unblock() { blocked = false; },
     blur() { windowEvents.get('blur')(); },
     focus() { windowEvents.get('focus')(); },
+    rotate() { orientationEvents.get('change')(); },
     key(code, down = true) {
       windowEvents.get(down ? 'keydown' : 'keyup')({ code, target: { closest: () => false }, preventDefault() {} });
     },
@@ -112,6 +115,20 @@ async function resume(f) {
 }
 
 (async () => {
+  {
+    const f = fixture();
+    f.context.touchPad.buttons = 0x4000;
+    f.context.fingers.set(1, { kind: 'button' });
+    f.play();
+    assert.equal(f.nativePads[0][0], 0x4000);
+    f.setPauseReady(false);
+    f.rotate();
+    assert(f.Module.paused, 'Rotation with a held touch pauses first');
+    assert.equal(f.nativePads[0][0], 0x4000, 'Do not release a charged jump before the native pause acknowledgement');
+    f.setPauseReady(true); f.poll();
+    assert.deepEqual(f.nativePads[0], [0, 128, 128, 128, 128]);
+    assert.equal(f.context.fingers.size, 0);
+  }
   {
     const f = fixture(); f.play(); f.pause();
     assert.equal(f.wakeChanges.at(-1), false);
@@ -389,5 +406,5 @@ async function resume(f) {
       'A failed player must not dispatch later input');
     assert.equal(f.start.textContent, 'Reload player');
   }
-  console.log('Input channels and pause/resume: 33 regression scenarios passed');
+  console.log('Input channels and pause/resume: 34 regression scenarios passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });

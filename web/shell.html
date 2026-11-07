@@ -2,41 +2,51 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>SSX 3</title>
 <link rel="icon" href="data:,">
 <style>
-  :root { color-scheme: dark; }
-  html, body { margin: 0; height: 100%; background: #0b0b0d; color: #d8d8dc; font: 13px system-ui, sans-serif; }
-  body { display: flex; flex-direction: column; height: 100dvh; }
+  :root { color-scheme: dark; --accent: #9bf4dc; --muted: #a4afbd; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #080d12; color: #eef3f8; font: 13px system-ui, sans-serif; }
+  body { display: flex; flex-direction: column; height: 100dvh; overflow: hidden; }
   #stage { flex: 1; display: flex; align-items: center; justify-content: center; min-height: 0; }
-  canvas { width: 100%; height: 100%; display: block; background: #000; }
-  #bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 6px max(12px, env(safe-area-inset-right)) 6px max(12px, env(safe-area-inset-left)); background: #141418; border-top: 1px solid #222; }
+  canvas { touch-action: none; width: 100%; height: 100%; display: block; background: #000; }
+  #bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px max(12px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)); background: #10171f; border-top: 1px solid #25303d; }
   #status { flex: 1; min-width: 100px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #stats { font-variant-numeric: tabular-nums; color: #9ad; }
   #settings { position: relative; }
-  #settings summary { padding: 6px 10px; border-radius: 4px; background: #2a3a55; cursor: pointer; }
-  #settings-menu { position: absolute; z-index: 6; right: 0; bottom: calc(100% + 12px); display: grid; gap: 10px; min-width: 190px; max-width: calc(100vw - 24px); max-height: calc(100dvh - 100px); overflow-y: auto; overscroll-behavior: contain; padding: 14px; border: 1px solid #34405a; border-radius: 8px; background: #141418; box-shadow: 0 6px 30px #0008; }
+  #settings summary { padding: 9px 12px; border: 1px solid #344353; border-radius: 8px; background: #1b2937; cursor: pointer; }
+  #settings-menu { position: absolute; z-index: 6; right: 0; bottom: calc(100% + 12px); display: grid; gap: 10px; width: 280px; max-width: calc(100vw - 24px); max-height: calc(100dvh - var(--toolbar-height, 60px) - 24px); overflow-y: auto; overscroll-behavior: contain; padding: 20px; border: 1px solid #344353; border-radius: 14px; background: #10171f; box-shadow: 0 6px 30px #0008; }
   #settings-menu label { display: grid; gap: 4px; }
   #save-status { margin: 0; max-width: 240px; line-height: 1.4; color: #aab4c4; }
   #save-status.error { color: #e8c37a; }
-  select { background: #2a3a55; color: #fff; border: 0; padding: 5px 8px; border-radius: 4px; }
-  button { background: #2a3a55; color: #fff; border: 0; padding: 6px 14px; border-radius: 4px; cursor: pointer; }
+  select { width: 100%; min-height: 40px; background: #1b2937; color: #fff; border: 1px solid #344353; padding: 8px 10px; border-radius: 8px; font: inherit; }
+  button { background: #1b2937; color: #eef3f8; border: 1px solid #344353; padding: 9px 14px; border-radius: 8px; cursor: pointer; font: inherit; font-weight: 600; }
+  button:hover, #settings summary:hover { background: #273b4b; }
+  :is(button,select,summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
   button:disabled { opacity: .55; cursor: default; }
-  #overlay { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.6); padding: 16px; }
+  #overlay { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: #05090ed9; padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); }
   #overlay { z-index: 5; }
   #overlay[hidden], button[hidden] { display: none; }
-  #panel { display: flex; flex-direction: column; align-items: center; gap: 14px; max-width: 520px; max-height: calc(100dvh - 32px); overflow-y: auto; text-align: center; }
-  #panel h1 { margin: 0; font-size: 48px; font-style: italic; letter-spacing: -2px; }
+  #panel { display: flex; flex-direction: column; align-items: center; gap: 20px; width: min(560px, 100%); max-height: 100%; overflow-y: auto; overscroll-behavior: contain; padding: 36px; text-align: center; background: #101923; border: 1px solid #2c3b4b; border-radius: 20px; box-shadow: 0 24px 80px #0008; }
+  #panel > * { flex-shrink: 0; }
+  .eyebrow { color: var(--accent); font-size: 11px; font-weight: 700; letter-spacing: .16em; text-transform: uppercase; }
+  #panel h1 { margin: 0; font-size: clamp(48px, 10vw, 76px); font-weight: 900; font-style: italic; letter-spacing: -4px; line-height: 1; }
   #panel p { margin: 0; line-height: 1.5; }
   #instructions { color: #c4c9d3; }
   body.touch .keyboard-help { display: none; }
-  #prototype { color: #e8c37a; }
+  #platform-note, .controller-status { color: var(--muted); font-size: 12px; line-height: 1.5; }
+  .controller-status.connected { color: var(--accent); }
+  .panel-actions { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; width: 100%; }
+  #start { min-width: 180px; min-height: 46px; background: var(--accent); border-color: var(--accent); color: #0a201c; }
+  #start:hover { background: #bdfae9; }
+  kbd { font: 11px ui-monospace, monospace; color: #eef3f8; border: 1px solid #425264; border-radius: 4px; padding: 1px 4px; white-space: nowrap; }
   #affiliation { max-width: 46ch; color: #929ba9; font-size: 11px; }
   #help { margin: 0; line-height: 1.5; color: #e8c37a; }
   .controls { display: none; }
-  body.touch { overscroll-behavior: none; touch-action: none; -webkit-user-select: none; user-select: none; }
-  body.touch #stage { flex: none; width: 100%; aspect-ratio: 4 / 3; max-height: 60vh; }
+  body.touch { overscroll-behavior: none; touch-action: pan-y; -webkit-user-select: none; user-select: none; }
+  body.touch #stage { touch-action: none; flex: none; width: 100%; aspect-ratio: 4 / 3; max-height: 60vh; }
   body.touch.wide #stage { aspect-ratio: 16 / 9; }
   body.touch .controls {
     flex: 1; display: grid; grid-template-columns: 1fr 1fr; grid-template-areas: "mid mid" "left right";
@@ -84,7 +94,12 @@
   body.fullscreen #exit-fullscreen { display: block; }
   body.fullscreen.touch #exit-fullscreen { left: 50%; right: auto; transform: translateX(-50%); background: rgba(15, 20, 30, .85); color: #fff; opacity: 1; }
   @media (max-width: 720px) {
-    #status { flex-basis: calc(100% - 100px); }
+    #status { flex-basis: calc(100% - 100px); min-width: 0; }
+    #panel { padding: 24px; gap: 16px; border-radius: 16px; }
+    body.touch #bar button, body.touch #bar summary { min-height: 40px; }
+    body.touch #bar button { display: flex; align-items: center; justify-content: center; }
+    #settings-menu { position: fixed; right: max(12px, env(safe-area-inset-right)); bottom: calc(var(--toolbar-height, 60px) + 12px); }
+    body.touch #bar button[hidden] { display: none; }
     #bar { gap: 6px; }
     #bar button, #bar summary { padding: 6px; font-size: 12px; }
     #bar select { padding: 5px; }
@@ -93,7 +108,7 @@
     body.touch .controls { gap: 6px; }
   }
   @media (max-height: 740px) and (orientation: portrait) {
-    body.touch #stage { max-height: 35dvh; }
+    body.touch #stage { max-height: 30dvh; }
     body.touch .dpad { width: 96px; height: 96px; grid-template-columns: repeat(3, 32px); grid-template-rows: repeat(3, 32px); }
     body.touch .stick { width: 80px; height: 80px; }
     body.touch .face { grid-template-columns: repeat(3, 40px); grid-template-rows: repeat(3, 40px); }
@@ -123,7 +138,7 @@
 </style>
 </head>
 <body>
-<div id="stage"><canvas id="canvas" tabindex="0"></canvas></div>
+<div id="stage"><canvas id="canvas" tabindex="0" aria-label="SSX 3 game"></canvas></div>
 <div id="touch" class="controls" aria-hidden="true">
   <div class="cluster left">
     <div class="shoulders"><div class="ctl shoulder" data-btn="256">L2</div><div class="ctl shoulder" data-btn="1024">L1</div></div>
@@ -168,15 +183,19 @@
   <button id="export-card" type="button" disabled title="Download the memory card in slot 1 as a .ps2 file">Export card</button>
   <button id="import-card" type="button" disabled title="Put a .ps2 memory card file in slot 1">Import card</button>
   <input id="import-file" type="file" accept=".ps2" hidden>
+  <p id="controller-options" class="controller-status" role="status">Connect a controller, then press a button.</p>
   <p id="save-status" role="status">Saves stay on this device. Export a card to move your progress.</p>
   </div></details></div>
 <button id="exit-fullscreen" type="button">Exit fullscreen</button>
 <div id="overlay"><div id="panel">
+  <p class="eyebrow">The mountain is yours</p>
   <h1>SSX 3</h1>
-  <p id="prototype">Experimental browser port. Device compatibility is still being validated.</p>
-  <p id="instructions">Gamepad and touch controls supported.<span class="keyboard-help"><br>WASD: left stick · Arrows: D-pad · Space / K: jump / select · I: back<br>J: □ · L: ○ · Q / E: L1 / R1 · 1 / 3: L2 / R2<br>Enter: game Start · Esc: pause / resume · Alt+Enter: fullscreen</span></p>
-  <p id="help" role="status" hidden></p><button id="start" disabled>Loading…</button>
-  <button id="overlay-options" type="button">Options</button>
+  <p id="platform-note">Private browser player · WebGPU required</p>
+  <p id="controller-status" class="controller-status" role="status">Connect a controller, then press a button.</p>
+  <p id="instructions">Play with a controller, keyboard or touch.<span class="keyboard-help"><br><kbd>WASD</kbd> steer · <kbd>Arrows</kbd> D-pad · <kbd>Space</kbd> jump / select<br><kbd>I</kbd> back · <kbd>J K L</kbd> face buttons · <kbd>Q E</kbd> shoulders<br><kbd>1 3</kbd> triggers · <kbd>Enter</kbd> Start · <kbd>Esc</kbd> pause</span></p>
+  <p id="help" role="status" hidden></p>
+  <div class="panel-actions"><button id="start" disabled>Loading…</button>
+  <button id="overlay-options" type="button">Options</button></div>
   <button id="recovery-export" type="button" hidden>Export memory card</button>
   <p id="affiliation">Unofficial fan project. Not affiliated with or endorsed by Electronic Arts.</p>
 </div></div>
@@ -582,7 +601,8 @@ function circleOf(el) {
   return { x: r.left + r.width / 2, y: r.top + r.height / 2, r: r.width / 2 };
 }
 function onTouch(e) {
-  e.preventDefault();
+  if (e.cancelable) e.preventDefault();
+  if (e.type === 'touchcancel') { pausePlayer(); releaseInput(); return; }
   const seen = new Set();
   let buttons = 0, sx = 0, sy = 0, stick = false;
   for (const t of e.touches) {
@@ -689,7 +709,8 @@ function fitCanvas() {
   // The toolbar wraps on narrow phones and disappears in fullscreen. Keep
   // landscape controls above its actual edge instead of assuming one row.
   const toolbarHeight = document.getElementById('bar').getBoundingClientRect().height;
-  document.body.style.setProperty('--toolbar-height', toolbarHeight + 'px');
+  const toolbarSize = toolbarHeight + 'px';
+  if (document.body.style.getPropertyValue('--toolbar-height') !== toolbarSize) document.body.style.setProperty('--toolbar-height', toolbarSize);
   // Stay just below WebGPU's default 8192-pixel 2D texture limit. Firefox
   // can produce a blank canvas at the exact width boundary despite valid GPU
   // pixels. Uniform scaling preserves the CSS size and displayed aspect.
@@ -709,7 +730,10 @@ function fitCanvas() {
   }
 }
 window.addEventListener('resize', fitCanvas);
-new ResizeObserver(fitCanvas).observe(document.getElementById('bar'));
+const layoutObserver = new ResizeObserver(fitCanvas);
+layoutObserver.observe(document.getElementById('bar'));
+layoutObserver.observe(document.getElementById('stage'));
+window.visualViewport?.addEventListener('resize', fitCanvas);
 
 const fullscreenButton = document.getElementById('fullscreen');
 const root = document.documentElement;
@@ -924,6 +948,11 @@ window.addEventListener('blur', () => {
   if (needsRelease) releaseInput();
 });
 window.addEventListener('focus', () => { inputFocused = true; });
+const landscapeLayout = matchMedia('(orientation: landscape)');
+landscapeLayout.addEventListener('change', () => {
+  if (fingers.size || touchPad.buttons || touchPad.stick) { pausePlayer(); releaseInput(); }
+  fitCanvas();
+});
 document.addEventListener('visibilitychange', () => { if (document.hidden) releaseInput(); });
 window.addEventListener('pointerdown', () => { if (audio && !Module.paused && !Module.failed && ['suspended', 'interrupted'].includes(audio.state)) audio.resume().catch(() => {}); });
 const motorStrength = (v) => v < 16 ? 0 : Math.sqrt(v / 255);
@@ -995,13 +1024,36 @@ function pollPlayer(port, gamepad, own) {
     } catch (error) {}
   }
 }
+const controllerLabels = [document.getElementById('controller-status'), document.getElementById('controller-options')];
+let controllerStatus = 0;
+function showControllerStatus(pads, unavailable = false) {
+  let count = 0;
+  for (let i = 0; i < pads.length; ++i) if (pads[i]?.connected) ++count;
+  const state = unavailable ? -1 : Math.min(count, 2);
+  if (state === controllerStatus) return;
+  controllerStatus = state;
+  const text = state < 0 ? 'Controller access unavailable. Use keyboard or touch.' :
+    state === 0 ? 'Connect a controller, then press a button.' :
+    state === 1 ? 'Controller connected' : '2 controllers connected';
+  for (const label of controllerLabels) {
+    label.textContent = text;
+    label.classList.toggle('connected', state > 0);
+  }
+}
+function refreshControllerStatus() {
+  try { showControllerStatus(navigator.getGamepads ? navigator.getGamepads() : noGamepads, !navigator.getGamepads); }
+  catch (error) { showControllerStatus(noGamepads, true); }
+}
+window.addEventListener('gamepadconnected', refreshControllerStatus);
+window.addEventListener('gamepaddisconnected', refreshControllerStatus);
+refreshControllerStatus();
 function pollInput() {
   // The existing UI refresh also retires a pending pause release; no new
   // polling timer or recurring allocation is needed. Hidden tabs may defer
   // this until visible, while the guest remains stopped.
   if (Module.paused) { if (pauseInputPending) settlePausedInput(); return; }
   if (document.hidden || !inputFocused || Module.failed) return;
-  let pads = noGamepads;
+  let pads = noGamepads, controllerUnavailable = false;
   try {
     pads = navigator.getGamepads ? navigator.getGamepads() : noGamepads;
     // Keep each connected controller on its port when another disconnects.
@@ -1030,8 +1082,10 @@ function pollInput() {
   }
   catch (error) {
     pads = noGamepads;
+    controllerUnavailable = true;
     if (!gamepadErrorShown) { note('The browser blocked controller access. Keyboard and touch controls are available.'); gamepadErrorShown = true; }
   }
+  showControllerStatus(pads, controllerUnavailable || !navigator.getGamepads);
   let first = null, second = null;
   for (let i = 0; i < pads.length; ++i) {
     const pad = pads[i];
@@ -1305,6 +1359,8 @@ var Module = {
     }
     start.disabled = false;
     start.textContent = 'Play SSX 3';
+    if (document.hasFocus() && !document.getElementById('settings').open &&
+        (document.activeElement === document.body || document.activeElement === canvas)) start.focus({ preventScroll: true });
   },
   preRun: [() => {
     if (!Module.noCard) {
