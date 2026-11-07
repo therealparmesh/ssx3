@@ -69,9 +69,14 @@ captured with enough detail to establish its source and remains recorded.
 
 ## Work in progress
 
-New five-minute hosted timing/audio qualification is in progress. Earlier
-qualification above applies to the same Wasm binary but does not replace the
-current release gate. The first local Firefox layout run failed while compressed
+The version 78 five-minute hosted Chrome gate failed: 59.9023 GPU submissions/s,
+66.565 ms maximum gap, 33 gaps above 25 ms and 22,944 missing stereo PCM frames
+(0.478 seconds). Source-clock alignment, the 322,174,976-byte Wasm heap, three-image
+pool and ownership checks remained valid. The failed run is retained. Most gaps
+coincided with rising host CPU pressure; that is correlation, not a proven cause.
+Producer/network/UI/scheduler profiling is the next step; thresholds are unchanged.
+The new full-window Firefox qualification has not run yet. Earlier qualification
+above applies to the same Wasm binary and does not replace this failed gate. The first local Firefox layout run failed while compressed
 assets were being regenerated; the unchanged stable build passed the follow-up.
 The original generic failure is retained, with improved harness diagnostics.
 
