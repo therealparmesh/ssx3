@@ -49,7 +49,10 @@ WebGPU where needed; they do not prove stock-browser or physical-device support.
 Standalone presenter tests need no game assets. The Chromium layout check uses
 emulated touch viewports from 320×568 to 768×1024, actual touch scrolling and
 native input observation across rotation/cancellation; it also checks keyboard
-startup and unchanged controller labels during play.
+startup and unchanged controller labels during play. It checks that the D-pad
+stays beside the joystick without overlapping the action buttons, and sends 80
+real touch presses through the native worker. Controller checks include bounded
+pending vibration and continued button input after a haptics failure.
 
 For a release, exercise real gameplay, keyboard/controller reconnect, pause and
 focus changes, audio interruption, memory-card persistence/import/export,
