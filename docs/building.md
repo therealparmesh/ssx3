@@ -96,5 +96,11 @@ python3 tests/test_asset_pack.py
 The builder writes the `.pack` payload and a `.json` logical-block map. It
 verifies the supported USA executable, removes dedicated padding and opening
 movies/logos, deduplicates equal blocks and preserves other data. Both files are
-private generated game assets. The runtime streaming adapter and private hosting
-configuration must use the map before this replaces ISO serving.
+private generated game assets. The local server can use the pack directly:
+
+```sh
+python3 scripts/serve.py build/web-ssx3-asyncify-worker build/assets/game-assets.pack 8620
+```
+
+The player requests bounded ranges from `/game-data`; pack mode does not serve
+`/disc.iso`. Private hosting must use the same map before replacing ISO serving.

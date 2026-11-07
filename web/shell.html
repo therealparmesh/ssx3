@@ -1274,7 +1274,7 @@ var Module = {
   locateFile: (file, prefix) => (globalThis.SSX3_ASSET_BASE || prefix || '') + file,
   instantiateWasm: instantiatePlayer,
   arguments: ['/game/core.elf'].concat(params.has('arg') ? ['--arg', params.get('arg')] : [], aspect === '16:9' ? ['--widescreen'] : [], params.getAll('press').flatMap((p) => p.split(',').flatMap((x) => ['--press', x]))),
-  discUrl: params.get('disc') || 'disc.iso',
+  discUrl: params.get('disc') || 'game-data',
   stateUrl: params.get('state'),
   noSurface: params.has('nosurface'),
   noCard: params.has('nocard'),

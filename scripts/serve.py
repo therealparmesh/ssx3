@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Serves a web build and a disc image with HTTP range requests.
+"""Serve a web build and compact assets (or a local build-input disc).
 
-usage: serve.py <build dir> <disc image> [port] [--host address] [--record <dir for unrecorded VU1 programs>]
+usage: serve.py <build dir> <game-assets.pack or disc image> [port] [--host address] [--record <dir for unrecorded VU1 programs>]
 """
 
 import http.server
@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import sys
+from asset_pack import AssetPack, CHUNK
 
 RECORD = None
 if '--record' in sys.argv:
@@ -22,6 +23,7 @@ if '--host' in sys.argv:
     del sys.argv[at:at + 2]
 BUILD = os.path.abspath(sys.argv[1])
 DISC = os.path.abspath(sys.argv[2])
+PACK = AssetPack(DISC) if DISC.endswith('.pack') else None
 PORT = int(sys.argv[3]) if len(sys.argv) > 3 else 8620
 TYPES = {'.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm', '.data': 'application/octet-stream'}
 
@@ -31,7 +33,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         path = self.path.split('?', 1)[0]
         if path in ('/', '/index.html'):
             path = '/ps2web.html'
-        if path == '/disc.iso':
+        if path == '/disc.iso' and PACK:
+            return None
+        if path in ('/disc.iso', '/game-data') and not PACK:
             return DISC
         if path.endswith('/'):
             path += 'index.html'
@@ -55,6 +59,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_HEAD(self):
+        if self.asset_data(head=True):
+            return
         path = self.target()
         if not path:
             self.send_error(404)
@@ -63,6 +69,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.headers_for(path, os.path.getsize(path))
 
     def do_GET(self):
+        if self.asset_data():
+            return
         path = self.target()
         if not path:
             self.send_error(404)
@@ -101,6 +109,32 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.wfile.write(chunk)
                 left -= len(chunk)
 
+    def asset_data(self, head=False):
+        if not PACK or self.path.split('?', 1)[0] != '/game-data':
+            return False
+        if head:
+            self.send_response(200)
+            self.headers_for('game-data', PACK.size)
+            return True
+        match = re.fullmatch(r'bytes=([0-9]{1,16})-([0-9]{1,16})', self.headers.get('Range', ''))
+        start, end = (int(match[1]), int(match[2])) if match else (-1, -1)
+        end = min(end, PACK.size - 1)
+        if start < 0 or end < start or start >= PACK.size or end - start + 1 > CHUNK:
+            self.send_response(416)
+            self.send_header('Content-Range', 'bytes */%d' % PACK.size)
+            self.headers_for('game-data', 0)
+            return True
+        try:
+            data = PACK.read(start, end - start + 1)
+        except (OSError, ValueError):
+            self.send_error(503, 'Game data temporarily unavailable')
+            return True
+        self.send_response(206)
+        self.send_header('Content-Range', 'bytes %d-%d/%d' % (start, end, PACK.size))
+        self.headers_for('game-data', len(data))
+        self.wfile.write(data)
+        return True
+
     def do_PUT(self):
         match = re.match(r'^/vu1/([0-9A-F]{16}_[0-9A-F]{4}\.bin)$', self.path.split('?', 1)[0])
         length = int(self.headers.get('Content-Length', '0'))
@@ -122,5 +156,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
 
-print('serving %s and %s on http://%s:%d/' % (BUILD, DISC, HOST, PORT))
-http.server.ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()
+server = http.server.ThreadingHTTPServer((HOST, PORT), Handler)
+print('serving %s and %s on http://%s:%d/' % (BUILD, DISC, HOST, server.server_port), flush=True)
+try:
+    server.serve_forever()
+finally:
+    server.server_close()
+    if PACK:
+        PACK.close()

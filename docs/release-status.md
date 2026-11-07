@@ -30,7 +30,9 @@ Wasm SHA-256: `5c55f82db79b24c67d07f28a09f044d823be1fdb926a70db34deec7c01a74c47`
 The next private release removes the full-intro option and replaces the hosted
 ISO with a compact asset pack. The pack builder removes dedicated padding,
 opening logos and opening movies, while retaining gameplay assets and logical
-data addresses. It is not deployed until streaming and gameplay checks pass.
+data addresses. The local streaming path, Chrome/Firefox controller checks and
+ordinary-menu Snow Jam startup pass. Private hosting integration and a new
+performance qualification are still outstanding; the pack is not deployed.
 
 Presentation, controller feedback and portrait/landscape transitions are also
 being reviewed. Earlier release logs and rejected experiments remain in Git

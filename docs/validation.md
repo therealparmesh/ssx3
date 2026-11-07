@@ -13,6 +13,7 @@ cmake -S . -B build/checks -G Ninja \
 cmake --build build/checks --parallel 4
 ctest --test-dir build/checks --output-on-failure
 python3 tests/test_asset_pack.py
+python3 tests/test_asset_pack_http.py
 python3 scripts/test_web_workflow.py
 ```
 
