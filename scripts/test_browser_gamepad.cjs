@@ -14,6 +14,7 @@ let browser, page, nativeGamepad;
 const errors = [],
   warnings = [],
   checks = [];
+const transientFetch = {enabled:process.env.SSX3_TEST_TRANSIENT_FETCH === "1", injected:false, range:null, retried:0};
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 (async () => {
   browser = await p.launch(
@@ -34,6 +35,20 @@ const delay = (ms) => new Promise((r) => setTimeout(r, ms));
         },
   );
   page = await browser.newPage();
+  if (transientFetch.enabled) {
+    await page.setRequestInterception(true);
+    page.on('request',request=>{
+      const range=request.headers().range;
+      if (request.method()==='GET' && new URL(request.url()).pathname==='/game-data' && range) {
+        if (!transientFetch.injected) {
+          transientFetch.injected=true;transientFetch.range=range;
+          request.respond({status:503,headers:{'Retry-After':'1','Cache-Control':'no-store'},body:'Temporarily unavailable'}).catch(error=>errors.push(error.message));return;
+        }
+        if(range===transientFetch.range)++transientFetch.retried;
+      }
+      request.continue().catch(error=>errors.push(error.message));
+    });
+  }
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("console", (m) => {
     if (m.type() === "error") errors.push(m.text());
@@ -325,6 +340,10 @@ const delay = (ms) => new Promise((r) => setTimeout(r, ms));
     { timeout: 15000 },
   );
   await page.screenshot({ path: out + "/paused.png" });
+  if (transientFetch.enabled) {
+    assert(transientFetch.injected && transientFetch.retried>0,'Transient game-data503 must recover through the native fetch path');
+    assert(v.discFetchStats.retries>=1 && v.discFetchStats.failures===0,'Background retry must be visible in runtime diagnostics without a terminal read failure');
+  }
   assert.deepEqual(errors, []);
   assert.deepEqual(warnings, []);
   fs.writeFileSync(
@@ -334,6 +353,8 @@ const delay = (ms) => new Promise((r) => setTimeout(r, ms));
         passed: true,
         browser: kind,
         nativeGamepad,
+        transientFetch,
+        discFetchStats: v.discFetchStats,
         checks,
         errors,
         warnings,

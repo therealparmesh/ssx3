@@ -37,6 +37,8 @@ node scripts/test_worker_readback_policy.cjs
 node scripts/test_readback_progress.cjs
 node scripts/test_canvas_size.cjs
 node scripts/test_input_resume.cjs
+python3 scripts/test_disc_cache.py
+python3 scripts/test_disc_dispatch.py
 node scripts/test_disc_fetch.cjs
 node scripts/test_frame_status.cjs
 node scripts/test_pixel_presenter_browser.cjs chrome
@@ -53,6 +55,9 @@ startup and unchanged controller labels during play. It checks that the D-pad
 stays beside the joystick without overlapping the action buttons, and sends 80
 real touch presses through the native worker. Controller checks include bounded
 pending vibration and continued button input after a haptics failure.
+Set `SSX3_TEST_TRANSIENT_FETCH=1` on the controller check to inject one HTTP503
+with Retry-After and verify recovery through the native streaming reader. Retry
+counts are recorded separately from terminal failures.
 
 For a release, exercise real gameplay, keyboard/controller reconnect, pause and
 focus changes, audio interruption, memory-card persistence/import/export,

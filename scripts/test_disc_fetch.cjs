@@ -30,53 +30,92 @@ for (const failed of [false, true]) {
   }
 }
 
-async function check({ status = 206, range = 'bytes 1000-1015/4096', length = 16, reject = false, hang = false, bodyHang = false }) {
-  const heap = new SharedArrayBuffer(1024);
-  let cancelled = false, read = false, request;
-  let done;
-  const finished = new Promise((resolve) => { done = resolve; });
+async function check({ steps = [{}], expectedRequests = 1, ok = true,
+  failed = false, stopped = false, stopDuringBackoff = false, warnings = ok ? 0 : 1,
+  expectedDelay } = {}) {
+  const heap = new SharedArrayBuffer(1024), HEAP32 = new Int32Array(heap), HEAPU8 = new Uint8Array(heap);
+  HEAP32[0] = 2; HEAP32[1] = 1;
+  const requests = [], delays = [], timers = new Set(), notices = [];
+  const Module = { failed, stoppedForReload: stopped };
+  let cancelled = 0, read = 0, done;
+  const finished = new Promise(resolve => { done = resolve; });
   const context = vm.createContext({
-    HEAP32: new Int32Array(heap), HEAPU8: new Uint8Array(heap),
-    UTF8ToString: () => 'https://game.example/disc.iso',
-    Atomics: { store: Atomics.store, notify: () => done() },
-    console: { warn() {} },
-    AbortController,
-    setTimeout: (callback, ms) => { assert.equal(ms, 15000); return setTimeout(callback, 10); },
-    clearTimeout,
+    HEAP32, HEAPU8, Module, UTF8ToString: () => 'https://game.example/game-data',
+    Atomics: { load: Atomics.load, add: Atomics.add, store: Atomics.store, notify: () => done() },
+    console: { warn: (...args) => notices.push(String(args[0])) }, AbortController,
+    setTimeout(callback, ms) {
+      delays.push(ms);
+      const timer = setTimeout(() => {
+        timers.delete(timer);
+        if (ms !== 15000 && stopDuringBackoff) Module.stoppedForReload = true;
+        callback();
+      }, ms === 15000 ? 10 : 1);
+      timers.add(timer); return timer;
+    },
+    clearTimeout(timer) { timers.delete(timer); clearTimeout(timer); },
     fetch: async (url, options) => {
-      request = { url, options };
-      const waitForAbort = () => new Promise((resolve, reject) => options.signal.addEventListener('abort', () => reject(new Error('timed out')), { once: true }));
-      if (hang) return waitForAbort();
-      if (reject) throw new Error('connection lost');
-      return {
-        status, headers: new Headers({ 'Content-Range': range }),
-        body: { async cancel() { cancelled = true; } },
-        async arrayBuffer() { read = true; if (bodyHang) return waitForAbort(); return Uint8Array.from({ length }, (_, i) => i + 1).buffer; },
-      };
+      assert.equal(HEAP32[0], 2, 'A retry must retain loading-slot ownership');
+      const step = steps[Math.min(requests.length, steps.length - 1)];
+      requests.push({url, options, attempt: HEAP32[1]});
+      if (step.hang) return new Promise((resolve, reject) => options.signal.addEventListener('abort', () => reject(Error('header timeout')), {once:true}));
+      if (step.reject) throw Error('connection lost');
+      const status = step.status ?? 206, range = step.range ?? 'bytes 1000-1015/4096';
+      const headers = new Headers({'Content-Range':range});
+      if (step.retryAfter) headers.set('Retry-After', step.retryAfter);
+      let cursor = 0;
+      const chunks = step.chunks || [Array.from({length:8},(_,i)=>i+1),Array.from({length:8},(_,i)=>i+9)];
+      const body = new ReadableStream({
+        start(controller) {
+          options.signal.addEventListener('abort', () => controller.error(Error('body timeout')), {once:true});
+        },
+        pull(controller) {
+          ++read;
+          if (step.bodyHang) return;
+          if (cursor < chunks.length) controller.enqueue(Uint8Array.from(chunks[cursor++]));
+          else controller.close();
+        },
+        cancel() { ++cancelled; },
+      }, {highWaterMark:0});
+      return {status, headers, body, arrayBuffer() { throw Error('Unbounded arrayBuffer must never be used'); }};
     },
   });
-  vm.runInContext('globalThis.readChunk=function(url,offset,size,out,state){' + body + '\n}', context);
-  context.readChunk(0, 1000, 16, 128, 0);
+  vm.runInContext('globalThis.readChunk=function(url,offset,size,out,state,attempts){'+body+'\n}',context);
+  context.readChunk(0,1000,16,128,0,4);
   await finished;
-  assert.equal(request.options.headers.Range, 'bytes=1000-1015');
-  const ok = status === 206 && range === 'bytes 1000-1015/4096' && length === 16 && !reject && !hang && !bodyHang;
-  assert.equal(context.HEAP32[0], ok ? 3 : 4);
-  assert.deepEqual([...context.HEAPU8.subarray(128, 144)], ok ? Array.from({ length: 16 }, (_, i) => i + 1) : new Array(16).fill(0));
-  if (!reject && !hang && (status !== 206 || range !== 'bytes 1000-1015/4096')) {
-    assert.equal(cancelled, true);
-    assert.equal(read, false);
+  assert.equal(requests.length,expectedRequests);
+  for (let i=0;i<requests.length;++i) {
+    assert.equal(requests[i].options.headers.Range,'bytes=1000-1015');
+    assert.equal(requests[i].attempt,i+1,'Retries must share the native four-attempt budget');
   }
+  assert.equal(HEAP32[0],ok?3:4);
+  assert.equal(HEAP32[1],ok?expectedRequests:4);
+  assert.deepEqual([...HEAPU8.subarray(128,144)],ok?Array.from({length:16},(_,i)=>i+1):new Array(16).fill(0),'Only complete, validated data may enter the native heap');
+  assert.equal(notices.length,warnings);
+  assert.equal(Module.discFetchStats.attempts,expectedRequests);
+  assert.equal(Module.discFetchStats.retries,Math.max(0,expectedRequests-1));
+  assert.equal(Module.discFetchStats.loadedBytes,ok?16:0);
+  assert.equal(Module.discFetchStats.failures,warnings);
+  assert.equal(timers.size,0,'No request timeout may survive completion');
+  if (expectedDelay) assert(delays.includes(expectedDelay),'Retry-After must be honored');
+  return {cancelled,read};
 }
 
-(async () => {
-  await check({});
-  await check({ status: 200 });
-  await check({ status: 401 });
-  await check({ range: 'bytes 2000-2015/4096' });
-  await check({ range: 'bytes 1000-1015/1000' });
-  await check({ length: 8 });
-  await check({ reject: true });
-  await check({ hang: true });
-  await check({ bodyHang: true });
-  console.log('PASS: queued failure/teardown guards, exact disc ranges, ignored Range, authentication failure, invalid range, truncation, network failure, header timeout and body timeout');
-})().catch((error) => { console.error(error); process.exitCode = 1; });
+(async()=>{
+  await check();
+  for (const step of [{status:200},{status:401},{status:403},{status:404},{range:'bytes 2000-2015/4096'},{range:'bytes 1000-1015/1000'}]) {
+    const result=await check({steps:[step],ok:false});
+    assert.equal(result.cancelled,1);assert.equal(result.read,0,'Invalid headers must be rejected before reading any body');
+  }
+  for (const transient of [{status:503},{status:429,retryAfter:'1'},{reject:true},{hang:true},{bodyHang:true},{chunks:[[1,2,3]]}])
+    await check({steps:[transient,{}],expectedRequests:2,expectedDelay:transient.retryAfter?1000:undefined});
+  await check({steps:[{status:503}],expectedRequests:4,ok:false});
+  await check({steps:[{status:503,retryAfter:'30'}],expectedRequests:1,ok:false});
+  await check({steps:[{hang:true}],expectedRequests:4,ok:false});
+  await check({steps:[{bodyHang:true}],expectedRequests:4,ok:false});
+  const oversized=await check({steps:[{chunks:[new Array(17).fill(9),new Array(10000).fill(9)]}],expectedRequests:4,ok:false});
+  assert.equal(oversized.cancelled,4);assert.equal(oversized.read,4,'Oversized bodies must be canceled before reading their remaining chunks');
+  await check({steps:[{status:503},{}],expectedRequests:2,failed:true});
+  await check({steps:[{status:503},{}],expectedRequests:1,ok:false,stopDuringBackoff:true,warnings:0});
+  await check({stopped:true,expectedRequests:0,ok:false,warnings:0});
+  console.log('PASS: bounded streaming, background retries, shared four-attempt budget, Retry-After, permanent errors, timeouts, oversized/truncated bodies and teardown/failure ownership');
+})().catch(error=>{console.error(error);process.exitCode=1;});

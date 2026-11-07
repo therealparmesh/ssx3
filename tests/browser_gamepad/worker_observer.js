@@ -46,6 +46,7 @@ self.addEventListener("message", (e) => {
       result: {
         ...qaInput,
         frame: Module._ps2web_frames(),
+        discFetchStats: Module.discFetchStats,
         paused: Module.paused,
         failed: Module.failed,
       },

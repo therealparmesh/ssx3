@@ -35,34 +35,74 @@ EM_JS(void, ps2web_require_sync_worker, (), {
 void ps2web_require_sync_worker() {}
 #endif
 
-EM_JS(void, ps2web_fetch, (const char *url, double offset, int size, void *out, std::atomic<std::uint32_t> *state), {
+EM_JS(void, ps2web_fetch, (const char *url, double offset, int size, void *out, std::atomic<std::uint32_t> *state, std::atomic<std::uint32_t> *attempts), {
     const target = UTF8ToString(url);
+    const stats = Module.discFetchStats ||= {attempts: 0, retries: 0, failures: 0, loadedBytes: 0};
     const finish = (value) => {
         Atomics.store(HEAP32, state >> 2, value);
         Atomics.notify(HEAP32, state >> 2);
     };
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 15000);
-    fetch(target, {signal: controller.signal, headers: {Range: 'bytes=' + offset + '-' + (offset + size - 1)}})
-        .then((response) => {
-            const range = new RegExp('^bytes ([0-9]+)-([0-9]+)/([0-9]+)$').exec(response.headers.get('Content-Range') || "");
-            if (response.status !== 206 || !range || Number(range[1]) !== offset || Number(range[2]) !== offset + size - 1 || Number(range[3]) <= offset + size - 1) {
-                // A login page or a server ignoring Range must not become
-                // game data, or trigger a multi-gigabyte full-disc download.
-                if (response.body) response.body.cancel().catch(() => {});
-                throw new Error('invalid disc range response (status ' + response.status + ')');
+    // Keep ownership while retrying speculative reads. A failed prefetch must
+    // not wait until demand puts its network retry on the game's critical path.
+    (async () => {
+        for (;;) {
+            if (Module.stoppedForReload) {
+                Atomics.store(HEAP32, attempts >> 2, 4); finish(4); return;
             }
-            return response.arrayBuffer().then((buffer) => {
-                const bytes = new Uint8Array(buffer);
-                if (bytes.length !== size) throw new Error('truncated disc range response');
-                HEAPU8.set(bytes, out);
-                finish(3);
-            });
-        })
-        .catch((e) => {
-            console.warn('disc read failed', e);
-            finish(4);
-        }).finally(() => clearTimeout(timeout));
+            const controller = new AbortController();
+            const timeout = setTimeout(() => controller.abort(), 15000);
+            let retryable = true, failure, retryDelay = 0;
+            try {
+                ++stats.attempts;
+                const response = await fetch(target, {signal: controller.signal,
+                    headers: {Range: 'bytes=' + offset + '-' + (offset + size - 1)}});
+                const range = new RegExp('^bytes ([0-9]+)-([0-9]+)/([0-9]+)$').exec(response.headers.get('Content-Range') || "");
+                if (response.status !== 206 || !range || Number(range[1]) !== offset ||
+                    Number(range[2]) !== offset + size - 1 || Number(range[3]) <= offset + size - 1) {
+                    retryable = response.status === 408 || response.status === 429 || response.status >= 500;
+                    const hint = response.headers.get('Retry-After');
+                    if (retryable && hint) {
+                        const seconds = /^[0-9]+$/.test(hint.trim()) ? Number(hint) : (Date.parse(hint) - Date.now()) / 1000;
+                        // Long backoffs cannot recover this interactive read.
+                        if (seconds > 5) retryable = false;
+                        else if (seconds > 0) retryDelay = seconds * 1000;
+                    }
+                    if (response.body) response.body.cancel().catch(() => {});
+                    throw new Error('invalid disc range response (status ' + response.status + ')');
+                }
+                // Header validation alone cannot bound arrayBuffer() if a
+                // broken server sends an oversized body. Copy at most one chunk.
+                const bytes = new Uint8Array(size), reader = response.body?.getReader();
+                if (!reader) throw new Error('missing disc range body');
+                let written = 0, complete = false;
+                try {
+                    for (;;) {
+                        const part = await reader.read();
+                        if (part.done) { complete = true; break; }
+                        if (part.value.byteLength > size - written) throw new Error('oversized disc range response');
+                        bytes.set(part.value, written); written += part.value.byteLength;
+                    }
+                } finally {
+                    if (!complete) reader.cancel().catch(() => {});
+                    reader.releaseLock();
+                }
+                if (written !== size) throw new Error('truncated disc range response');
+                if (Module.stoppedForReload) {
+                    Atomics.store(HEAP32, attempts >> 2, 4); finish(4); return;
+                }
+                HEAPU8.set(bytes, out); stats.loadedBytes += size; finish(3); return;
+            } catch (error) { failure = error; }
+            finally { clearTimeout(timeout); }
+            const used = Atomics.load(HEAP32, attempts >> 2);
+            if (!retryable || used >= 4 || Module.stoppedForReload) {
+                Atomics.store(HEAP32, attempts >> 2, 4);
+                if (!Module.stoppedForReload) { ++stats.failures; console.warn('disc read failed', failure); }
+                finish(4); return;
+            }
+            await new Promise(resolve => setTimeout(resolve, Math.max(retryDelay, 50 * (1 << (used - 1)))));
+            if (!Module.stoppedForReload) { ++stats.retries; Atomics.add(HEAP32, attempts >> 2, 1); }
+        }
+    })();
 });
 
 #ifdef PS2_DEVELOPER_TOOLS
@@ -265,7 +305,7 @@ struct Slot {
     std::atomic<std::uint32_t> state{kEmpty};
     std::uint64_t index = 0, used = 0;
     std::uint32_t size = 0;
-    std::uint32_t attempts = 0;
+    std::atomic<std::uint32_t> attempts{0};
     std::uint8_t *data = nullptr;
 };
 
@@ -596,7 +636,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE void ps2web_start_fetch(int slot) {
     if (static_cast<unsigned>(slot) >= kSlots) return;
     Slot &s = g_slots[slot];
     if (s.state.load(std::memory_order_acquire) != kLoading) return;
-    ps2web_fetch(g_disc_url, static_cast<double>(s.index * kChunk), static_cast<int>(s.size), s.data, &s.state);
+    ps2web_fetch(g_disc_url, static_cast<double>(s.index * kChunk), static_cast<int>(s.size), s.data, &s.state, &s.attempts);
 }
 
 extern "C" EMSCRIPTEN_KEEPALIVE void ps2web_pad(int pad, int buttons, int lx, int ly, int rx, int ry) {

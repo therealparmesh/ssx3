@@ -33,7 +33,7 @@ double qa_wait_clock = 0.0;
 double emscripten_get_now() { return qa_wait_clock; }
 void usleep(unsigned) {}
 void emscripten_futex_wait(void *,unsigned,double);
-void ps2web_fetch(const char *,double,int,void *,std::atomic<std::uint32_t> *);
+void ps2web_fetch(const char *,double,int,void *,std::atomic<std::uint32_t> *,std::atomic<std::uint32_t> *);
 '''
 tests=r'''
 struct Pending { int slot; std::uint64_t index; };
@@ -42,11 +42,12 @@ unsigned started=0;
 bool fail_next=false,fail_always=false;
 void check(bool ok,const char *message) { if(!ok)throw std::runtime_error(message); }
 void post_main(int slot) { check(slot>=0&&static_cast<unsigned>(slot)<kSlots,"Invalid queued slot"); pending.push_back({slot,g_slots[slot].index}); }
-void ps2web_fetch(const char *,double offset,int size,void *out,std::atomic<std::uint32_t> *state) {
+void ps2web_fetch(const char *,double offset,int size,void *out,std::atomic<std::uint32_t> *state,std::atomic<std::uint32_t> *attempts) {
     Slot *slot=nullptr;
     for(auto &s:g_slots)if(&s.state==state)slot=&s;
     check(slot&&slot->state.load()==kLoading,"Fetch must own a loading slot");
     check(offset==static_cast<double>(slot->index*kChunk)&&size==static_cast<int>(slot->size)&&out==slot->data,"Queued fetch metadata changed");
+    check(attempts==&slot->attempts,"Fetch retries must use the owning slot attempt budget");
     ++started;
     if(fail_next||fail_always){fail_next=false;state->store(kFailed);return;}
     std::memset(out,static_cast<unsigned char>(slot->index),size);state->store(kReady);
