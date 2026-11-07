@@ -1,14 +1,14 @@
 # Release status
 
-The owner-private site is version 81. It hosts the WebGPU/WebAssembly worker
+The owner-private site is version 82. It hosts the WebGPU/WebAssembly worker
 player and compact game assets. Native applications and WebGL remain parked.
 No GitHub CI was run or triggered for these changes.
 
 ## Current release
 
-- Runtime source: `22c91c9d374a980c6855f3622d4d00d7f6edaa95`.
-- Site source: `e63699cc6f25a7a325ee244fba467c3f7e44db5a`.
-- Runtime release: `552d1a637a03ad13144817b5845a812c058a7339298ceb3bd28e5e41b4e7ad46`.
+- Runtime source: `b9335db37d422f7505878a57dfc41a7f9982ea48`.
+- Site source: `3fedba71ed7a09e7a122e1e3a6a2d5c24eb09d8f`.
+- Runtime release: `65a962e62b4ebe86973685460460a59aaad54c91e393858c0c09515a48d1e0a3`.
 - Wasm SHA-256: `8cfd30e6e237416b07f61b60eda4dd7a50a0c4552a13badb1a4bbf7a94edb4ed`.
 - Asset-pack SHA-256: `a112508523d071a5bf34d96f90a09c7020379c138706a31d96371bb51a344038`.
 
@@ -35,13 +35,29 @@ teardown. The existing 64 MiB cache and geometric heap-growth policy are retaine
 32 MiB cache and smaller-growth candidates failed timing/audio checks and were
 not published. Three native-size pixel slots still reserve 3 MiB rather than 12 MiB.
 
+## Viewport changes
+
+Version 82 writes only canvas dimensions that changed, including duplicate resize
+messages and startup. It avoids resetting an unchanged dimension when resizing
+the other. Canvas sizing tests cover 48 cases; Chrome and Firefox each passed
+nine pixel checks, including duplicate and single-axis resizes. The actual-game
+touch/rotation check passed 12 cases. The Wasm binary is unchanged.
+
+A diagnostic on the live version 81 opened its native pause menu and selected
+Return 12 times. Across 25 snapshots, the measured Wasm heap stayed at
+322,174,976 bytes and pixel storage at 3,145,728 bytes, with no new VU modules or
+application errors. This does not measure iOS process/GPU peak memory or establish
+the tab-restart cause.
+
 ## Desktop qualification
 
-The exact candidate document/runtime passed separate five-minute private HTTPS
+Version 81’s candidate document/runtime passed separate five-minute private HTTPS
 Snow Jam race/results checks at 1280×800, DPR 1 on Linux with WebGPU explicitly
 enabled. After publication, all 20 raw/compressed files matched their hashes,
 private-access checks passed, and the delivered document matched the tested
-candidate byte-for-byte across four user-agent variants.
+candidate byte-for-byte across four user-agent variants. Version 82 changes only
+resize handling; its new checks cover pixels, rotation and input safety, without
+a new full timing qualification.
 
 | Check | Chromium 156 | Firefox 159 |
 | --- | --- | --- |
