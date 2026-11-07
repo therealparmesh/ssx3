@@ -7,7 +7,7 @@ async function startWorkerPlayer(runtimeUrl) {
   Module.bufferedSurface = true;
   const [bytes, gpu] = await Promise.all([discSize(), chooseGpu(), Module.noCard ? Promise.resolve() : acquireCardStorage()]);
   if (Module.failed) return;
-  if (Module.presentCopy || Module.noSurface) throw new Error('This experimental renderer requires direct WebGPU presentation.');
+  if (Module.presentCopy || Module.noSurface) throw new Error('This browser could not present accelerated graphics. Enable hardware acceleration, then reload.');
   Module.discSize = bytes; Module.gpuInfo = gpu;
   Module.presentCopy = splitPresenter; Module.bufferedSurface = !splitPresenter;
   fitCanvas();

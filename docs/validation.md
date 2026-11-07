@@ -33,6 +33,8 @@ WebGPU enabled and a compatible graphics adapter.
 SSX3_TEST_URL=http://127.0.0.1:8620/ node scripts/test_browser_gamepad.cjs chrome
 SSX3_TEST_URL=http://127.0.0.1:8620/ node scripts/test_browser_gamepad.cjs firefox
 SSX3_TEST_URL=http://127.0.0.1:8620/ node scripts/test_browser_layout.cjs
+node scripts/test_worker_readback_policy.cjs
+node scripts/test_readback_progress.cjs
 node scripts/test_canvas_size.cjs
 node scripts/test_input_resume.cjs
 node scripts/test_disc_fetch.cjs

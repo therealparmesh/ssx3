@@ -88,7 +88,10 @@ self.addEventListener('message', async function initialize(event) {
   if (config.splitPresenter) {
     try {
       importScripts('./pixel-producer.js', './readback-progress.js');
-      readbackProgress = ps2ReadbackProgress.install(self, failure);
+      // Chromium progresses READ mappings without extra empty submissions.
+      // Keep the polling workaround for engines that need it, including Firefox.
+      const chromium = /(?:Chrom(?:e|ium)|Edg)\//.test(self.navigator?.userAgent || '');
+      if (!chromium) readbackProgress = ps2ReadbackProgress.install(self, failure);
       producer = ps2PixelProducer.create({ canvas: config.canvas, port: config.presenterPort,
         primeFrames: 3,
         url: new URL('pixel-presenter-worker.js', config.runtimeUrl), lowPower: config.lowPower,
