@@ -28,6 +28,12 @@ async function geometry(){return page.evaluate(()=>{const r=id=>{const e=documen
  for(const [name,width,height] of [['small-portrait',320,568],['portrait',390,844],['short-landscape',568,320],['landscape',844,390],['tablet',768,1024]]){
   await page.setViewport({width,height,hasTouch:true,isMobile:true,deviceScaleFactor:1});
   await page.waitForFunction(()=>Math.abs(canvas.clientWidth-document.getElementById('stage').clientWidth)<=1);
+  const controls=await page.evaluate(()=>Object.fromEntries(['.stick','.dpad','.face'].map(selector=>{const r=document.querySelector(selector).getBoundingClientRect();return [selector,{x:r.x,y:r.y,w:r.width,h:r.height}];})));
+  const stick=controls['.stick'],dpad=controls['.dpad'],face=controls['.face'];
+  assert(dpad.x>=stick.x+stick.w+6,name+' D-pad must be to the right of joystick');
+  assert(Math.abs((stick.y+stick.h/2)-(dpad.y+dpad.h/2))<1,name+' movement controls must share a row');
+  assert(stick.x>=0&&dpad.x+dpad.w<=face.x,name+' movement controls overlap action buttons');
+  assert(dpad.y+dpad.h<=height&&stick.y+stick.h<=height,name+' movement controls clipped');
   const g=await geometry();assert(!g.overflow,name+' horizontal overflow');assert(g.bar.y+g.bar.h<=height+1,name+' toolbar clipped');assert(g.panel.x>=0&&g.panel.x+g.panel.w<=width+1);assert(g.panel.y>=0&&g.panel.y+g.panel.h<=height+1);
   await page.click('#overlay-options');await page.waitForFunction(()=>document.getElementById('settings').open);
   const o=(await geometry()).options;assert(o.x>=0&&o.x+o.w<=width+1,name+' options width');assert(o.y>=0&&o.y+o.h<=height+1,name+' options height');
@@ -43,6 +49,20 @@ async function geometry(){return page.evaluate(()=>{const r=id=>{const e=documen
   await page.$eval('#settings-menu',e=>e.scrollTop=e.scrollHeight);await shot(name+'-options');checks.push({label:name,geometry:g,options:o});
   await page.evaluate(()=>document.getElementById('settings').open=false);
  }
+ // Rapid real touch presses must reach the native worker and release cleanly.
+ await page.setViewport({width:390,height:844,hasTouch:true,isMobile:true,deviceScaleFactor:1});
+ await page.click('#start');await frames(30);
+ const stress=await page.createCDPSession();
+ for (let i=0;i<80;++i) {
+  const pos=await page.$eval(i%2?'.sq':'.cr',e=>{const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};});
+  await stress.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{...pos,id:77}]});
+  if(i%10===0) assert((await query()).pads[0][0]&(i%2?0x8000:0x4000),'Repeated touch press lost');
+  await stress.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+ }
+ await frames(15);assert.deepEqual((await query()).pads[0],[0,128,128,128,128]);
+ assert.equal(await page.evaluate(()=>fingers.size),0);await stress.detach();await shot('portrait-playing');
+ await page.click('#pause');await page.waitForFunction(()=>Module._ps2web_pause_ready());
+ checks.push({label:'80-real-touch-presses-native-input-and-release',passed:true});
  // Use the real touch dispatcher and native input observer before rotating.
  await page.setViewport({width:390,height:844,hasTouch:true,isMobile:true,deviceScaleFactor:1});
  await page.click('#start');await frames(90);

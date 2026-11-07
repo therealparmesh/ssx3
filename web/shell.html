@@ -52,24 +52,26 @@
     flex: 1; display: grid; grid-template-columns: 1fr 1fr; grid-template-areas: "mid mid" "left right";
     gap: 10px 8px; align-content: center; padding: 8px 12px calc(8px + env(safe-area-inset-bottom));
     touch-action: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
-    --ctl: #1d2433; --ctl-on: #4a6aa5; --ctl-line: #34405a; --ctl-text: #dfe6f3;
+    --ctl: #151d28; --ctl-on: #3d716c; --ctl-line: #34414b; --ctl-text: #d0d9dd;
+    --stick-size: clamp(76px, 22vw, 96px); --dpad-size: clamp(60px, 18vw, 84px);
   }
   .cluster { display: flex; flex-direction: column; align-items: center; gap: 12px; }
   .cluster.left { grid-area: left; } .cluster.right { grid-area: right; }
   .cluster.mid { grid-area: mid; flex-direction: row; gap: 10px; justify-self: center; }
+  .movement { display: flex; align-items: center; gap: 8px; }
   .shoulders { display: flex; gap: 8px; width: 100%; max-width: 160px; }
   .ctl {
     display: flex; align-items: center; justify-content: center; color: var(--ctl-text);
     background: var(--ctl); border: 1px solid var(--ctl-line); font-weight: 600;
   }
   .ctl.on, .dpad span.on { background: var(--ctl-on); }
-  .shoulder { flex: 1; height: 38px; border-radius: 12px 12px 6px 6px; }
+  .shoulder { flex: 1; height: 38px; border-radius: 8px; }
   .small { padding: 0 12px; height: 30px; border-radius: 15px; font-size: 12px; font-weight: 500; }
   .face { display: grid; grid-template-columns: repeat(3, 50px); grid-template-rows: repeat(3, 50px); }
   .face .ctl { border-radius: 50%; font-size: 20px; }
   .face .tri { grid-area: 1 / 2; } .face .sq { grid-area: 2 / 1; }
   .face .ci { grid-area: 2 / 3; } .face .cr { grid-area: 3 / 2; }
-  .dpad { width: 120px; height: 120px; display: grid; grid-template-columns: repeat(3, 40px); grid-template-rows: repeat(3, 40px); }
+  .dpad { width: var(--dpad-size); height: var(--dpad-size); display: grid; grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(3, 1fr); }
   .dpad span {
     display: flex; align-items: center; justify-content: center; font-size: 14px;
     color: var(--ctl-text); background: var(--ctl); border: 1px solid var(--ctl-line);
@@ -77,9 +79,9 @@
   .dpad .up { grid-area: 1 / 2; border-radius: 8px 8px 0 0; } .dpad .down { grid-area: 3 / 2; border-radius: 0 0 8px 8px; }
   .dpad .left { grid-area: 2 / 1; border-radius: 8px 0 0 8px; } .dpad .right { grid-area: 2 / 3; border-radius: 0 8px 8px 0; }
   .dpad .hub { grid-area: 2 / 2; }
-  .stick { position: relative; width: 120px; height: 120px; border-radius: 50%; background: var(--ctl); border: 1px solid var(--ctl-line); }
+  .stick { position: relative; box-sizing: border-box; width: var(--stick-size); height: var(--stick-size); border-radius: 50%; background: var(--ctl); border: 1px solid var(--ctl-line); }
   .knob {
-    position: absolute; left: 50%; top: 50%; width: 52px; height: 52px; margin: -26px 0 0 -26px;
+    position: absolute; left: 50%; top: 50%; width: 44%; height: 44%; margin: -22% 0 0 -22%;
     border-radius: 50%; background: var(--ctl-on); border: 1px solid var(--ctl-line);
   }
   body.touch.hide-controls .controls { display: none; }
@@ -109,8 +111,6 @@
   }
   @media (max-height: 740px) and (orientation: portrait) {
     body.touch #stage { max-height: 30dvh; }
-    body.touch .dpad { width: 96px; height: 96px; grid-template-columns: repeat(3, 32px); grid-template-rows: repeat(3, 32px); }
-    body.touch .stick { width: 80px; height: 80px; }
     body.touch .face { grid-template-columns: repeat(3, 40px); grid-template-rows: repeat(3, 40px); }
     body.touch .shoulder { height: 30px; }
     body.touch .cluster { gap: 6px; }
@@ -119,22 +119,18 @@
     body.touch #stage { flex: 1; aspect-ratio: auto; max-height: none; }
     body.touch .controls { position: fixed; inset: 0 0 var(--toolbar-height, 40px); display: block; padding: 0; pointer-events: none; z-index: 1;
       --ctl: rgba(255, 255, 255, 0.12); --ctl-on: rgba(255, 255, 255, 0.45); --ctl-line: rgba(255, 255, 255, 0.28); --ctl-text: #fff;
-      --pad-size: min(105px, (100dvh - var(--toolbar-height, 40px) - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 84px) / 2);
+      --pad-size: min(96px, 100dvh - var(--toolbar-height, 40px) - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 84px);
       --face-size: min(44px, (100dvh - var(--toolbar-height, 40px) - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 68px) / 3); }
     body.touch .cluster { position: absolute; top: calc(8px + env(safe-area-inset-top)); bottom: calc(8px + env(safe-area-inset-bottom)); justify-content: space-between; pointer-events: auto; opacity: 0.75; }
     body.touch .cluster.left { left: calc(10px + env(safe-area-inset-left)); }
     body.touch .cluster.right { right: calc(10px + env(safe-area-inset-right)); }
     body.touch .cluster.mid { top: auto; left: 50%; transform: translateX(-50%); }
-    body.touch .dpad { flex-shrink: 0; width: var(--pad-size); height: var(--pad-size); grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(3, 1fr); }
+    body.touch .dpad { flex-shrink: 0; width: calc(var(--pad-size) * .75); height: calc(var(--pad-size) * .75); grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(3, 1fr); }
     body.touch .stick { flex-shrink: 0; box-sizing: border-box; width: var(--pad-size); height: var(--pad-size); }
     body.touch .shoulders { flex-shrink: 0; }
     body.touch .face { grid-template-columns: repeat(3, var(--face-size)); grid-template-rows: repeat(3, var(--face-size)); }
   }
-  @media (orientation: landscape) and (max-height: 360px) {
-    body.touch .controls { --pad-size: min(90px, 100dvh - var(--toolbar-height, 40px) - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 64px); }
-    body.touch .cluster.left { display: grid; grid-template-columns: repeat(2, var(--pad-size)); grid-template-rows: auto 1fr; gap: 8px; align-items: end; }
-    body.touch .cluster.left .shoulders { grid-column: 1 / -1; justify-self: start; }
-  }
+
 </style>
 </head>
 <body>
@@ -142,11 +138,13 @@
 <div id="touch" class="controls" aria-hidden="true">
   <div class="cluster left">
     <div class="shoulders"><div class="ctl shoulder" data-btn="256">L2</div><div class="ctl shoulder" data-btn="1024">L1</div></div>
-    <div class="dpad" data-dpad>
-      <span class="up" data-dir="16">▲</span><span class="left" data-dir="128">◀</span><span class="hub"></span>
-      <span class="right" data-dir="32">▶</span><span class="down" data-dir="64">▼</span>
+    <div class="movement">
+      <div class="stick" data-stick><div class="knob" id="knob"></div></div>
+      <div class="dpad" data-dpad>
+        <span class="up" data-dir="16">▲</span><span class="left" data-dir="128">◀</span><span class="hub"></span>
+        <span class="right" data-dir="32">▶</span><span class="down" data-dir="64">▼</span>
+      </div>
     </div>
-    <div class="stick" data-stick><div class="knob" id="knob"></div></div>
   </div>
   <div class="cluster mid">
     <div class="ctl small" data-btn="1">Select</div>
@@ -594,7 +592,8 @@ const missing = missingFeatures();
 
 const touchRoot = document.getElementById('touch'), knob = document.getElementById('knob');
 let touchPad = { buttons: 0, x: 0, y: 0, stick: false };
-const fingers = new Map();
+const fingers = new Map(), seenTouches = new Set();
+const touchButtons = Array.from(touchRoot.querySelectorAll('[data-btn],[data-dir]'), el => ({ el, mask: Number(el.dataset.btn || el.dataset.dir) }));
 if (matchMedia('(pointer: coarse)').matches || params.has('touch')) document.body.classList.add('touch');
 function circleOf(el) {
   const r = el.getBoundingClientRect();
@@ -603,10 +602,10 @@ function circleOf(el) {
 function onTouch(e) {
   if (e.cancelable) e.preventDefault();
   if (e.type === 'touchcancel') { pausePlayer(); releaseInput(); return; }
-  const seen = new Set();
+  seenTouches.clear();
   let buttons = 0, sx = 0, sy = 0, stick = false;
   for (const t of e.touches) {
-    seen.add(t.identifier);
+    seenTouches.add(t.identifier);
     let f = fingers.get(t.identifier);
     if (!f) {
       const start = document.elementFromPoint(t.clientX, t.clientY);
@@ -636,11 +635,11 @@ function onTouch(e) {
       if (button && touchRoot.contains(button)) buttons |= Number(button.dataset.btn);
     }
   }
-  for (const id of [...fingers.keys()]) if (!seen.has(id)) fingers.delete(id);
+  for (const id of fingers.keys()) if (!seenTouches.has(id)) fingers.delete(id);
   if (!stick) knob.style.transform = '';
-  touchPad = { buttons, x: sx, y: sy, stick };
-  touchRoot.querySelectorAll('[data-btn]').forEach((el) => el.classList.toggle('on', (buttons & Number(el.dataset.btn)) !== 0));
-  touchRoot.querySelectorAll('[data-dir]').forEach((el) => el.classList.toggle('on', (buttons & Number(el.dataset.dir)) !== 0));
+  const changed = touchPad.buttons ^ buttons;
+  touchPad.buttons = buttons; touchPad.x = sx; touchPad.y = sy; touchPad.stick = stick;
+  for (const { el, mask } of touchButtons) if (changed & mask) el.classList.toggle('on', !!(buttons & mask));
   if (Module.running) pollInput();
 }
 for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) touchRoot.addEventListener(type, onTouch, { passive: false });
@@ -1014,14 +1013,27 @@ function pollPlayer(port, gamepad, own) {
   const rumble = Module._ps2web_rumble(port), now = performance.now();
   const strong = motorStrength(rumble >> 8), weak = rumble & 1;
   const actuator = gamepad && gamepad.vibrationActuator;
-  if (actuator && (Math.abs(strong - player.strong) > 0.08 || weak !== player.weak || ((strong || weak) && now - player.rumbleAt > 100))) {
+  const rumbleController = actuator ? gamepad.index : null;
+  if (rumbleController !== player.rumbleController) {
+    player.rumbleController = rumbleController;
+    player.rumblePending = null; player.rumbleUnavailable = false;
+    player.strong = player.weak = 0; player.rumbleAt = 0;
+  }
+  // A slow or stuck platform haptics call must not accumulate promises while
+  // buttons are held. Input continues independently of optional vibration.
+  if (actuator && !player.rumblePending && !player.rumbleUnavailable && (Math.abs(strong - player.strong) > 0.08 || weak !== player.weak || ((strong || weak) && now - player.rumbleAt > 100))) {
     player.strong = strong;
     player.weak = weak;
     player.rumbleAt = now;
     try {
       const done = strong || weak ? actuator.playEffect('dual-rumble', { duration: 200, weakMagnitude: weak, strongMagnitude: strong }) : actuator.reset();
-      if (done && done.catch) done.catch(() => {});
-    } catch (error) {}
+      if (done && typeof done.then === 'function') {
+        const pending = player.rumblePending = {};
+        Promise.resolve(done).catch(() => {
+          if (player.rumblePending === pending) player.rumbleUnavailable = true;
+        }).finally(() => { if (player.rumblePending === pending) player.rumblePending = null; });
+      }
+    } catch (error) { player.rumbleUnavailable = true; }
   }
 }
 const controllerLabels = [document.getElementById('controller-status'), document.getElementById('controller-options')];

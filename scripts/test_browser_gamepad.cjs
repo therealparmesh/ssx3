@@ -249,6 +249,29 @@ const delay = (ms) => new Promise((r) => setTimeout(r, ms));
   v = await query("api-recovery");
   assert.equal(v.pads["0"][0], 0x4100);
   assert.equal(v.pads["1"][0], 0x2000);
+  // A platform that never completes haptics must not build an unbounded
+  // queue. Failed vibration must leave standard button input usable.
+  const haptics = await page.evaluate(async () => {
+    const original = Module._ps2web_rumble;
+    Module._ps2web_rumble = () => 0xff01;
+    let calls = 0, finish, reject;
+    const pad = qaPads.find(p => p?.index === players[0].controllerIndex);
+    pad.vibrationActuator = { playEffect() {
+      ++calls; return new Promise((yes,no) => { finish=yes; reject=no; });
+    }};
+    for (let i=0;i<1000;++i) { players[0].rumbleAt=0; pollInput(); }
+    const pendingCalls=calls;
+    finish(); await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+    players[0].rumbleAt=0; pollInput(); const resumedCalls=calls;
+    reject(Error('Controlled platform haptics failure'));
+    await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+    for (let i=0;i<1000;++i) { players[0].rumbleAt=0; pollInput(); }
+    Module._ps2web_rumble=original;
+    delete pad.vibrationActuator; pollInput();
+    return {pendingCalls,resumedCalls,finalCalls:calls};
+  });
+  assert.deepEqual(haptics,{pendingCalls:1,resumedCalls:2,finalCalls:2});
+  v=await query('bounded-haptics-failure-keeps-buttons');assert.equal(v.pads['0'][0],0x4100);
   const other = await browser.newPage();
   await other.goto("about:blank");
   await other.bringToFront();

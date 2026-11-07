@@ -10,7 +10,7 @@
     const worker = options.port || new (options.Worker || Worker)(options.url, { name: 'ssx3-presenter' });
     const state = new Int32Array(new SharedArrayBuffer(COUNT * 2 * 4));
     const slots = Array.from({ length: COUNT }, (_, id) => ({ id,
-      bytes: new Uint8Array(new SharedArrayBuffer(options.slotBytes || 4 * 1024 * 1024)), sequence: 0 }));
+      bytes: new Uint8Array(new SharedArrayBuffer(options.slotBytes || 1024 * 1024)), sequence: 0 }));
     const frames = [], free = slots.slice();
     let closed = false, failed = false, initialized = false, lastShown = 0, refresh = 1000 / 60, resolveReady, rejectReady;
     let replacements = 0;

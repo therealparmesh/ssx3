@@ -9,6 +9,16 @@ class Worker {
   terminate() { ++this.terminated; }
 }
 (async () => {
+  // Native SSX 3 frames fit three 1 MiB slots; do not reserve 12 MiB.
+  const native = create({ Worker, url: 'presenter.js', canvas: {} });
+  const nativeWorker = Worker.last, nativeInit = nativeWorker.messages[0];
+  assert.equal(nativeInit.buffers.reduce((sum, b) => sum + b.byteLength, 0), 3 * 1024 * 1024);
+  nativeWorker.emit({ type: 'ready', version: VERSION }); await native.ready;
+  for (let i = 0; i < 3; ++i) {
+    native.publish(new Uint8Array(512 * 448 * 4), 512, 448, false);
+    assert.equal(nativeWorker.messages.at(-1).buffer, undefined, 'Native frames must not grow a slot');
+  }
+  native.close();
   let shown = 0, wakes = 0;
   const p = create({ Worker, url: 'presenter.js', canvas: {}, slotBytes: 4, onPresent: () => ++shown, onCapacity: () => ++wakes });
   const worker = Worker.last, init = worker.messages[0], state = new Int32Array(init.slotState);
