@@ -1,5 +1,7 @@
 # SSX 3
 
+Unofficial fan project. Not affiliated with or endorsed by Electronic Arts.
+
 An SSX 3 (USA, PlayStation 2) browser port built on [ps2-web-recomp](https://github.com/snuri00/ps2-web-recomp). The Emotion Engine executable is statically translated to C++ and compiled to WebAssembly; the remaining console hardware runs in the runtime, with WebGPU graphics and stereo AudioWorklet output.
 
 This repository contains the runtime, recompiler, browser player, build scripts and source regression tests. Supply your own disc image. ROMs, BIOS files, generated game translations, compiled game assets and memory cards are excluded.
@@ -48,7 +50,7 @@ The steering and air-control labels assume the game's **Default** controller set
 
 ## Startup, graphics and saves
 
-Opening logos, the timed legal screen and startup movies are skipped by default. The normal title screen, memory-card prompts and profile choices remain interactive. Select **Options → Startup → Show full intro** to restore the sequence.
+Opening logos, the timed startup screen and opening movies are skipped. There is no full-intro option. The normal title screen, memory-card prompts and profile choices remain interactive.
 
 **Performance** visual effects are the default. **Original (lens flares)** restores the translated decorative effects and can reduce frame rate. Resolution and aspect ratio are also selectable. Settings save the current memory card before reloading; a failed save leaves the old setting intact.
 
@@ -58,7 +60,7 @@ Save career progress in the game first: **Mcomm → Options → Save game**, or 
 
 ## Status and testing
 
-The current [WebGPU desktop release status](docs/release-status.md) records exact builds, checks and limitations. Build from your own disc image; generated game binaries and disc data are not distributed in this repository. The earlier tagged [version 70 checkpoint](docs/webgpu-v70.md) remains documented.
+The current [WebGPU desktop release status](docs/release-status.md) records exact builds, checks and limitations. Build from your own disc image; generated game binaries and disc data are not distributed in this repository.
 
 Version 74 is deployed privately with a 64 ms split-renderer audio target for the existing three-image buffer. Five-minute hosted-traffic candidate windows pass at 60 fps with zero missing PCM in Chromium and Firefox; both pass all 27 keyboard/gamepad checkpoints. Actual published-runtime checks also pass: Chromium averages 60.00 fps with a 19.43 ms worst interval; Firefox averages 60.00 fps with an 18.72 ms interval, both with zero missing PCM. The desktop WebGPU gate passes; native app implementation is the next phase. See the [release status](docs/release-status.md) for exact scope and retained failures.
 
@@ -92,6 +94,6 @@ If your compiler needs libc++, add `-DCMAKE_CXX_FLAGS=-stdlib=libc++` when confi
 
 ## Credits and license
 
-The recompiler/runtime is derived from Samir Nuri's MIT-licensed [ps2-web-recomp](https://github.com/snuri00/ps2-web-recomp), based on commit `6526f4803d98e10de50bea3af104a4d26e9df033`. See [UPSTREAM.md](UPSTREAM.md), [LICENSE](LICENSE) and the preserved [upstream technical documentation](docs/upstream.md).
+The recompiler/runtime is derived from Samir Nuri's MIT-licensed [ps2-web-recomp](https://github.com/snuri00/ps2-web-recomp), based on commit `6526f4803d98e10de50bea3af104a4d26e9df033`. See [UPSTREAM.md](UPSTREAM.md), [LICENSE](LICENSE).
 
 The IPU VLC tables retain Play!'s BSD-2-Clause notice in [runtime/src/ipu/NOTICE](runtime/src/ipu/NOTICE). Game code and assets are not covered by this repository's license. This project is not affiliated with EA or Sony.

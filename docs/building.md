@@ -16,38 +16,7 @@ python3 scripts/serve.py build/web-ssx3-asyncify-worker games/ssx3/disc.iso 8620
 
 `scripts/build_web.sh ssx3` rebuilds this player after the wrapper has generated its code. `scripts/play_ssx3.sh` starts the same server at port 8620 by default. `scripts/host_ssx3.sh` optionally installs a local Linux user service with all required worker helpers; it is not needed for ordinary local play. These scripts share variant selection. Set `PS2_WEB_ASYNC=jspi` for the preceding main-thread JSPI variant, or `PS2_WEB_WORKER=OFF` for main-thread Asyncify. Rebuild and play with the same overrides. Generic games retain their preceding JSPI default.
 
-## Main-thread Asyncify variant
-
-The wrapper already generates the Asyncify translation for the default worker. For a diagnostic main-thread variant, complete the wrapper build so `games/ssx3/entries.txt`, vector recordings, native tools and SDK are available. The equivalent manual generation/build commands are:
-
-```sh
-build/tools/eerecomp games/ssx3/disc/SLUS_207.72 \
-  --entries games/ssx3/entries.txt --no-tail-calls \
-  --out generated/ssx3-asyncify
-python3 scripts/optional_visuals.py generated/ssx3-asyncify 002E30D0 002E3130
-python3 scripts/ssx3_startup.py generated/ssx3-asyncify
-build/tools/vurecomp games/ssx3/vu1 generated/ssx3-asyncify
-
-source tools/emsdk/emsdk_env.sh
-emcmake cmake -S . -B build/web-ssx3-asyncify -G Ninja \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DPS2_DEVELOPER_TOOLS=OFF \
-  -DPS2_WEB_ASYNC=asyncify -DPS2_WEB_WORKER=OFF \
-  -DPS2_GENERATED="$PWD/generated/ssx3-asyncify" \
-  -DPS2_WEB_ELF="$PWD/games/ssx3/disc/SLUS_207.72" \
-  -DPS2_WEB_BOOT_FILE="$PWD/build/web-ssx3/boot.txt" \
-  -DPS2_WEB_PATCHES=
-cmake --build build/web-ssx3-asyncify --target ps2web --parallel 2
-python3 scripts/serve.py build/web-ssx3-asyncify games/ssx3/disc.iso 8680
-```
-
-Use the original executable for both variants. The old `patches/ssx3-no-lensfx.pnach` is retained only as a legacy diagnostic; do not combine it with the selectable visual-effects build.
-
-The local server serves the selected directory directly. Use the directory and port for the variant being tested. Separate ports are separate storage origins, so export/import a card when switching between them. Alternate variants do not inherit qualification from the default worker.
-
-The browser host passes the selected startup/effects mode to the runtime. The native runner accepts `--fast-boot` and `--full-effects` to enable the corresponding paths.
-
-### Dedicated game worker
+## Dedicated game worker
 
 This is the default SSX 3 browser configuration. The explicit command, equivalent to `scripts/build_web.sh ssx3`, is:
 
@@ -113,4 +82,19 @@ Supply your own compatible runtime state in the served directory; it is not incl
 
 A private HTTPS deployment needs WebGPU, secure-context APIs, `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`, byte-range disc requests and suitable Wasm/JavaScript MIME types. Authentication must cover the player, disc and game assets. The existing private deployment's identity, credentials, bucket bindings and release objects are not part of this repository.
 
-The generic runtime design and additional porting flags are documented in [upstream.md](upstream.md).
+Generic recompiler flags are available from the tools’ `--help` output. See [UPSTREAM.md](../UPSTREAM.md) for provenance.
+
+## Compact game assets (candidate)
+
+The ISO is a local build input, not the planned hosted artifact:
+
+```sh
+python3 scripts/pack_game_assets.py games/ssx3/disc.iso build/assets/game-assets.pack
+python3 tests/test_asset_pack.py
+```
+
+The builder writes the `.pack` payload and a `.json` logical-block map. It
+verifies the supported USA executable, removes dedicated padding and opening
+movies/logos, deduplicates equal blocks and preserves other data. Both files are
+private generated game assets. The runtime streaming adapter and private hosting
+configuration must use the map before this replaces ISO serving.

@@ -5,6 +5,7 @@
 /tools/
 /third_party/wgpu-native/
 *.iso
+*.pack
 *.chd
 *.cso
 *.bin

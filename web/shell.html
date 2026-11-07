@@ -32,6 +32,7 @@
   #instructions { color: #c4c9d3; }
   body.touch .keyboard-help { display: none; }
   #prototype { color: #e8c37a; }
+  #affiliation { max-width: 46ch; color: #929ba9; font-size: 11px; }
   #help { margin: 0; line-height: 1.5; color: #e8c37a; }
   .controls { display: none; }
   body.touch { overscroll-behavior: none; touch-action: none; -webkit-user-select: none; user-select: none; }
@@ -160,10 +161,6 @@
     <option value="4:3">4:3</option>
     <option value="16:9">16:9</option>
   </select></label>
-  <label>Startup<select id="boot" title="The player saves your memory card and reloads when this changes.">
-    <option value="quick">Skip opening sequence</option>
-    <option value="original">Show full intro</option>
-  </select></label>
   <label>Visual effects<select id="effects" title="Original includes lens flares and may reduce frame rate. The player reloads to apply this setting.">
     <option value="performance">Performance</option>
     <option value="original">Original (lens flares)</option>
@@ -181,6 +178,7 @@
   <p id="help" role="status" hidden></p><button id="start" disabled>Loading…</button>
   <button id="overlay-options" type="button">Options</button>
   <button id="recovery-export" type="button" hidden>Export memory card</button>
+  <p id="affiliation">Unofficial fan project. Not affiliated with or endorsed by Electronic Arts.</p>
 </div></div>
 <script>
 const statusEl = document.getElementById('status');
@@ -661,18 +659,6 @@ aspectSelect.addEventListener('change', () => {
 });
 
 const controlsButton = document.getElementById('controls-toggle');
-const bootSelect = document.getElementById('boot');
-let bootMode = 'quick';
-try { if (localStorage.getItem('ps2web-boot') === 'original') bootMode = 'original'; } catch (e) {}
-if (params.has('intro')) bootMode = 'original';
-bootSelect.value = bootMode;
-bootSelect.addEventListener('change', () => {
-  pausePlayer();
-  const selected = bootSelect.value;
-  bootSelect.value = bootMode;
-  const url = new URL(location.href); url.searchParams.delete('intro');
-  reloadPlayer(url.href, () => { try { localStorage.setItem('ps2web-boot', selected); } catch (e) {} });
-});
 const effectsSelect = document.getElementById('effects');
 let effects = 'performance';
 try { if (localStorage.getItem('ps2web-effects') === 'original') effects = 'original'; } catch (e) {}
@@ -1295,7 +1281,7 @@ var Module = {
   presentCopy: preferFrameCopy(),
   prepareCopyFrames: '@PS2_WEB_ASYNC@' === 'jspi',
   fullEffects: effects === 'original',
-  fastBoot: bootMode === 'quick',
+  fastBoot: true,
   onHalt: (reason) => {
     failPlayer(reason || 'The game stopped unexpectedly. Export your memory card, then reload.');
   },
