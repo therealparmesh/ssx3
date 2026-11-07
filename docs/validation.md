@@ -58,6 +58,8 @@ pending vibration and continued button input after a haptics failure.
 Set `SSX3_TEST_TRANSIENT_FETCH=1` on the controller check to inject one HTTP503
 with Retry-After and verify recovery through the native streaming reader. Retry
 counts are recorded separately from terminal failures.
+Canvas tests reject redundant dimension assignments; browser pixel checks cover
+duplicate, width-only and height-only resizes, including retained images.
 
 For a release, exercise real gameplay, keyboard/controller reconnect, pause and
 focus changes, audio interruption, memory-card persistence/import/export,

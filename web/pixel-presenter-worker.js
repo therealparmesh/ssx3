@@ -133,7 +133,8 @@ importScripts('./frame-clock.js');
         const { width, height } = message;
         if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 || width > 16384 || height > 16384)
           throw new Error('Invalid presentation size.');
-        canvas.width = width; canvas.height = height;
+        if (canvas.width !== width) canvas.width = width;
+        if (canvas.height !== height) canvas.height = height;
       } else if (message?.type === 'stop') {
         stopped = true; running = false; paused = true;
         cancelPreparation(); prepared = null; frames.length = 0;

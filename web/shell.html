@@ -723,8 +723,8 @@ function fitCanvas() {
       Module._ps2web_resize(width, height);
     }
   } else if (canvas.width !== width || canvas.height !== height) {
-    canvas.width = width;
-    canvas.height = height;
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
     if (Module.running && Module._ps2web_resize) Module._ps2web_resize(width, height);
   }
 }

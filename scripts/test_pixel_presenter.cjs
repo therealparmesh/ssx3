@@ -20,7 +20,8 @@ async function exercise(usePort){
   return Atomics.compareExchange(array,index,expected,value);
  }};
  const gpuContext={configure(){},unconfigure(){++unconfigured},getCurrentTexture(){return{createView(){return{}}}}};
- const canvas={width:64,height:32,getContext(){return gpuContext}};
+ const dimensions={width:64,height:32},canvasWrites=[];
+ const canvas={get width(){return dimensions.width},set width(value){canvasWrites.push(['width',value]);dimensions.width=value},get height(){return dimensions.height},set height(value){canvasWrites.push(['height',value]);dimensions.height=value},getContext(){return gpuContext}};
  const sandbox={Uint8Array,Int32Array,Uint32Array,SharedArrayBuffer,Atomics:atomics,navigator:{gpu:{requestAdapter:async()=>({requestDevice:async()=>device}),getPreferredCanvasFormat:()=> 'bgra8unorm'}},GPUBufferUsage:{COPY_SRC:4,COPY_DST:8},GPUTextureUsage:{COPY_DST:1,TEXTURE_BINDING:2},requestAnimationFrame(fn){nextRaf=fn;return 1},addEventListener(){},postMessage(value){worker.emit(structuredClone(value))}};
  class Port {start(){this.started=true}close(){this.closed=true}postMessage(message){worker.emit(structuredClone(message))}}
  sandbox.MessagePort=Port;sandbox.self=sandbox;const context=vm.createContext(sandbox);sandbox.importScripts=()=>vm.runInContext(fs.readFileSync(temp+'/frame-clock.js','utf8'),context);
@@ -59,6 +60,10 @@ async function exercise(usePort){
  }
  producer.pause(true);await deliver();producer.publish(new Uint8Array([23,23,23,255]),1,1,false);await deliver();const count=uploads.length;tick();tick();assert.equal(uploads.length,count,'Pause must freeze presentation');
  producer.resize(80,60);producer.pause(false);await deliver();tick();assert.equal(uploads.at(-1).first,23);assert.deepEqual(viewports.at(-1).slice(0,4),[0,0,80,60]);assert.equal(bufferDestroyed,2,'Returning to an unaligned width must destroy the old upload buffer');
+ const beforeWrites=canvasWrites.length;
+ producer.resize(80,60);await deliver();assert.equal(canvasWrites.length,beforeWrites,'Duplicate resize must not reset the canvas');
+ producer.resize(80,61);await deliver();assert.deepEqual(canvasWrites.slice(beforeWrites),[['height',61]],'Height-only resize must not reset width');
+ producer.resize(81,61);await deliver();assert.deepEqual(canvasWrites.slice(beforeWrites+1),[['width',81]],'Width-only resize must not reset height');
  lose({message:'QA device loss'});await Promise.resolve();await Promise.resolve();assert.equal(failures.length,1);const before=uploads.length;tick();assert.equal(uploads.length,before);producer.close();assert.equal(worker.terminated,1);
 }
 async function exerciseInitializationStop(phase){

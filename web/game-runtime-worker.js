@@ -59,7 +59,10 @@ self.addEventListener('message', async function initialize(event) {
         throw new Error('Invalid display size');
       if (producer) producer.resize(width, height);
       else if (started) Module._ps2web_resize(width, height);
-      else { Module.canvas.width = width; Module.canvas.height = height; }
+      else {
+        if (Module.canvas.width !== width) Module.canvas.width = width;
+        if (Module.canvas.height !== height) Module.canvas.height = height;
+      }
     },
     cardExists() { return FS.analyzePath(card).exists; },
     readCard() {

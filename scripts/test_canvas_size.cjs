@@ -28,8 +28,8 @@ for (const worker of [false, true]) for (const running of [false, true]) {
   let width = 64, height = 64;
   const canvas = {
     clientWidth: 0, clientHeight: 0,
-    get width() { return width; }, set width(value) { assert(!worker, 'Transferred canvas must not be resized in the page'); width = value; },
-    get height() { return height; }, set height(value) { assert(!worker, 'Transferred canvas must not be resized in the page'); height = value; },
+    get width() { return width; }, set width(value) { assert(!worker, 'Transferred canvas must not be resized in the page'); assert.notEqual(value, width, 'Unchanged width must not reset the drawing buffer'); width = value; },
+    get height() { return height; }, set height(value) { assert(!worker, 'Transferred canvas must not be resized in the page'); assert.notEqual(value, height, 'Unchanged height must not reset the drawing buffer'); height = value; },
   };
   const Module = { running, offscreenTransferred: worker, _ps2web_resize: (...args) => resizes.push(args) };
   const context = vm.createContext({ canvas, Module, window: {}, document: {
