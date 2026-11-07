@@ -1,6 +1,6 @@
 # Release status
 
-The current private deployment is version 77. The browser release uses WebGPU,
+The current private deployment is version 78. The browser release uses WebGPU,
 WebAssembly workers and a 64 ms audio reserve. Native apps and WebGL experiments
 are parked on separate branches and are not browser-release requirements.
 
@@ -48,20 +48,32 @@ checks, not a new frame-rate or audio-consumption qualification. The unchanged
 Wasm checksum above retains its prior performance evidence; end-to-end timing
 against compact hosted assets still needs qualification.
 
-Site source: `b8ae424d9793e71dcbd0a5ca3575335a97948a73`.
-Runtime release: `778f2e6b3f49999956e1e0c743bb13f30a3da07a3826ee424f24c796b580ace3`.
+Site source: `22994eeda9b01759f345d58f7218d020bf5b3f1f`.
+Runtime release: `e104c8f4a69da6b88f69745b0fbfc9a632f703ed587afbd04b3de1fce74767b7`.
 Asset pack SHA-256: `a112508523d071a5bf34d96f90a09c7020379c138706a31d96371bb51a344038`.
+
+## Player layout and startup
+
+Version 78 adds a compact start/pause panel, keyboard-ready Play button,
+controller connection feedback, safe-area toolbar padding and scrollable Options.
+The Chromium touch check passes 11 cases from 320×568 through 768×1024, including
+actual touch scrolling, rotation while Cross is held, touch cancellation and no
+unchanged-controller DOM writes. Chrome and Firefox each pass 27 local controller
+checks. These use emulated input on desktop, not physical devices.
+
+Player HTML now loads directly from the deployment without the previous 21
+object-store HEAD checks. `/health` separately checks all current objects;
+storage exceptions return 503 with Retry-After. This removes a storage failure
+path from page delivery. The original private Chrome startup HTTP 500 was not
+captured with enough detail to establish its source and remains recorded.
 
 ## Work in progress
 
-One private Chrome cold start timed out after an HTTP 500. A subsequent
-network-instrumented run passed all 27 controller checks without HTTP error
-responses or application errors. The initial failure remains unexplained, so
-startup reliability is still open.
-
-Presentation, controller feedback and portrait/landscape transitions are also
-being reviewed. Earlier release logs and rejected experiments remain in Git
-history; they are not instructions for the current player.
+New five-minute hosted timing/audio qualification is in progress. Earlier
+qualification above applies to the same Wasm binary but does not replace the
+current release gate. The first local Firefox layout run failed while compressed
+assets were being regenerated; the unchanged stable build passed the follow-up.
+The original generic failure is retained, with improved harness diagnostics.
 
 See [building](building.md) and [validation](validation.md) for reproducible
 commands. No GitHub CI is required or triggered by this workflow.
