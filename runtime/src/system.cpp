@@ -354,23 +354,48 @@ bool load_state(const std::string &path) {
 std::uint64_t frame_count() { return g_frames.load(std::memory_order_relaxed); }
 
 bool load_elf(const std::string &path, std::uint32_t &entry) {
-    std::ifstream file(path, std::ios::binary);
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
     if (!file) return false;
-    const std::vector<std::uint8_t> data{std::istreambuf_iterator<char>(file), {}};
-    if (data.size() < 52 || std::memcmp(data.data(), "\x7f" "ELF", 4) != 0) return false;
-    const auto u32 = [&](std::size_t o) { std::uint32_t v; std::memcpy(&v, data.data() + o, 4); return v; };
-    const auto u16 = [&](std::size_t o) { std::uint16_t v; std::memcpy(&v, data.data() + o, 2); return v; };
-    entry = u32(24);
-    const std::uint32_t phoff = u32(28);
-    for (std::uint32_t i = 0; i < u16(44); ++i) {
-        const std::size_t ph = phoff + i * u16(42);
-        if (u32(ph) != 1) continue;
-        const std::uint32_t offset = u32(ph + 4), vaddr = physical(u32(ph + 8)), filesz = u32(ph + 16), memsz = u32(ph + 20);
-        if (vaddr + memsz > kRamSize || offset + filesz > data.size()) return false;
-        std::memcpy(g_ram + vaddr, data.data() + offset, filesz);
-        watch_span(vaddr, filesz, "boot:load_exec");
-        std::memset(g_ram + vaddr + filesz, 0, memsz - filesz);
+    const auto end = file.tellg();
+    if (end < std::streamoff(52)) return false;
+    const auto size = static_cast<std::uint64_t>(end);
+    const auto read = [&](std::uint64_t offset, void *out, std::uint32_t bytes) {
+        if (offset > size || bytes > size - offset) return false;
+        file.seekg(static_cast<std::streamoff>(offset));
+        file.read(static_cast<char *>(out), bytes);
+        return bool(file);
+    };
+    const auto u32 = [](const std::uint8_t *p) {
+        return std::uint32_t(p[0]) | (std::uint32_t(p[1]) << 8) |
+               (std::uint32_t(p[2]) << 16) | (std::uint32_t(p[3]) << 24);
+    };
+    const auto u16 = [](const std::uint8_t *p) { return std::uint32_t(p[0]) | (std::uint32_t(p[1]) << 8); };
+    std::uint8_t header[52], program[32];
+    if (!read(0, header, sizeof header) || std::memcmp(header, "\x7f" "ELF\1\1\1", 7) != 0 ||
+        u32(header + 20) != 1 || u16(header + 40) < sizeof header) return false;
+    const std::uint32_t phoff = u32(header + 28), stride = u16(header + 42), count = u16(header + 44);
+    if (stride < sizeof program || !count || phoff > size ||
+        std::uint64_t(count) * stride > size - phoff) return false;
+    // Validate every load before writing guest RAM, including later segments.
+    // Keep headers on the stack and stream payloads into their final locations.
+    for (int pass = 0; pass < 2; ++pass) {
+        bool loadable = false;
+        for (std::uint32_t i = 0; i < count; ++i) {
+            if (!read(std::uint64_t(phoff) + std::uint64_t(i) * stride, program, sizeof program)) return false;
+            if (u32(program) != 1) continue;
+            loadable = true;
+            const std::uint32_t offset = u32(program + 4), vaddr = physical(u32(program + 8));
+            const std::uint32_t filesz = u32(program + 16), memsz = u32(program + 20);
+            if (filesz > memsz || vaddr > kRamSize || memsz > kRamSize - vaddr ||
+                offset > size || filesz > size - offset) return false;
+            if (!pass) continue;
+            if (!read(offset, g_ram + vaddr, filesz)) return false;
+            watch_span(vaddr, filesz, "boot:load_exec");
+            std::memset(g_ram + vaddr + filesz, 0, memsz - filesz);
+        }
+        if (!loadable) return false;
     }
+    entry = u32(header + 24);
     return true;
 }
 

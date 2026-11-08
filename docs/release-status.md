@@ -147,8 +147,28 @@ A separate 90-second bare main/worker animation-loop capture, with no GPU API
 calls, stayed below 19.13 ms. These isolation tests narrow the investigation but
 do not establish a browser/GPU root cause or explain the control audio underrun.
 
-Direct ELF segment reads and shared runtime file caching still require
-measurement and correctness checks. ELF metadata
+An unpublished startup change reads ELF segments directly into guest RAM after
+validating the headers, file spans and RAM bounds. It removes the full-file
+vector and its growth allocations. With the actual SSX 3 executable, an isolated
+Wasm allocation audit counted peak temporary C++ allocations falling from
+6,295,552 to 4,096 bytes: exactly 6 MiB removed and 24 allocations reduced to one.
+The complete 32 MiB loaded RAM, entry and watch notifications match the original
+loader. These counters exclude preloaded input, static guest RAM and underlying
+malloc allocations; they do not measure process RSS or gameplay FPS. The extra
+bounds/read code costs 1,065 compressed bytes across Wasm and JavaScript.
+
+The linked native loader test and ASan/UBSan checks pass eight valid layouts,
+28 malformed files and a missing file, including overlapping segments, BSS and
+address aliases. The old loader and a deliberately broken BSS variant fail the
+tests. Firefox normal-boot captures match all 600 images. Chrome's first control
+differs on 17 early transitions; another unchanged control produces the same
+variation and matches all 600 candidate images. All captures are retained.
+Separate one-minute normal card/menu/race windows pass the existing frame/audio
+gates in both browsers: Chrome's maximum gap is 21.815 ms, Firefox's 19.360 ms,
+with zero missing PCM frames. Prior timing/audio failures remain unresolved;
+these bounded passes are not release qualification. The hosted build is unchanged.
+
+Shared runtime file caching still requires measurement and correctness checks. ELF metadata
 stripping preserves loaded bytes and entry but saves only 2,495 gzip bytes
 (66,156 raw); it remains unpublished. The audit goal stays open.
 See [building](building.md) and [validation](validation.md) for local commands.
