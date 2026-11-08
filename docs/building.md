@@ -87,7 +87,7 @@ A private HTTPS deployment needs WebGPU, secure-context APIs, `Cross-Origin-Open
 
 Generic recompiler flags are available from the tools’ `--help` output. See [UPSTREAM.md](../UPSTREAM.md) for provenance.
 
-## Compact game assets (candidate)
+## Compact game assets
 
 The ISO is a local build input. Private hosting uses the compact pack:
 
