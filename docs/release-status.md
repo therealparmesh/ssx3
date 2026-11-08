@@ -53,7 +53,7 @@ Replaced GPU buffers are explicitly destroyed after their last submission or
 unmap. A separate 4 MiB CPU temporary used to initialize the VRAM mirror is also
 removed. These are allocation/resource counts and a removed temporary; they do
 not measure iOS process/GPU resident memory. The fixed-snapshot Wasm heap remained
-256 MiB in both variants. The compiled Wasm grew by 385 bytes.
+256 MiB in both variants.
 
 Chrome and Firefox each passed eight renderer modes covering 64 exact ordered
 frames, doubled scale, staged uploads, nonzero-offset reads, intentional shader
