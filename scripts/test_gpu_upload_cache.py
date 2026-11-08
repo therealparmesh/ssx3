@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the renderer's actual upload-cache functions with poisoned backing storage."""
 import argparse
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -13,7 +14,8 @@ root = Path(__file__).resolve().parent.parent
 source = (root / 'runtime/src/gs/gpu/gpu.cpp').read_text()
 start = source.index('constexpr std::uint32_t kCacheWords =')
 end = source.index('std::uint32_t arena_append(', start)
-cache = source[start:end].replace('kCacheWords = 4u << 20', 'kCacheWords = 4096')
+cache, replaced = re.subn(r'kCacheWords = [^;]+;', 'kCacheWords = 4096;', source[start:end], count=1)
+assert replaced == 1
 initialize = next(line.strip() for line in source.splitlines() if line.strip().startswith('g_cache_copy.') or line.strip().startswith('g_cache_copy ='))
 fixture = r'''#include "gs/gpu/upload_history.hpp"
 #include <algorithm>

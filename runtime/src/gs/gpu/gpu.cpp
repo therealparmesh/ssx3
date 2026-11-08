@@ -387,7 +387,9 @@ void dispatch_linear(Pipeline p, std::uint32_t items, std::uint32_t param) {
     g_commands.push_back({p, std::min(groups, 1024u), (groups + 1023) / 1024, param});
 }
 
-constexpr std::uint32_t kCacheWords = 4u << 20;
+// Keep repeated uploads without reserving 16 MiB each on CPU and GPU.
+// Oversized or evicted payloads retain the exact arena upload path.
+constexpr std::uint32_t kCacheWords = 1u << 20;
 constexpr std::size_t kCacheMinBytes = 256;
 
 struct CacheEntry {
