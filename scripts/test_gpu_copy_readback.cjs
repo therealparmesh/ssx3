@@ -23,6 +23,23 @@ let browser;
     await page.evaluateOnNewDocument((fault) => {
       // Firefox also installs init scripts in the initial, insecure blank tab.
       if (typeof GPUAdapter === 'undefined') return;
+      window.qaBuffers = [];
+      const buffers = new WeakMap(), createBuffer = GPUDevice.prototype.createBuffer;
+      const destroyBuffer = GPUBuffer.prototype.destroy, mapBuffer = GPUBuffer.prototype.mapAsync;
+      GPUDevice.prototype.createBuffer = function(descriptor) {
+        const buffer = createBuffer.call(this, descriptor);
+        const record = {size: descriptor.size, usage: descriptor.usage, maxRead: 0, destroyed: false};
+        qaBuffers.push(record); buffers.set(buffer, record); return buffer;
+      };
+      GPUBuffer.prototype.destroy = function() {
+        const record = buffers.get(this); if (record) record.destroyed = true;
+        return destroyBuffer.call(this);
+      };
+      GPUBuffer.prototype.mapAsync = function(mode, offset = 0, size = this.size - offset) {
+        const record = buffers.get(this);
+        if (record && (mode & GPUMapMode.READ)) record.maxRead = Math.max(record.maxRead, size);
+        return mapBuffer.call(this, mode, offset, size);
+      };
       window.qaConstantFaults = 0;
       window.qaTestReadFailures = fault === 'read-failure';
       const getRange = GPUBuffer.prototype.getMappedRange;
@@ -79,7 +96,7 @@ let browser;
     await page.waitForFunction(() => qaProbe.result || qaProbe.errors.length, { timeout: 60000 });
     const result = await page.evaluate(async () => ({ native: qaProbe.result, errors: qaProbe.errors,
       messages: qaProbe.messages, gpu: qaGpu, constantFaults: qaConstantFaults, expectedReadFailures: qaExpectedReadFailures, validation: await qaDevice.popErrorScope(),
-      uploads: Module.uploadBuffers?.stats,
+      uploads: Module.uploadBuffers?.stats, buffers: qaBuffers,
       profileBytes: FS.analyzePath('/profile.txt').exists ? FS.readFile('/profile.txt').length : 0,
       futures: Object.keys(WebGPU.Internals.futures).length }));
     result.browser = kind; result.mode = mode; result.pageErrors = errors;
@@ -113,6 +130,10 @@ let browser;
     assert.equal(result.native.failedReadbackCases, mode === 'read-failure' ? 2 : 0);
     assert.equal(result.expectedReadFailures, mode === 'read-failure' ? 2 : 0);
     assert(result.native.nonzeroSourceOffset >= 8192);
+    const readers = result.buffers.filter(buffer => buffer.usage === 9 && buffer.maxRead);
+    const largestRead = Math.max(...readers.map(buffer => buffer.maxRead));
+    assert(readers.every(buffer => buffer.size <= largestRead * 2), 'Readback storage must follow actual read sizes instead of reserving maximum VRAM');
+    assert(readers.some(buffer => buffer.destroyed), 'Retired asynchronous readback buffers must be explicitly destroyed');
     if (mode === 'staged') assert(result.uploads.staged > 0, 'Exercise actual mapped staging');
     if (mode === 'profile') assert(result.profileBytes > 0, 'Profiling test requires GPU timestamp-query support');
     console.log('PASS', mode, JSON.stringify({ native: result.native, gpu: result.gpu }));

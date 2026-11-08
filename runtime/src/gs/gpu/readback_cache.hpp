@@ -15,6 +15,13 @@ public:
 
     void clear() { valid_.fill(false); }
 
+    // A new WebGPU VRAM buffer is zero-initialized. Mirror that state directly
+    // instead of constructing another full VRAM-sized temporary to copy it.
+    void reset_zero() {
+        data_.assign(size, 0);
+        valid_.fill(true);
+    }
+
     void invalidate(std::uint64_t first, std::uint64_t end) {
         if (end <= first) return;
         if (end - first >= size) { clear(); return; }

@@ -138,6 +138,12 @@ void memory_card_retries_failed_writes() {
 void readback_cache_tracks_gpu_writes() {
     using Cache = ps2::gs::gpu::ReadbackCache;
     Cache cache;
+    cache.reset_zero();
+    std::array<std::uint8_t, 16> zero;
+    zero.fill(0xA5);
+    expect(cache.copy(Cache::size - zero.size(), zero.size(), zero.data()), "Initial zero VRAM must be valid through its last page");
+    expect(zero == std::array<std::uint8_t, 16>{}, "Initial VRAM bytes must be zero");
+    cache.clear();
     std::vector<std::uint8_t> input(Cache::size, 0x5A), output(Cache::page_size * 2);
     expect(!cache.copy(0, 1, output.data()), "Empty readback cache returned data");
     cache.store(0, Cache::size, input.data());

@@ -200,7 +200,7 @@ WGPUBuffer g_vram = nullptr, g_tables = nullptr, g_params = nullptr, g_data = nu
 std::uint32_t g_decoded_used = 0;
 bool g_rendered[512] = {};
 bool g_decode = true;
-std::uint64_t g_params_size = 0, g_data_size = 0;
+std::uint64_t g_params_size = 0, g_data_size = 0, g_readback_size = 0;
 WGPUBindGroupLayout g_layout = nullptr;
 WGPUPipelineLayout g_pipeline_layout = nullptr;
 WGPUBindGroup g_group = nullptr;
@@ -903,6 +903,15 @@ WGPUBuffer make_buffer(std::uint64_t size, WGPUBufferUsage usage) {
     return wgpuDeviceCreateBuffer(g_device, &d);
 }
 
+// All users of a replaced buffer have already been submitted (or, for
+// readbacks, unmapped). Destroy releases its storage without awaiting JS GC;
+// WebGPU retains the allocation until any submitted GPU work is finished.
+void retire_buffer(WGPUBuffer buffer) {
+    if (!buffer) return;
+    wgpuBufferDestroy(buffer);
+    wgpuBufferRelease(buffer);
+}
+
 void rebuild_group() {
     if (g_group) wgpuBindGroupRelease(g_group);
     WGPUBindGroupEntry e[8] = {};
@@ -924,14 +933,14 @@ void ensure_capacity() {
     bool changed = false;
     const std::uint64_t data_bytes = std::max<std::uint64_t>(g_arena.size() * 4, 16);
     if (data_bytes > g_data_size) {
-        if (g_data) wgpuBufferRelease(g_data);
+        retire_buffer(g_data);
         g_data_size = std::max<std::uint64_t>(g_data_size * 2, (data_bytes + (4u << 20) - 1) & ~((4ull << 20) - 1));
         g_data = make_buffer(g_data_size, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
         changed = true;
     }
     const std::uint64_t param_bytes = std::max<std::uint64_t>(g_param_records.size(), 1) * kParamStride;
     if (param_bytes > g_params_size) {
-        if (g_params) wgpuBufferRelease(g_params);
+        retire_buffer(g_params);
         g_params_size = std::max<std::uint64_t>(g_params_size * 2, std::max<std::uint64_t>(param_bytes, 64 * 1024));
         g_params = make_buffer(g_params_size, WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
         changed = true;
@@ -1145,6 +1154,13 @@ bool copy_mapped(WGPUBuffer buffer, std::uint64_t bytes, void *out) {
 }
 
 bool read_back(WGPUBuffer source, std::uint64_t bytes, void *out, std::uint64_t offset = 0) {
+    // Display readbacks use their own asynchronous slots. Reserve synchronous
+    // storage only on demand, growing to the largest actual read so far.
+    if (bytes > g_readback_size) {
+        retire_buffer(g_readback);
+        g_readback_size = std::max(bytes, g_readback_size * 2);
+        g_readback = make_buffer(g_readback_size, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
+    }
     submit_copy(source, g_readback, bytes, offset);
     bool done = false;
     WGPUBufferMapCallbackInfo cb = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
@@ -1398,8 +1414,7 @@ bool init(Mode m) {
 #ifdef __EMSCRIPTEN__
     g_buffered_surface = EM_ASM_INT({ return Module['bufferedSurface'] ? 1 : 0; });
 #endif
-    const std::vector<std::uint8_t> empty_vram(kMemorySize);
-    g_readback_cache.store(0, kMemorySize, empty_vram.data());
+    g_readback_cache.reset_zero();
     g_vram = make_buffer(static_cast<std::uint64_t>(kMemorySize) * g_scale * g_scale, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
     std::vector<std::uint32_t> tables;
     swizzle_tables(tables);
@@ -1411,7 +1426,6 @@ bool init(Mode m) {
     g_decoded = make_buffer(static_cast<std::uint64_t>(kDecodedWords) * 4, WGPUBufferUsage_Storage);
     if (const char *decode = std::getenv("PS2_DECODE")) g_decode = std::atoi(decode) != 0;
     g_cache_copy.assign(kCacheWords, 0);
-    g_readback = make_buffer(static_cast<std::uint64_t>(g_copy_words) * 4, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
     if (g_timestamps) {
         WGPUQuerySetDescriptor qd = WGPU_QUERY_SET_DESCRIPTOR_INIT;
         qd.type = WGPUQueryType_Timestamp;
@@ -2024,7 +2038,7 @@ bool display_async(const DisplaySource &src, std::vector<std::uint32_t> &rgba, s
     if (slot) {
         const std::uint64_t bytes = static_cast<std::uint64_t>(src.width) * src.height * g_scale * g_scale * 4;
         if (slot->size < bytes) {
-            if (slot->buffer) wgpuBufferRelease(slot->buffer);
+            retire_buffer(slot->buffer);
             slot->size = bytes;
             slot->buffer = make_buffer(bytes, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
         }

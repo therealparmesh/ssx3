@@ -51,7 +51,10 @@ SSX3_TEST_BROWSER=firefox node scripts/test_gpu_copy_readback.cjs
 SSX3_TEST_BROWSER=chrome node scripts/test_gpu_copy_readback.cjs
 ```
 
-Set `PUPPETEER_MODULE` to its installed directory when it is outside the project. `SSX3_TEST_URL` selects another fixture URL and `SSX3_TEST_OUTPUT` selects the result directory. Optional `SSX3_GPU_TEST_PROFILE=1` also requires timestamp-query support and exercises the profiling submission path. The fixture verifies all pixels from 64 ordered asynchronous frames, varying dimensions, doubled scale, staged uploads, synchronous display and a nonzero-offset VRAM readback. It needs a real WebGPU browser and does not qualify game performance or physical devices.
+Set `PUPPETEER_MODULE` to its installed directory when it is outside the project. `SSX3_TEST_URL` selects another fixture URL and `SSX3_TEST_OUTPUT` selects the result directory. Optional `SSX3_GPU_TEST_PROFILE=1` also requires timestamp-query support and exercises the profiling submission path. The fixture verifies all pixels from 64 ordered asynchronous frames, varying dimensions, doubled scale, staged uploads, synchronous display and a nonzero-offset VRAM readback. It also checks that readback allocations follow actual read sizes and that
+replaced buffers are explicitly destroyed. Allocation counters describe API
+resources, not measured process or GPU resident memory. It needs a real WebGPU
+browser and does not qualify game performance or physical devices.
 
 ## Pixel presenter regression without game assets
 
