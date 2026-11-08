@@ -108,6 +108,16 @@ CPU savings, while compressed Wasm grew 144,267 bytes and startup CPU increased.
 A compatible growable-memory prototype passed pixels but showed no paired CPU
 saving; its extra WebGPU shims were reverted. Production remains version 87.
 
+An early-clipping/selective-record-initialization experiment was also rejected.
+It avoided attribute construction for about 4,666 clipped triangles/frame and
+passed 98,304 full-record reference comparisons, eleven renderer modes/browser
+and 600 exact race images/browser. Six 90-second desktop windows passed their
+frame/audio gates, but runtime-worker CPU/frame improved only 0.22% on average,
+within control variation; the clean validation pair was slightly slower. One
+candidate sample is explicitly flagged for concurrent compression analysis and
+remains in the evidence. The original source and build were restored. These
+passing windows do not resolve earlier intermittent presentation/audio failures.
+
 A named diagnostic profile identifies vertex processing, batch emission, GIF
 parsing, VIF/VU execution and queue submission as useful CPU targets. Large futex
 samples are blocked wall time, not busy CPU. The test used an AMD RDNA 3 adapter
