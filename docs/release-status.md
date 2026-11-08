@@ -1,18 +1,27 @@
 # Release status
 
-The owner-private site is version 86. It hosts the WebGPU/WebAssembly worker
+The owner-private site is version 87. It hosts the WebGPU/WebAssembly worker
 player and compact game assets. Native applications and WebGL remain parked.
 No GitHub CI was run or triggered for these changes.
 
 ## Current release
 
-- Runtime source: `4fbba0f06c75e2efa54be55dc33f2392c7306307`.
-- Site source: `e43db08a0a25eddd25a593fc9e0d04d23a59e386`.
-- Runtime release: `77115ad6a2d88a8d6152b3c907b5d11ba47341d899196b41eae747308b7f2525`.
-- Wasm SHA-256: `68fc0b52debada68458656398b0038c95369a3aafa5faaca1994acf7e8c5a993`.
+- Runtime source: `2626455d9d24b3e3c108b5698041be2cb35232d1`.
+- Site source: `0c31c2e94c573ee0dae854e937079aaafa0a9b89`.
+- Runtime release: `a4d13337dc90d5bbacb3493f93cb8ddc3b77ff789aab28f96e2dc3be2302f724`.
+- Wasm SHA-256: `a2ecdc0e3200ad62b819ef7b3d9883628cb448a3404b6addc0ce99195b6b3fc6`.
 - Asset-pack SHA-256: `a112508523d071a5bf34d96f90a09c7020379c138706a31d96371bb51a344038`.
 
 ## Measured reductions
+
+Boot inputs are unlinked after their contents have been copied into guest RAM,
+launch arguments and patches. Completed preload hooks are also discarded. A
+Chromium heap snapshot showed that the hooks independently retained the package,
+so unlinking files alone did not save memory. Diagnostic garbage collection
+reduced backing storage from 4,112,109 to 221,303 bytes, and the package WeakRef
+expired: exactly 3,890,806 bytes became collectible. The actual candidate passed
+with the optional patch file absent and present. Production adds no GC calls.
+This is backing-storage evidence, not a measured process-RSS or FPS improvement.
 
 The upload cache uses 4 MiB each on CPU and GPU instead of 16 MiB each, removing
 24 MiB of combined allocations. Exact byte comparisons, collision handling,
@@ -40,22 +49,23 @@ preserves non-overlapping entries behind the append head.
 
 ## Validation
 
-All 600 successive captured native race images matched the control. Chrome and
-Firefox each passed eleven renderer modes: ordered exact pixels, doubled scale,
+All 600 successive captured native race images matched version 86. The renderer
+is unchanged; version 86's eleven-mode Chrome/Firefox checks cover ordered exact
+pixels, doubled scale,
 staged uploads, varying decoded textures, full decode capacity and fallback,
 profiling, intentional shader faults and failed-readback recovery. Each browser
 also passed 28 synthetic keyboard/controller checkpoints. The actual cache
 functions passed poisoned-storage, collision, guard, wrap and pinned-entry checks
 under ASan/UBSan and native CTest.
 
-The version 86 candidate passed separate five-minute owner-private HTTPS Snow Jam
+The version 87 candidate passed separate five-minute owner-private HTTPS Snow Jam
 race/results windows at 1280×800, DPR 1 on Linux with WebGPU explicitly enabled.
 The normal card/menu/startup path was used; profiling was disabled.
 
 | Check | Chromium 156 | Firefox 159 |
 | --- | --- | --- |
-| GPU submissions/s | 60.002506 | 60.000007 |
-| Maximum interval | 18.505 ms | 19.100 ms |
+| GPU submissions/s | 60.002433 | 60.000107 |
+| Maximum interval | 18.085 ms | 18.860 ms |
 | Missing stereo PCM frames | 0 | 0 |
 | Terminal fetch failures | 0 | 0 |
 
@@ -93,7 +103,9 @@ not recorded. These remain unverified. Device access is disabled. Desktop checks
 do not certify physical controllers, iOS stability, hardware audio/display delivery
 or a complete campaign playthrough.
 
-Preload-file lifetime, CPU setup reuse, compiler settings, ELF metadata and
-duplicated hosted runtime storage still require measurement and correctness
-checks. They are not counted as achieved gains. The audit goal stays open.
+CPU setup reuse, compiler settings, direct ELF load-segment reads and duplicated
+hosted runtime storage still require measurement and correctness checks. Removing
+ELF section metadata preserves all loaded bytes and entry, but saves only 2,495
+bytes with like-for-like gzip (66,156 raw); it remains an unpublished candidate.
+These candidates are not counted as achieved gains. The audit goal stays open.
 See [building](building.md) and [validation](validation.md) for local commands.
