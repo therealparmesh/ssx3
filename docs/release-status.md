@@ -1,18 +1,46 @@
 # Release status
 
-The owner-private site is version 84. It hosts the WebGPU/WebAssembly worker
+The owner-private site is version 85. It hosts the WebGPU/WebAssembly worker
 player and compact game assets. Native applications and WebGL remain parked.
 No GitHub CI was run or triggered for these changes.
 
 ## Current release
 
-- Runtime source: `9fdc982ff241b8df6c2b02a2a937022b6ee08819`.
-- Site source: `3787bf04750e4bd047d6d3f6bf88fe317abc070c`.
-- Runtime release: `89b7110f1f07dd443cfb71779ee0620152e1358f8349a77587eb92c44d7447cb`.
-- Wasm SHA-256: `c1ec40a709d58ce2ef42c3890336698206925d2aba743b4031e871d3772f88e5`.
+- Runtime source: `9f6732b609405f7fd56f36aabb4581c920f03716`.
+- Site source: `254beca3cdd1662205f49f58246917cfc1151b50`.
+- Runtime release: `1a2231a197c4945daef9b147e4f18760fe484ffa66ab48515d46e12e0318c1d6`.
+- Wasm SHA-256: `0ff901720e113424a843e868bbed910397c2b364168b0b3c9b30e80975393c57`.
 - Asset-pack SHA-256: `a112508523d071a5bf34d96f90a09c7020379c138706a31d96371bb51a344038`.
 
-## Allocation reductions
+## Upload-shadow initialization and cache
+
+Version 85 avoids clearing the 16 MiB CPU upload shadow at startup. Cache entries,
+partial tail words and shader guards are initialized before publication, so the
+unused bytes need no initial value. The allocation is retained; this is fewer
+startup writes, not a claimed 16 MiB RAM saving. Ten fresh Node/V8 Wasm instances
+per variant gave isolated initialization medians of 6.889 ms and 0.005 ms with
+Emscripten -O3, pthreads and 256 MiB fixed linear memory. This does not measure
+complete browser startup or iOS performance.
+
+The cache now preserves entries behind its append head. Previously, a pinned
+oldest entry could prevent a non-overlapping insertion despite available space.
+The old implementation failed the new capacity check. The actual cache functions
+passed poisoned-storage checks for 513 payload sizes, collisions, guard bytes,
+wraparound and pinned-entry eviction, including ASan/UBSan and native CTest.
+A fixed-race comparison found no meaningful upload traffic reduction; the cache
+fix is counted as correctness, not a measured gameplay speedup.
+
+Chrome and Firefox each passed eleven renderer modes. New checks cover varying
+decoded textures, the full 16 MiB decode budget and overflow fallback. Deliberately
+broken decoding and undersized decode storage were rejected with valid GPU calls.
+Existing pixel, scale, staged upload, profiling and readback-failure checks passed.
+
+An adaptive decoded-scratch candidate was rejected: the real race still required
+16 MiB, with six additional retired allocations totaling 16,683,024 bytes. The
+fixed decoder budget is retained. Passing pixels alone did not qualify that
+candidate as a gain.
+
+## Retained allocation reductions
 
 Version 84 creates synchronous GPU readback storage only when needed, growing it
 to actual read sizes. A local 60-second fixed-snapshot gameplay comparison used
@@ -56,14 +84,14 @@ they did not establish the iOS restart cause.
 
 ## Desktop qualification
 
-The version 84 candidate passed separate five-minute owner-private HTTPS Snow Jam
+The version 85 candidate passed separate five-minute owner-private HTTPS Snow Jam
 race/results windows at 1280×800, DPR 1 on Linux with WebGPU explicitly enabled.
 The normal card/menu/startup path was used. Profiling was disabled.
 
 | Check | Chromium 156 | Firefox 159 |
 | --- | --- | --- |
-| GPU submissions/s | 60.002545 | 59.999943 |
-| Maximum interval | 20.930 ms | 19.080 ms |
+| GPU submissions/s | 60.002430 | 59.999975 |
+| Maximum interval | 19.935 ms | 18.580 ms |
 | Missing stereo PCM frames | 0 | 0 |
 | Terminal fetch failures | 0 | 0 |
 
@@ -83,8 +111,9 @@ do not certify physical controllers, iOS stability, display/audio hardware or a
 complete campaign playthrough.
 
 The performance audit also identified CPU setup reuse, compiler tuning,
-texture-cache initialization, decoded-texture scratch sizing, preload ELF metadata,
+preload ELF metadata, redundant runtime-asset lookups,
 and duplicated hosted runtime storage as candidates requiring measurement and
-correctness evidence. They are not counted as achieved gains. The goal stays open.
+correctness evidence. The upload cache itself should be measured against its
+32 MiB CPU/GPU allocation budget before altering or removing it. They are not counted as achieved gains. The goal stays open.
 
 See [building](building.md) and [validation](validation.md) for local commands.

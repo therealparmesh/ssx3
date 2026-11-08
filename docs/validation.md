@@ -23,6 +23,10 @@ blocks, partial/cross-block removals, truncated input and invalid output paths.
 Production packs additionally need hashes of every retained file checked against
 the input, plus gameplay verification using the packed streaming path.
 
+The upload-cache check compiles the actual renderer cache functions with poisoned
+backing storage. It covers payload equality, hash collisions, zero guard bytes,
+ring wrap and eviction of pinned entries; `--sanitize` enables ASan and UBSan.
+
 ## Browser integration
 
 Build and serve the worker player as described in [building](building.md).
@@ -63,6 +67,9 @@ with Retry-After and verify recovery through the native streaming reader. Retry
 counts are recorded separately from terminal failures.
 Canvas tests reject redundant dimension assignments; browser pixel checks cover
 duplicate, width-only and height-only resizes, including retained images.
+Decoded-texture pixel checks exercise varying texture sizes, the 16 MiB capacity,
+overflow fallback, and rejection of deliberately broken decode shaders or
+undersized decode buffers.
 
 For a release, exercise real gameplay, keyboard/controller reconnect, pause and
 focus changes, audio interruption, memory-card persistence/import/export,
@@ -80,10 +87,3 @@ SHA-256, pins its pack URL by payload SHA-256, rejects anonymous requests and
 removes the hosted ISO. Release identity includes both compressed and raw bytes.
 Hosted controller automation must record Cloudflare cookie-domain notifications
 separately from application errors; retain every original failing check.
-
-The upload-cache check compiles the actual renderer cache functions with poisoned
-backing storage. It covers payload equality, hash collisions, zero guard bytes,
-ring wrap and eviction of pinned entries; `--sanitize` enables ASan and UBSan.
-Decoded-texture pixel checks exercise varying texture sizes, the 16 MiB capacity,
-overflow fallback, and rejection of deliberately broken decode shaders or
-undersized decode buffers.
