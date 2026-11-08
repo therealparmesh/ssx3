@@ -113,8 +113,35 @@ parsing, VIF/VU execution and queue submission as useful CPU targets. Large fute
 samples are blocked wall time, not busy CPU. The test used an AMD RDNA 3 adapter
 and a stable 1280×800 viewport; it does not describe iPhone performance.
 
-CPU setup reuse, hot-path diagnostics, direct ELF segment reads and shared runtime
-file caching still require measurement and correctness checks. ELF metadata
+An unpublished renderer candidate reuses setup identity until state changes,
+retaining the byte comparison after a rewrite. A temporary diagnostic counted
+10,099,722 avoided comparisons out of 10,682,537 eligible draws across 601 frames
+(94.54%, about 16,805 avoided 100-byte comparisons/frame). Production browser
+builds also omit GS register counters and optional GS tracing; native and browser
+developer builds retain those diagnostics. Wasm shrank 2,422 bytes raw / 722 bytes
+gzip. Temporary measurement counters are absent from the candidate.
+
+All 600 native race images matched the release. The actual setup-selection block
+passed 200,004 reference comparisons under ASan/UBSan, including flushes, equal
+rewrites, all setup words and identities above 32 bits. Both deliberately broken
+identity variants failed. Eleven renderer modes passed in each desktop browser.
+
+Four preplanned 90-second Chromium diagnostic windows used candidate/control/
+control/candidate order. Mean CPU/frame fell 0.86%, within the control's 2.76%
+sample spread, so no whole-browser CPU or FPS gain is claimed. One control window
+had 832 missing stereo PCM frames. Maximum presentation gaps were 19.855, 26.690,
+33.880 and 31.570 ms respectively; three windows failed the unchanged 25 ms gate.
+These failures remain in the evidence. A subsequent phase-timing capture had no
+visible long gaps. A longer control capture reproduced fifteen 26–29 ms gaps:
+each display callback arrived late with three frames already queued, and its
+GPU submission followed within 0.7 ms. Maximum callback work was 2.59 ms and
+native read mapping stayed below 22.84 ms. This locates those gaps before the
+presentation callback, without identifying why delivery was delayed. Both
+browsers passed all 28 synthetic keyboard/controller checks on the candidate.
+The source candidate remains unpublished while the timing failures are isolated.
+
+Direct ELF segment reads and shared runtime file caching still require
+measurement and correctness checks. ELF metadata
 stripping preserves loaded bytes and entry but saves only 2,495 gzip bytes
 (66,156 raw); it remains unpublished. The audit goal stays open.
 See [building](building.md) and [validation](validation.md) for local commands.

@@ -269,7 +269,7 @@ struct Batch {
     std::vector<std::uint32_t> prims;
     std::vector<std::uint32_t> setups;
     std::vector<std::uint32_t> boxes;
-    std::uint64_t key = ~0ull;
+    std::uint64_t key = ~0ull, setup_version = 0;
     int minx = 1 << 30, miny = 1 << 30, maxx = -1, maxy = -1;
     std::uint32_t fbp = 0, fbw = 0, fpsm = 0, zbp = 0, zpsm = 0;
     bool zte = false, zwrite = false;
@@ -280,7 +280,7 @@ struct Batch {
 
 struct SetupCache {
     std::uint32_t generation = ~0u, clut = ~0u;
-    std::uint64_t attr = ~0ull;
+    std::uint64_t attr = ~0ull, version = 0;
     std::uint32_t setup[kSetupWords] = {};
     std::uint32_t flags = 0;
     std::uint64_t key = 0;
@@ -1498,6 +1498,8 @@ void draw(const State &st, const Vertex *v, int count) {
     const Context &c = st.ctx[(attr >> 9) & 1u];
     SetupCache &cache = g_setup_cache;
     if (cache.generation != g_setup_generation || cache.attr != attr || cache.clut != g_clut_slot) {
+        // Every rewrite gets a new identity, including state and CLUT changes.
+        ++cache.version;
         cache.generation = g_setup_generation;
         cache.attr = attr;
         cache.clut = g_clut_slot;
@@ -1645,12 +1647,13 @@ void draw(const State &st, const Vertex *v, int count) {
     b.zwrite = b.zwrite || (zte && !(flags & 32u));
     const std::size_t setups = b.setups.size() / kSetupWords;
     std::uint32_t setup_index;
-    if (setups && std::memcmp(b.setups.data() + (setups - 1) * kSetupWords, setup, kSetupWords * 4) == 0) {
+    if (setups && (b.setup_version == cache.version || std::memcmp(b.setups.data() + (setups - 1) * kSetupWords, setup, kSetupWords * 4) == 0)) {
         setup_index = static_cast<std::uint32_t>(setups - 1);
     } else {
         setup_index = static_cast<std::uint32_t>(setups);
         b.setups.insert(b.setups.end(), setup, setup + kSetupWords);
     }
+    b.setup_version = cache.version;
     if (flags & 2u) {
         if (g_batch_reads.empty() || g_batch_reads.back().lo != tex.lo || g_batch_reads.back().hi != tex.hi) {
             bool known = false;

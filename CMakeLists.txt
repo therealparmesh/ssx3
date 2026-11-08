@@ -89,6 +89,9 @@ add_library(ps2runtime STATIC
     runtime/src/iop/cdvdfsv.cpp)
 target_include_directories(ps2runtime PUBLIC runtime/include)
 target_compile_options(ps2runtime PRIVATE -Wall -Wextra)
+if(PS2_DEVELOPER_TOOLS)
+    target_compile_definitions(ps2runtime PRIVATE PS2_DEVELOPER_TOOLS)
+endif()
 if(EMSCRIPTEN AND PS2_WEB_ASYNC STREQUAL "asyncify")
     # The deferred wait-promise workaround is for the compatibility renderer.
     # JSPI keeps the original native queue notification path.

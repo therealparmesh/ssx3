@@ -48,11 +48,20 @@ constexpr bool gpu_on() { return false; }
 constexpr bool cpu_raster() { return true; }
 #endif
 
+#if defined(__EMSCRIPTEN__) && !defined(PS2_DEVELOPER_TOOLS)
+constexpr bool kDiagnostics = false;
+#else
+constexpr bool kDiagnostics = true;
+#endif
+
 bool trace_display() {
-    static const bool enabled = std::getenv("PS2_TRACE_DISPLAY") != nullptr;
-    return enabled;
+    if constexpr (kDiagnostics) {
+        static const bool enabled = std::getenv("PS2_TRACE_DISPLAY") != nullptr;
+        return enabled;
+    }
+    return false;
 }
-std::uint64_t g_writes[128];
+[[maybe_unused]] std::uint64_t g_writes[128];
 std::vector<std::uint32_t> g_gpu_frame;
 bool g_odd_field = false;
 
@@ -458,13 +467,15 @@ void vertex(std::uint32_t x, std::uint32_t y, std::uint32_t z, std::uint8_t f, b
 
 void write(std::uint32_t reg, std::uint64_t value) {
     State &s = g_state;
-    ++g_writes[reg & 127u];
+    if constexpr (kDiagnostics) ++g_writes[reg & 127u];
     constexpr std::uint64_t kVertexRegs = (1ull << 0x01) | (1ull << 0x02) | (1ull << 0x03) | (1ull << 0x04) | (1ull << 0x05) | (1ull << 0x0A) | (1ull << 0x0C) | (1ull << 0x0D);
     if (reg >= 64 || !((kVertexRegs >> reg) & 1u)) ++g_setup_generation;
-    static const char *seq = std::getenv("PS2_TRACE_GSSEQ");
-    if (seq) {
-        static std::uint64_t n = 0, start = std::strtoull(seq, nullptr, 10);
-        if (++n >= start && n < start + 100000) std::fprintf(stderr, "[gs] w %02X %016llX\n", reg, static_cast<unsigned long long>(value));
+    if constexpr (kDiagnostics) {
+        static const char *seq = std::getenv("PS2_TRACE_GSSEQ");
+        if (seq) {
+            static std::uint64_t n = 0, start = std::strtoull(seq, nullptr, 10);
+            if (++n >= start && n < start + 100000) std::fprintf(stderr, "[gs] w %02X %016llX\n", reg, static_cast<unsigned long long>(value));
+        }
     }
     switch (reg) {
     case 0x00:
@@ -572,10 +583,12 @@ void signal(std::uint32_t reg, std::uint64_t value) {
 
 void write_packed(std::uint32_t reg, const Reg128 &q) {
     State &s = g_state;
-    static const char *const seq = std::getenv("PS2_TRACE_GSSEQ");
-    if (seq) [[unlikely]] {
-        static std::uint64_t n = 0, start = std::strtoull(seq, nullptr, 10);
-        if (++n >= start && n < start + 100000) std::fprintf(stderr, "[gs] w %02X %016llX\n", reg, static_cast<unsigned long long>(q.d[0]));
+    if constexpr (kDiagnostics) {
+        static const char *const seq = std::getenv("PS2_TRACE_GSSEQ");
+        if (seq) [[unlikely]] {
+            static std::uint64_t n = 0, start = std::strtoull(seq, nullptr, 10);
+            if (++n >= start && n < start + 100000) std::fprintf(stderr, "[gs] w %02X %016llX\n", reg, static_cast<unsigned long long>(q.d[0]));
+        }
     }
     switch (reg) {
     case 0x0: write(0x00, q.d[0] & 0x7FFu); break;
@@ -966,14 +979,17 @@ void dump_region(const char *spec) {
 }
 
 void stats() {
-    if (const char *spec = std::getenv("PS2_DUMP_VRAM")) dump_region(spec);
+    if constexpr (kDiagnostics)
+        if (const char *spec = std::getenv("PS2_DUMP_VRAM")) dump_region(spec);
 #ifdef PS2_GPU
     gpu::stats();
 #endif
-    std::fprintf(stderr, "[gs] %llu primitives drawn, register writes:", static_cast<unsigned long long>(g_primitives));
-    for (int r = 0; r < 128; ++r)
-        if (g_writes[r]) std::fprintf(stderr, " %02X:%llu", r, static_cast<unsigned long long>(g_writes[r]));
-    std::fprintf(stderr, "\n");
+    if constexpr (kDiagnostics) {
+        std::fprintf(stderr, "[gs] %llu primitives drawn, register writes:", static_cast<unsigned long long>(g_primitives));
+        for (int r = 0; r < 128; ++r)
+            if (g_writes[r]) std::fprintf(stderr, " %02X:%llu", r, static_cast<unsigned long long>(g_writes[r]));
+        std::fprintf(stderr, "\n");
+    }
 }
 
 }
