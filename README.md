@@ -62,7 +62,7 @@ Save career progress in the game first: **Mcomm → Options → Save game**, or 
 
 The current [WebGPU desktop release status](docs/release-status.md) records exact builds, checks and limitations. Build from your own disc image; generated game binaries and disc data are not distributed in this repository.
 
-Version 74 is deployed privately with a 64 ms split-renderer audio target for the existing three-image buffer. Five-minute hosted-traffic candidate windows pass at 60 fps with zero missing PCM in Chromium and Firefox; both pass all 27 keyboard/gamepad checkpoints. Actual published-runtime checks also pass: Chromium averages 60.00 fps with a 19.43 ms worst interval; Firefox averages 60.00 fps with an 18.72 ms interval, both with zero missing PCM. The desktop WebGPU gate passes; native app implementation is the next phase. See the [release status](docs/release-status.md) for exact scope and retained failures.
+The owner-private site runs the WebGPU worker player with compact game assets. The [release status](docs/release-status.md) records the current version, measured allocation reductions and bounded desktop checks.
 
 WebGPU is the selected graphics backend; current production readiness remains unqualified. WebGL work has been abandoned and is not a fallback. A compatible hardware WebGPU adapter is required; the player explains missing browser capabilities before starting.
 
