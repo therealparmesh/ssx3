@@ -141,6 +141,8 @@ self.addEventListener('message', async function initialize(event) {
       }
     }],
     async onRuntimeInitialized() {
+      // Completed preload hooks can retain the downloaded package buffer.
+      delete Module.preRun;
       if (Module.failed) return;
       if (producer) await producer.ready;
       else GL.offscreenCanvases.canvas = Module.canvas;

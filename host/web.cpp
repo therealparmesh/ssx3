@@ -613,6 +613,11 @@ void *emulate(void *data) {
         fail("Could not load the game executable. Reload to try again.");
         return nullptr;
     }
+    // Boot inputs have been copied into guest RAM, launch arguments and patches.
+    // Remove every preload view: even boot.txt can retain the ELF's shared buffer.
+    std::remove("/game/core.elf");
+    std::remove("/game/boot.txt");
+    std::remove("/game/patches.txt");
     ps2::boot(entry, launch.args);
     if (g_state_url) {
         const double size = ps2web_url_size(g_state_url);
