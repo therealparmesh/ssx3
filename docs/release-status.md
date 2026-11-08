@@ -140,6 +140,13 @@ presentation callback, without identifying why delivery was delayed. Both
 browsers passed all 28 synthetic keyboard/controller checks on the candidate.
 The source candidate remains unpublished while the timing failures are isolated.
 
+The unchanged presenter, supplied with synthetic pixels and no game, Wasm,
+audio or disc workload, reproduced seven long gaps over three minutes (maximum
+27.055 ms). No callback found an empty queue; maximum callback work was 1.225 ms.
+A separate 90-second bare main/worker animation-loop capture, with no GPU API
+calls, stayed below 19.13 ms. These isolation tests narrow the investigation but
+do not establish a browser/GPU root cause or explain the control audio underrun.
+
 Direct ELF segment reads and shared runtime file caching still require
 measurement and correctness checks. ELF metadata
 stripping preserves loaded bytes and entry but saves only 2,495 gzip bytes
