@@ -103,9 +103,18 @@ not recorded. These remain unverified. Device access is disabled. Desktop checks
 do not certify physical controllers, iOS stability, hardware audio/display delivery
 or a complete campaign playthrough.
 
-CPU setup reuse, compiler settings, direct ELF load-segment reads and duplicated
-hosted runtime storage still require measurement and correctness checks. Removing
-ELF section metadata preserves all loaded bytes and entry, but saves only 2,495
-bytes with like-for-like gzip (66,156 raw); it remains an unpublished candidate.
-These candidates are not counted as achieved gains. The audit goal stays open.
+ThinLTO was not adopted: four balanced fixed-race samples showed inconsistent
+CPU savings, while compressed Wasm grew 144,267 bytes and startup CPU increased.
+A compatible growable-memory prototype passed pixels but showed no paired CPU
+saving; its extra WebGPU shims were reverted. Production remains version 87.
+
+A named diagnostic profile identifies vertex processing, batch emission, GIF
+parsing, VIF/VU execution and queue submission as useful CPU targets. Large futex
+samples are blocked wall time, not busy CPU. The test used an AMD RDNA 3 adapter
+and a stable 1280×800 viewport; it does not describe iPhone performance.
+
+CPU setup reuse, hot-path diagnostics, direct ELF segment reads and shared runtime
+file caching still require measurement and correctness checks. ELF metadata
+stripping preserves loaded bytes and entry but saves only 2,495 gzip bytes
+(66,156 raw); it remains unpublished. The audit goal stays open.
 See [building](building.md) and [validation](validation.md) for local commands.
