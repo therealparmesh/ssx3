@@ -23,7 +23,7 @@ const cases = [
   [0, 5120, 2, 1, 8191],
 ];
 let checked = 0;
-for (const worker of [false, true]) for (const running of [false, true]) {
+for (const touch of [false, true]) for (const worker of [false, true]) for (const running of [false, true]) {
   const resizes = [], properties = [];
   let width = 64, height = 64;
   const canvas = {
@@ -34,14 +34,16 @@ for (const worker of [false, true]) for (const running of [false, true]) {
   const Module = { running, offscreenTransferred: worker, _ps2web_resize: (...args) => resizes.push(args) };
   const context = vm.createContext({ canvas, Module, window: {}, document: {
     getElementById(id) { assert.equal(id, 'bar'); return { getBoundingClientRect: () => ({ height: 47 }) }; },
-    body: { style: { getPropertyValue: name => properties.findLast(p => p[0] === name)?.[1] || '', setProperty: (...args) => properties.push(args) } },
+    body: { classList: {contains: name => name === 'touch' && touch}, style: { getPropertyValue: name => properties.findLast(p => p[0] === name)?.[1] || '', setProperty: (...args) => properties.push(args) } },
   } });
   vm.runInContext(source, context);
   for (const [cssWidth, cssHeight, dpr, expectedWidth, expectedHeight] of cases) {
     canvas.clientWidth = cssWidth; canvas.clientHeight = cssHeight; context.window.devicePixelRatio = dpr;
     context.fitCanvas();
+    const effectiveRatio = Math.min(dpr || 1, touch ? 1 : 2, 8191 / Math.max(1, cssWidth), 8191 / Math.max(1, cssHeight));
+    const expected = touch ? [Math.max(1, Math.round(cssWidth * effectiveRatio)), Math.max(1, Math.round(cssHeight * effectiveRatio))] : [expectedWidth, expectedHeight];
     const dimensions = worker ? [Module.workerCanvasWidth, Module.workerCanvasHeight] : [canvas.width, canvas.height];
-    assert.deepEqual(dimensions, [expectedWidth, expectedHeight], `Invalid canvas size for ${cssWidth}x${cssHeight} @ ${dpr}`);
+    assert.deepEqual(dimensions, expected, `Invalid canvas size for ${cssWidth}x${cssHeight} @ ${dpr}`);
     assert.deepEqual([canvas.clientWidth, canvas.clientHeight], [cssWidth, cssHeight]);
     assert.deepEqual(properties.at(-1), ['--toolbar-height', '47px']);
     if (worker || running) assert.deepEqual(resizes.at(-1), dimensions);

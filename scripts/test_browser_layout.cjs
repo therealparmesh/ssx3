@@ -25,8 +25,8 @@ async function geometry(){return page.evaluate(()=>{const r=id=>{const e=documen
  await page.evaluate(()=>{qaPads=[];dispatchEvent(new Event('gamepaddisconnected'));});
  assert.match(await page.$eval('#controller-status',e=>e.textContent),/Connect a controller/);
  checks.push({label:'paused-controller-feedback',passed:true});
- for(const [name,width,height] of [['small-portrait',320,568],['portrait',390,844],['short-landscape',568,320],['landscape',844,390],['tablet',768,1024]]){
-  await page.setViewport({width,height,hasTouch:true,isMobile:true,deviceScaleFactor:1});
+ for(const [name,width,height] of [['small-portrait',320,568],['portrait',390,844],['iphone14-browser-portrait',390,658],['short-landscape',568,320],['landscape',844,390],['tablet',768,1024]]){
+  await page.setViewport({width,height,hasTouch:true,isMobile:true,deviceScaleFactor:name.startsWith('iphone14')?3:1});
   await page.waitForFunction(()=>Math.abs(canvas.clientWidth-document.getElementById('stage').clientWidth)<=1);
   const controls=await page.evaluate(()=>Object.fromEntries(['.stick','.dpad','.face'].map(selector=>{const r=document.querySelector(selector).getBoundingClientRect();return [selector,{x:r.x,y:r.y,w:r.width,h:r.height}];})));
   const stick=controls['.stick'],dpad=controls['.dpad'],face=controls['.face'];
@@ -34,6 +34,21 @@ async function geometry(){return page.evaluate(()=>{const r=id=>{const e=documen
   assert(Math.abs((stick.y+stick.h/2)-(dpad.y+dpad.h/2))<1,name+' movement controls must share a row');
   assert(stick.x>=0&&dpad.x+dpad.w<=face.x,name+' movement controls overlap action buttons');
   assert(dpad.y+dpad.h<=height&&stick.y+stick.h<=height,name+' movement controls clipped');
+  if(height>width){
+   const compact=await page.evaluate(()=>{
+    const box=s=>document.querySelector(s).getBoundingClientRect();
+    const root=box('#touch'),mid=box('.cluster.mid'),movement=box('.movement'),face=box('.face');
+    const left=box('.cluster.left'),right=box('.cluster.right');
+    return {top:mid.top-root.top,bottom:root.bottom-Math.max(left.bottom,right.bottom),alignment:Math.abs(movement.top+movement.height/2-face.top-face.height/2)};
+   });
+   assert(compact.top<=12,name+' excessive space above controller');
+   assert(compact.bottom<=12,name+' excessive space below controller');
+   assert(compact.alignment<1,name+' movement and face controls must align');
+  }
+  if(name.startsWith('iphone14')){
+   await page.waitForFunction(()=>Module.workerCanvasWidth===canvas.clientWidth&&Math.abs(Module.workerCanvasHeight-canvas.clientHeight)<=1);
+   checks.push({label:'iphone14-dpr3-bounded-output',passed:true,output:await page.evaluate(()=>({dpr:devicePixelRatio,width:Module.workerCanvasWidth,height:Module.workerCanvasHeight}))});
+  }
   const g=await geometry();assert(!g.overflow,name+' horizontal overflow');assert(g.bar.y+g.bar.h<=height+1,name+' toolbar clipped');assert(g.panel.x>=0&&g.panel.x+g.panel.w<=width+1);assert(g.panel.y>=0&&g.panel.y+g.panel.h<=height+1);
   await page.click('#overlay-options');await page.waitForFunction(()=>document.getElementById('settings').open);
   const o=(await geometry()).options;assert(o.x>=0&&o.x+o.w<=width+1,name+' options width');assert(o.y>=0&&o.y+o.h<=height+1,name+' options height');

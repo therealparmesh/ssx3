@@ -53,7 +53,9 @@ emulated touch viewports from 320×568 to 768×1024, actual touch scrolling and
 native input observation across rotation/cancellation; it also checks keyboard
 startup and unchanged controller labels during play. It checks that the D-pad
 stays beside the joystick without overlapping the action buttons, and sends 80
-real touch presses through the native worker. Controller checks include bounded
+real touch presses through the native worker. Portrait checks bound controller
+padding and align movement/action rows; an iPhone 14-sized 390×658 viewport at
+DPR 3 verifies that touch output stays at CSS-pixel resolution. Controller checks include bounded
 pending vibration and continued button input after a haptics failure.
 Set `SSX3_TEST_TRANSIENT_FETCH=1` on the controller check to inject one HTTP503
 with Retry-After and verify recovery through the native streaming reader. Retry
