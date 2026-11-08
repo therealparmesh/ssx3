@@ -226,6 +226,79 @@ void check_fade_and_modulation(std::uint32_t scale) {
     color_rectangle(true, 0x807F5279u);
     expect_color(0xFDA3F1u, scale);
 }
+void check_decoded_textures(std::uint32_t scale) {
+    const unsigned widths[] = {16, 64, 128}, heights[] = {16, 32, 64};
+    const unsigned tw[] = {4, 6, 7}, th[] = {4, 5, 6};
+    for (unsigned test = 0; test < 3; ++test) {
+        const unsigned across = widths[test], down = heights[test], bw = (across + 63) / 64;
+        std::vector<std::uint32_t> input(across * down);
+        for (unsigned i = 0; i < input.size(); ++i) input[i] = pixel(test + 1, i);
+        ps2::gs::State state{};
+        // Keep texture storage away from the destination so all 65 sprites
+        // remain in one batch and enter the actual decoded-texture path.
+        state.bitbltbuf = (8192ull << 32) | (std::uint64_t(bw) << 48);
+        state.trxreg = across | (std::uint64_t(down) << 32);
+        ps2::gs::gpu::image_begin(state);
+        ps2::gs::gpu::image_data(reinterpret_cast<const std::uint8_t *>(input.data()), input.size() * 4);
+        state.prim = 6u | 0x110u;
+        state.prmodecont = state.colclamp = 1;
+        auto &context = state.ctx[0];
+        context.frame = std::uint64_t(bw) << 16;
+        context.zbuf = 1ull << 32;
+        context.scissor = (std::uint64_t(across - 1) << 16) | (std::uint64_t(down - 1) << 48);
+        context.tex0 = 8192ull | (std::uint64_t(bw) << 14) | (std::uint64_t(tw[test]) << 26) |
+                       (std::uint64_t(th[test]) << 30) | (1ull << 34);
+        context.clamp = 5;
+        ++ps2::gs::g_setup_generation;
+        ps2::gs::Vertex vertices[2]{};
+        for (auto &vertex : vertices) { vertex.r = vertex.g = vertex.b = vertex.a = 128; vertex.q = 1; }
+        vertices[1].x = vertices[1].u = across * 16;
+        vertices[1].y = vertices[1].v = down * 16;
+        for (unsigned primitive = 0; primitive < 65; ++primitive) ps2::gs::gpu::draw(state, vertices, 2);
+        std::vector<std::uint32_t> output;
+        std::uint32_t width = 0, height = 0;
+        const DisplaySource src{0, bw, ps2::gs::PSMCT32, 0, 0, across, down, false};
+        check(ps2::gs::gpu::display(src, output, width, height), "Decoded texture readback");
+        check(width == across * scale && height == down * scale, "Decoded texture dimensions");
+        for (unsigned y = 0; y < height; ++y) for (unsigned x = 0; x < width; ++x)
+            check((output[y * width + x] & 0xffffffu) == (input[(y / scale) * across + x / scale] & 0xffffffu),
+                  "Decoded texture pixels remain exact");
+    }
+    // Four different setup keys fill the original 16 MiB decoded budget; a
+    // fifth keeps the existing direct-sampling fallback. All samples read a
+    // separate, constant-color part of the wrapped texture.
+    std::vector<std::uint32_t> input(1024 * 1024, 0xff123456u);
+    ps2::gs::State state{};
+    state.bitbltbuf = (8192ull << 32) | (16ull << 48);
+    state.trxreg = 1024ull | (1024ull << 32);
+    ps2::gs::gpu::image_begin(state);
+    ps2::gs::gpu::image_data(reinterpret_cast<const std::uint8_t *>(input.data()), input.size() * 4);
+    state.prim = 6u | 0x110u;
+    state.prmodecont = state.colclamp = 1;
+    state.ctx[0].frame = 1ull << 16;
+    state.ctx[0].zbuf = 1ull << 32;
+    state.ctx[0].scissor = (31ull << 16) | (15ull << 48);
+    state.ctx[0].tex0 = 8192ull | (16ull << 14) | (10ull << 26) | (10ull << 30) | (1ull << 34);
+    state.ctx[0].clamp = 5;
+    ps2::gs::Vertex vertices[2]{};
+    for (auto &vertex : vertices) { vertex.r = vertex.g = vertex.b = vertex.a = 128; vertex.q = 1; }
+    vertices[1].x = vertices[1].u = vertices[1].y = vertices[1].v = 32;
+    for (unsigned setup = 1; setup <= 5; ++setup) {
+        state.texa = setup;
+        vertices[0].x = (setup - 1) * 32;
+        vertices[1].x = setup * 32;
+        ++ps2::gs::g_setup_generation;
+        for (unsigned primitive = 0; primitive < 65; ++primitive) ps2::gs::gpu::draw(state, vertices, 2);
+    }
+    std::vector<std::uint32_t> output;
+    std::uint32_t width = 0, height = 0;
+    const DisplaySource src{0, 1, ps2::gs::PSMCT32, 0, 0, 10, 2, false};
+    check(ps2::gs::gpu::display(src, output, width, height), "Decoded capacity readback");
+    check(output.size() == 20 * scale * scale, "Decoded capacity dimensions");
+    for (auto value : output) check((value & 0xffffffu) == 0x123456u, "Decoded capacity and fallback pixels remain exact");
+
+}
+
 }
 int main() {
     ps2::gs::init();
@@ -294,7 +367,8 @@ int main() {
     check_triangle_coverage(scale);
     check_fade_and_modulation(scale);
     check_disjoint_setups(scale);
+    check_decoded_textures(scale);
     ps2::gs::gpu::wait_idle();
-    EM_ASM({window.qaProbe.result=({passed:true,frames:$0,pixels:$1,hash:$2>>>0,scale:$3,synchronous:true,nonzeroSourceOffset:$4,modulationCases:4,fadeCases:3,constantAlphaCases:1,varyingColorCases:3,varyingLineCases:3,failedReadbackCases:$5,disjointSetupSamples:6,coveragePixels:512*$3*$3,combinedFadeTint:true});},received,pixels,hash,scale,offset,failed_readback_cases);
+    EM_ASM({window.qaProbe.result=({passed:true,frames:$0,pixels:$1,hash:$2>>>0,scale:$3,synchronous:true,nonzeroSourceOffset:$4,modulationCases:4,fadeCases:3,constantAlphaCases:1,varyingColorCases:3,varyingLineCases:3,failedReadbackCases:$5,disjointSetupSamples:6,coveragePixels:512*$3*$3,combinedFadeTint:true,decodedTextureCases:4});},received,pixels,hash,scale,offset,failed_readback_cases);
     return 0;
 }

@@ -398,7 +398,7 @@ struct CacheEntry {
 };
 
 WGPUBuffer g_cache = nullptr;
-std::vector<std::uint32_t> g_cache_copy;
+std::unique_ptr<std::uint32_t[]> g_cache_copy;
 std::deque<CacheEntry> g_cache_ring;
 std::unordered_multimap<std::uint64_t, CacheEntry *> g_cache_index;
 UploadHistory<> g_cache_seen;
@@ -427,7 +427,7 @@ bool cache_find(std::uint64_t key, const std::uint8_t *bytes, std::size_t n, std
     const auto [first, last] = g_cache_index.equal_range(key);
     for (auto it = first; it != last; ++it) {
         CacheEntry &e = *it->second;
-        if (e.bytes != n || std::memcmp(g_cache_copy.data() + e.offset, bytes, n) != 0) continue;
+        if (e.bytes != n || std::memcmp(g_cache_copy.get() + e.offset, bytes, n) != 0) continue;
         e.used = g_serial;
         offset = e.offset;
         return true;
@@ -455,10 +455,13 @@ bool cache_insert(std::uint64_t key, const std::uint8_t *bytes, std::size_t n, s
             if (!evict_front()) return false;
         g_cache_head = 0;
     }
-    while (!g_cache_ring.empty() && g_cache_ring.front().offset < g_cache_head + words)
+    // Entries behind the write head are still live and do not overlap this
+    // append. On wrap the head is zero, so only then do low offsets retire.
+    while (!g_cache_ring.empty() && g_cache_ring.front().offset >= g_cache_head &&
+           g_cache_ring.front().offset < g_cache_head + words)
         if (!evict_front()) return false;
     offset = g_cache_head;
-    std::uint32_t *to = g_cache_copy.data() + offset;
+    std::uint32_t *to = g_cache_copy.get() + offset;
     to[words - 1] = 0;
     to[words - 2] = 0;
     std::memcpy(to, bytes, n);
@@ -1425,7 +1428,9 @@ bool init(Mode m) {
     g_cache = make_buffer(static_cast<std::uint64_t>(kCacheWords) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
     g_decoded = make_buffer(static_cast<std::uint64_t>(kDecodedWords) * 4, WGPUBufferUsage_Storage);
     if (const char *decode = std::getenv("PS2_DECODE")) g_decode = std::atoi(decode) != 0;
-    g_cache_copy.assign(kCacheWords, 0);
+    // Entries and their guard words are initialized before publication. The
+    // unused shadow bytes never participate in comparisons or GPU uploads.
+    g_cache_copy = std::make_unique_for_overwrite<std::uint32_t[]>(kCacheWords);
     if (g_timestamps) {
         WGPUQuerySetDescriptor qd = WGPU_QUERY_SET_DESCRIPTOR_INIT;
         qd.type = WGPUQueryType_Timestamp;

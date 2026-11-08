@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""Exercise the renderer's actual upload-cache functions with poisoned backing storage."""
+import argparse
+from pathlib import Path
+import subprocess
+import tempfile
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--cxx', default='c++')
+parser.add_argument('--sanitize', action='store_true')
+args = parser.parse_args()
+root = Path(__file__).resolve().parent.parent
+source = (root / 'runtime/src/gs/gpu/gpu.cpp').read_text()
+start = source.index('constexpr std::uint32_t kCacheWords =')
+end = source.index('std::uint32_t arena_append(', start)
+cache = source[start:end].replace('kCacheWords = 4u << 20', 'kCacheWords = 4096')
+initialize = next(line.strip() for line in source.splitlines() if line.strip().startswith('g_cache_copy.') or line.strip().startswith('g_cache_copy ='))
+fixture = r'''#include "gs/gpu/upload_history.hpp"
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <deque>
+#include <memory>
+#include <stdexcept>
+#include <unordered_map>
+#include <vector>
+using ps2::gs::gpu::UploadHistory;
+using WGPUBuffer = void *;
+void *g_queue = nullptr;
+std::vector<std::uint8_t> gpu(4096 * 4, 0xCD);
+void check(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
+void wgpuQueueWriteBuffer(void *, void *, std::uint64_t offset, const void *bytes, std::uint64_t size) {
+    check(offset + size <= gpu.size(), "Upload escaped cache allocation");
+    std::memcpy(gpu.data() + offset, bytes, size);
+}
+''' + cache + r'''
+template<class T> auto backing(T &value) {
+    if constexpr (requires { value.data(); }) return value.data();
+    else return value.get();
+}
+void reset() {
+    g_cache_index.clear(); g_cache_ring.clear(); g_cache_head = 0; g_serial = 1;
+''' + initialize + r'''
+    std::fill_n(backing(g_cache_copy), kCacheWords, 0xA5A5A5A5u);
+}
+void verify(std::uint64_t key, const std::vector<std::uint8_t> &bytes, std::uint32_t offset) {
+    std::uint32_t found = ~0u;
+    check(cache_find(key, bytes.data(), bytes.size(), found) && found == offset, "Inserted payload was not found");
+    check(!std::memcmp(gpu.data() + offset * 4, bytes.data(), bytes.size()), "Uploaded payload differs");
+    const auto words = (bytes.size() + 3) / 4 + 1;
+    for (std::size_t i = bytes.size(); i < words * 4; ++i)
+        check(gpu[offset * 4 + i] == 0, "Partial tail or shader guard contained uninitialized bytes");
+    auto collision = bytes; collision.back() ^= 1;
+    check(!cache_find(key, collision.data(), collision.size(), found), "Hash collision returned another payload");
+}
+int main() {
+    reset();
+    for (unsigned i = 0; i < 513; ++i) {
+        ++g_serial;
+        std::vector<std::uint8_t> bytes(256 + i % 513);
+        for (unsigned j = 0; j < bytes.size(); ++j) bytes[j] = (i * 17 + j * 29) & 255;
+        const auto key = content_key(bytes.data(), bytes.size());
+        std::uint32_t offset;
+        check(cache_insert(key, bytes.data(), bytes.size(), offset), "Unpinned entries did not permit ring wrap");
+        verify(key, bytes, offset);
+    }
+    reset();
+    std::vector<std::uint8_t> bytes(256, 0x77);
+    std::uint32_t offset, accepted = 0;
+    while (cache_insert(accepted, bytes.data(), bytes.size(), offset)) {
+        verify(accepted++, bytes, offset);
+        check(accepted < 100, "Cache did not stop at capacity");
+    }
+    check(accepted > 1, "Pinned cache did not fill");
+    ++g_serial;
+    check(cache_insert(999, bytes.data(), bytes.size(), offset), "Retired entries did not become evictable");
+    verify(999, bytes, offset);
+    std::vector<std::uint8_t> too_big(kCacheWords + 1, 0);
+    check(!cache_insert(1000, too_big.data(), too_big.size(), offset), "Oversized entry was accepted");
+    std::puts("PASS: poisoned upload cache, 513 payloads, hash collisions, padding, ring wrap and pinned-entry eviction");
+}
+'''
+with tempfile.TemporaryDirectory(prefix='ssx3-upload-cache-') as directory:
+    cpp = Path(directory) / 'cache.cpp'
+    binary = Path(directory) / 'cache'
+    cpp.write_text(fixture)
+    flags = ['-fsanitize=address,undefined', '-fno-omit-frame-pointer'] if args.sanitize else []
+    subprocess.run([args.cxx, '-std=c++20', '-O2', *flags, '-I' + str(root / 'runtime/src'), str(cpp), '-o', str(binary)], check=True)
+    subprocess.run([str(binary)], check=True)

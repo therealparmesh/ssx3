@@ -15,7 +15,7 @@ let browser;
       headless: false, extraPrefsFirefox: { 'dom.webgpu.enabled': true } }
     : { browser: 'chrome', executablePath: process.env.CHROMIUM_EXECUTABLE || '/usr/bin/chromium',
       headless: false, args: ['--enable-unsafe-webgpu', '--enable-features=Vulkan'] });
-  const results = [], modes = ['normal', 'staged', 'scale2', 'negative-constant', 'negative-varying', 'negative-setup', 'negative-coverage', 'read-failure'];
+  const results = [], modes = ['normal', 'staged', 'scale2', 'negative-constant', 'negative-varying', 'negative-setup', 'negative-coverage', 'negative-decode', 'negative-decode-capacity', 'read-failure'];
   if (process.env.SSX3_GPU_TEST_PROFILE === '1') modes.push('profile');
   for (const mode of modes) {
     const page = await browser.newPage(), errors = [];
@@ -27,6 +27,9 @@ let browser;
       const buffers = new WeakMap(), createBuffer = GPUDevice.prototype.createBuffer;
       const destroyBuffer = GPUBuffer.prototype.destroy, mapBuffer = GPUBuffer.prototype.mapAsync;
       GPUDevice.prototype.createBuffer = function(descriptor) {
+        if (fault === 'negative-decode-capacity' && descriptor.usage === GPUBufferUsage.STORAGE && descriptor.size === 16 * 1024 * 1024) {
+          descriptor = {...descriptor, size: 4 * 1024 * 1024}; ++qaConstantFaults;
+        }
         const buffer = createBuffer.call(this, descriptor);
         const record = {size: descriptor.size, usage: descriptor.usage, maxRead: 0, destroyed: false};
         qaBuffers.push(record); buffers.set(buffer, record); return buffer;
@@ -51,18 +54,20 @@ let browser;
         }
         return getRange.apply(this, args);
       };
-      if (fault?.startsWith('negative-')) {
+      if (fault?.startsWith('negative-') && fault !== 'negative-decode-capacity') {
         const createShaderModule = GPUDevice.prototype.createShaderModule;
         GPUDevice.prototype.createShaderModule = function(descriptor) {
           const fixed = fault === 'negative-coverage'
             ? 'return w > 0.0 || (w == 0.0 && inclusive != 0u);'
             : fault === 'negative-setup'
             ? 'if (si != last_setup) {'
+            : fault === 'negative-decode' ? 'decoded[prm(1u) + i] = convert(s, load_at(addr(s.tf, x, y), 0u));'
             : 'return select(value, a, (a == b) & (a == c));';
           const broken = fault === 'negative-coverage'
             ? 'return w > 0.0;'
             : fault === 'negative-setup'
             ? 'if (si != last_setup && data[setups + si * SETUP_WORDS + 4u] != 0x00ff00ffu) {'
+            : fault === 'negative-decode' ? 'decoded[prm(1u) + i] = 0u;'
             : fault === 'negative-varying' ? 'return a;' : 'return value;';
           if (descriptor.code.includes(fixed)) {
             descriptor = {...descriptor, code: descriptor.code.replace(fixed, broken)};
@@ -106,7 +111,7 @@ let browser;
     if (mode.startsWith('negative-')) {
       assert.equal(result.constantFaults, 1, 'Inject the selected fault into the real shader');
       assert.equal(result.native, null);
-      assert(result.errors.some(text => text.includes(mode === 'negative-coverage' ? 'PROBE_FAIL: Exact triangle coverage and untouched pixels' : mode === 'negative-setup' ? 'PROBE_FAIL: Disjoint triangle setups and untouched pixels remain exact' : mode === 'negative-varying' ? 'PROBE_FAIL: Varying red and constant green/blue remain exact' : 'PROBE_FAIL: GS fade and modulation pixels')),
+      assert(result.errors.some(text => text.includes(mode === 'negative-coverage' ? 'PROBE_FAIL: Exact triangle coverage and untouched pixels' : mode === 'negative-setup' ? 'PROBE_FAIL: Disjoint triangle setups and untouched pixels remain exact' : mode === 'negative-varying' ? 'PROBE_FAIL: Varying red and constant green/blue remain exact' : mode === 'negative-decode' ? 'PROBE_FAIL: Decoded texture pixels remain exact' : mode === 'negative-decode-capacity' ? 'PROBE_FAIL: Decoded capacity and fallback pixels remain exact' : 'PROBE_FAIL: GS fade and modulation pixels')),
         'Detect wrong color pixels with valid GPU operations');
       await page.evaluate(() => { Module.onHalt = () => {}; Module.uploadBuffers?.dispose(); qaDevice.destroy(); });
       await page.close();
@@ -127,6 +132,7 @@ let browser;
     assert.equal(result.native.disjointSetupSamples, 6);
     assert.equal(result.native.coveragePixels, 512 * (mode === 'scale2' ? 4 : 1));
     assert.equal(result.native.combinedFadeTint, true);
+    assert.equal(result.native.decodedTextureCases, 4);
     assert.equal(result.native.failedReadbackCases, mode === 'read-failure' ? 2 : 0);
     assert.equal(result.expectedReadFailures, mode === 'read-failure' ? 2 : 0);
     assert(result.native.nonzeroSourceOffset >= 8192);

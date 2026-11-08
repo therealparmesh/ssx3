@@ -7,6 +7,7 @@ Run checks locally. The repository does not trigger GitHub Actions.
 Use Clang, CMake, Ninja, Python 3 and Node:
 
 ```sh
+python3 scripts/test_gpu_upload_cache.py --sanitize
 cmake -S . -B build/checks -G Ninja \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang++ \
   -DPS2_RUNTIME_TESTS=ON -DPS2_DEVELOPER_TOOLS=OFF
@@ -79,3 +80,10 @@ SHA-256, pins its pack URL by payload SHA-256, rejects anonymous requests and
 removes the hosted ISO. Release identity includes both compressed and raw bytes.
 Hosted controller automation must record Cloudflare cookie-domain notifications
 separately from application errors; retain every original failing check.
+
+The upload-cache check compiles the actual renderer cache functions with poisoned
+backing storage. It covers payload equality, hash collisions, zero guard bytes,
+ring wrap and eviction of pinned entries; `--sanitize` enables ASan and UBSan.
+Decoded-texture pixel checks exercise varying texture sizes, the 16 MiB capacity,
+overflow fallback, and rejection of deliberately broken decode shaders or
+undersized decode buffers.
