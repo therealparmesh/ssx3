@@ -22,6 +22,9 @@ getters = '\n'.join(re.search(r'^std::uint64_t ' + name + r'\(\) \{[^\n]*\}', so
                     for name in ['frames_run', 'frame_count'])
 vblank = source[source.index('void vblank() {'):source.index('\n    time_frames();')]
 step = vblank.split('{', 1)[1].strip()
+# The optional timer is omitted from production Wasm; its guard is not part
+# of the unconditional frame publication exercised by this fixture.
+step = step.removesuffix('#if !defined(__EMSCRIPTEN__) || defined(PS2_DEVELOPER_TOOLS)').strip()
 assert step == 'g_frames.fetch_add(1, std::memory_order_relaxed);'
 assert source.count('    frame_state(s);') == 1
 compiler = [args.cxx] if Path(args.cxx).is_file() else shlex.split(args.cxx)

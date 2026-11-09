@@ -67,6 +67,25 @@ was also verified on the normal Firefox page without enabling the debug HUD.
 Evidence: `qa/memory-alias-stores-2026-11-09`;
 `qa/memory-alias-2026-11-09` retains the all-width comparison and original counts.
 
+A subsequent unrestricted Firefox/Linux ABBA comparison does not establish a
+CPU gain: the browser CPU mean is 1.48% lower against 29.53% control spread.
+Both candidates miss the frame interval gate, and one loses 384 stereo PCM
+frames. The four original samples remain in
+`qa/firefox-ram-stores-2026-11-09`. The constrained Chromium result above must
+not be presented as an ordinary Firefox or M1 improvement.
+
+Production Wasm also omits offline frame-image capture, per-frame timing and
+shutdown RAM inspection/dumps. This saves only 4,707 raw / 1,248 gzip bytes;
+there is no measured CPU/FPS benefit. Native and developer preprocessed code
+is identical before/after, and native/developer fixtures still write the exact
+frame image and run the timing callbacks. Stop-reason reporting, save states,
+memory cards and input remain. Both browsers match 600 reference images and
+pass separate 30-second smoke checks. The canonical Wasm matches the tested
+artifact; all 20 raw/gzip assets agree. All 30 native checks pass after updating
+the frame-counter fixture's source boundary for the new optional-timer guard;
+the initial fixture failure is retained. This small cleanup remains local and
+unpublished. Evidence: `qa/offline-captures-2026-11-09`.
+
 Local source fixes missing VU code-cache invalidation after 128-bit guest
 stores. Thirty compiled-VU1 cases and three VU0 flag-cache aliases pass in
 native, Wasm and ASan/UBSan builds; both pre-fix failures reproduce. All 29

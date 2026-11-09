@@ -51,6 +51,10 @@ The split presenter submits empty GPU work only while a readback mapping is pend
 
 Normal browser play disables GPU timestamp queries; `?debug` enables them when supported. GPU file captures, memory watchpoints (`PS2_WATCH`) and shutdown counters require `PS2_DEVELOPER_TOOLS=ON` in browser builds; native builds retain them. Native runs retain timing collection by default. `PS2_GPU_TIMESTAMPS=0` disables native timing collection, while an explicit `PS2_GPU_PROFILE` in native/developer builds still requests the timestamps needed for its profile. Native environment variables are not arbitrary URL options.
 
+Offline frame-image files, `PS2_TIME`, `PS2_PEEK` and `PS2_DUMP` also require
+`PS2_DEVELOPER_TOOLS=ON` in browser builds. Native builds retain these tools.
+Production keeps stop/error reporting, save states and memory cards.
+
 ## GPU readback regression without game assets
 
 With the pinned SDK activated, build the optional fixture against the actual GS renderer and shaders:

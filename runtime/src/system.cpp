@@ -96,6 +96,7 @@ void refill(Cpu &c) {
 
 std::uint64_t frame_cycles() { return kEeClock / (g_options.pal ? 50u : 60u); }
 
+#if !defined(__EMSCRIPTEN__) || defined(PS2_DEVELOPER_TOOLS)
 void dump_frame() {
     std::vector<std::uint32_t> rgba;
     std::uint32_t w = 0, h = 0;
@@ -111,6 +112,8 @@ void dump_frame() {
     }
     std::fclose(f);
 }
+
+#endif
 
 void apply_presses() {
     if (!g_options.presses.empty()) {
@@ -134,6 +137,7 @@ void apply_presses() {
     }
 }
 
+#if !defined(__EMSCRIPTEN__) || defined(PS2_DEVELOPER_TOOLS)
 void time_frames() {
     static const char *spec = std::getenv("PS2_TIME");
     if (!spec) return;
@@ -150,6 +154,8 @@ void time_frames() {
     }
 }
 
+#endif
+
 void apply_patches(bool boot) {
     for (const Patch &p : g_options.patches) {
         if (boot ? p.place == 1 : p.place == 0) continue;
@@ -164,13 +170,17 @@ void apply_patches(bool boot) {
 
 void vblank() {
     g_frames.fetch_add(1, std::memory_order_relaxed);
+#if !defined(__EMSCRIPTEN__) || defined(PS2_DEVELOPER_TOOLS)
     time_frames();
+#endif
     apply_presses();
     apply_patches(false);
     if (g_options.on_vblank) g_options.on_vblank();
     iop::sio2::flush_cards();
+#if !defined(__EMSCRIPTEN__) || defined(PS2_DEVELOPER_TOOLS)
     if (g_options.trace_iop_modules && g_frames % 25 == 0) std::fprintf(stderr, "[frame] %llu prims %llu\n", static_cast<unsigned long long>(g_frames), static_cast<unsigned long long>(gs::primitives_drawn()));
     if (!g_options.frames_dir.empty() && g_options.frame_every && g_frames % g_options.frame_every == 0) dump_frame();
+#endif
     hw::vblank_start();
     iop::vblank(true);
     schedule(hw::kEventVblankEnd + 100, now() + hblank_cycles() * 22u, [] { iop::vblank(false); });
@@ -460,6 +470,7 @@ int run() {
     kernel::dump();
     iop::dump();
     sif::dump();
+#if !defined(__EMSCRIPTEN__) || defined(PS2_DEVELOPER_TOOLS)
     if (const char *peek = std::getenv("PS2_PEEK")) {
         std::uint32_t at = 0, len = 0;
         if (std::sscanf(peek, "%x,%x", &at, &len) == 2)
@@ -477,6 +488,7 @@ int run() {
             std::fclose(f);
         }
     }
+#endif
     gs::stats();
     ipu::stats();
 #if !defined(__EMSCRIPTEN__) || defined(PS2_DEVELOPER_TOOLS)
