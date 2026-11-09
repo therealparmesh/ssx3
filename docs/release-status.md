@@ -201,6 +201,21 @@ remains unverified; the user described iOS as latest without an exact build.
 Physical testing was waived. Desktop checks do not qualify physical controllers,
 phone stability, hardware audio/display delivery or a complete campaign.
 
+A subsequent fresh named profile matches 600 release images. Compute command
+API calls are a small sampled cost (setBindGroup/setPipeline/dispatch total
+70.074 ms in 30 seconds); separate wrapper-inclusive timing is 0.218 ms/frame.
+No command-batching helper was adopted. A separate span diagnostic matches 600
+images and finds only 13.67% of tile updates in full four-tile blocks, so no
+wide-span SIMD path was added. An alternating VU branch-history prototype
+matches 600 images/browser and 392 VU0/VU1 state/memory outcomes against the
+unchanged scalar reference in three real Wasm variants. Four planned 90-second
+windows all pass frame/audio checks, but worker/browser CPU falls only
+0.27%/0.31%, within control spreads of 2.09%/1.81%; the prototype is not retained.
+Direct-object linking independently shrank Wasm by about 3.6 MB, even without
+the history change. That confound was removed by replacing the archive member
+in place before measurement; no such size saving is attributed or shipped.
+Evidence is in `qa/encoder-audit-2026-11-09`; version 92 remains the live build.
+
 ThinLTO, growable-buffer compatibility shims, adaptive decoded scratch,
 early-clipping/partial-initialization and optional queue index/padding tuning
 were rejected for inconsistent CPU gains or larger allocations/artifacts. One
