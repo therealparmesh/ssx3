@@ -214,6 +214,26 @@ allocation preserves it. Both instrumented 90-second normal-menu/race captures
 passed the existing timing/audio gates; the final production link and private
 release qualification remain pending. Capacity and Wasm heap size are unchanged.
 
+An unpublished change removes optional VIF/GIF diagnostic updates and reporting
+from production Wasm. Native and developer builds retain them. One fixed race
+capture counted about 33,974 EE-side VIF updates/frame, including 21,637 padding
+NOPs, and 2,434 GIF tag updates/frame. The production VIF counter array is omitted
+(2 KiB); the 128-byte GIF counter field remains in the save-state layout. Existing
+runtime regressions pass with the actual VIF/GIF sources compiled in native,
+production-guard and developer-guard modes, including padding CODE, interrupts,
+unpacking, deferred PATH3, snapshots and reset. Diagnostics log only in native
+and developer variants. Both browsers match 600 exact race images and pass all
+28 keyboard/controller checkpoints on the final candidate.
+
+Four planned 90-second Chromium windows used control/candidate/candidate/control
+order, with tracing stopped before measurement. Game runtime plus two Wasm
+pthread workers averaged 17.508 versus 17.280 CPU ms/emulated frame, a 1.30%
+reduction; both candidate samples were below both controls. Control spread was
+0.81%. Whole-browser mean CPU fell 0.87%, within its 1.07% control spread, so no
+whole-browser CPU or FPS gain is claimed. All four unchanged timing/audio gates
+passed (maximum intervals 20.055, 18.060, 19.360, 18.415 ms; zero missing PCM).
+These bounded results describe one Linux AMD desktop, not mobile performance.
+
 Shared runtime file caching also requires measurement and correctness checks:
 currently, changing one file changes the release URL of unchanged files too.
 ELF metadata stripping preserves loaded bytes and entry but saves only 2,495 gzip

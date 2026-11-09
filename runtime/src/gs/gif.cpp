@@ -15,6 +15,12 @@ namespace ps2::gif {
 
 namespace {
 
+#if defined(__EMSCRIPTEN__) && !defined(PS2_DEVELOPER_TOOLS)
+constexpr bool kDiagnostics = false;
+#else
+constexpr bool kDiagnostics = true;
+#endif
+
 struct Path {
     bool active = false;
     std::uint32_t nloop = 0, loop = 0, nreg = 0, reg = 0, flg = 0;
@@ -85,7 +91,7 @@ void walk(Path &p, const std::uint8_t *data, std::uint32_t qwc, Sink &sink) {
 struct GsSink {
     int path;
     void tag(const Path &p, const Reg128 &q) {
-        ++g_tags[path][p.flg];
+        if constexpr (kDiagnostics) ++g_tags[path][p.flg];
         gs::g_state.q = 1.0f;
         if (((q.d[0] >> 46) & 1u) && p.flg == 0) gs::write(0x00, (q.d[0] >> 47) & 0x7FFu);
     }
@@ -205,11 +211,13 @@ void scan_signals(int path, const std::uint8_t *data, std::uint32_t qwc) { scan(
 bool busy(int path) { return g_paths[path].active; }
 
 void stats() {
-    std::fprintf(stderr, "[gif] deferred PATH3: %zu bytes\n", g_masked_path3.size() - g_masked_path3_begin);
-    for (int p = 1; p < 4; ++p)
-        std::fprintf(stderr, "[gif] path %d tags: packed %llu reglist %llu image %llu\n", p,
-                     static_cast<unsigned long long>(g_tags[p][0]), static_cast<unsigned long long>(g_tags[p][1]),
-                     static_cast<unsigned long long>(g_tags[p][2] + g_tags[p][3]));
+    if constexpr (kDiagnostics) {
+        std::fprintf(stderr, "[gif] deferred PATH3: %zu bytes\n", g_masked_path3.size() - g_masked_path3_begin);
+        for (int p = 1; p < 4; ++p)
+            std::fprintf(stderr, "[gif] path %d tags: packed %llu reglist %llu image %llu\n", p,
+                         static_cast<unsigned long long>(g_tags[p][0]), static_cast<unsigned long long>(g_tags[p][1]),
+                         static_cast<unsigned long long>(g_tags[p][2] + g_tags[p][3]));
+    }
 }
 
 std::uint32_t read(std::uint32_t a) {

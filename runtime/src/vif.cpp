@@ -16,6 +16,12 @@ namespace ps2::vif {
 
 namespace {
 
+#if defined(__EMSCRIPTEN__) && !defined(PS2_DEVELOPER_TOOLS)
+constexpr bool kDiagnostics = false;
+#else
+constexpr bool kDiagnostics = true;
+#endif
+
 struct Unit {
     std::uint32_t stat = 0, err = 0, mark = 0, cycle = 0, mode = 0, num = 0, mask = 0, code = 0;
     std::uint32_t itops = 0, base = 0, ofst = 0, tops = 0, itop = 0, top = 0;
@@ -26,7 +32,7 @@ struct Unit {
 
 Unit g_units[2];
 Unit g_vu_side;
-std::uint64_t g_commands[2][128];
+[[maybe_unused]] std::uint64_t g_commands[2][128];
 std::uint8_t g_dry_run[16384];
 
 bool on_vu_thread() { return gs::queue::role() == gs::queue::Role::Vu; }
@@ -234,7 +240,9 @@ void execute(int unit, std::uint32_t cmd, const std::uint32_t *data) {
     Unit &u = state(unit);
     const std::uint32_t op = (cmd >> 24) & 0x7Fu, imm = cmd & 0xFFFFu, num = (cmd >> 16) & 0xFFu;
     u.code = cmd;
-    if (!on_vu_thread()) ++g_commands[unit][op];
+    if constexpr (kDiagnostics) {
+        if (!on_vu_thread()) ++g_commands[unit][op];
+    }
     switch (op) {
     case 0x00: break;
     case 0x01: u.cycle = imm; break;
@@ -290,7 +298,9 @@ std::size_t run(int unit, const std::uint32_t *words, std::size_t count) {
         // changes CODE but has no payload, interrupt or other side effects.
         if (cmd == 0) {
             u.code = 0;
-            if (!on_vu_thread()) ++g_commands[unit][0];
+            if constexpr (kDiagnostics) {
+                if (!on_vu_thread()) ++g_commands[unit][0];
+            }
             ++pos;
             continue;
         }
@@ -318,11 +328,13 @@ void reset() {
 void reset_vu_side() { g_vu_side = Unit{}; }
 
 void stats() {
-    for (int u = 0; u < 2; ++u) {
-        std::fprintf(stderr, "[vif%d]", u);
-        for (int op = 0; op < 128; ++op)
-            if (g_commands[u][op]) std::fprintf(stderr, " %02X:%llu", op, static_cast<unsigned long long>(g_commands[u][op]));
-        std::fprintf(stderr, "\n");
+    if constexpr (kDiagnostics) {
+        for (int u = 0; u < 2; ++u) {
+            std::fprintf(stderr, "[vif%d]", u);
+            for (int op = 0; op < 128; ++op)
+                if (g_commands[u][op]) std::fprintf(stderr, " %02X:%llu", op, static_cast<unsigned long long>(g_commands[u][op]));
+            std::fprintf(stderr, "\n");
+        }
     }
 }
 
