@@ -1,18 +1,16 @@
 # Release status
 
-The owner-private site is version 96. Its player and compiled runtime are
-unchanged from version 93; the intervening releases add compatible delivery
-and private stored-object verification support. Brotli player activation is
-held after a failed Chromium frame-interval check. It hosts the WebGPU/WebAssembly
-worker player and compact game assets. Native applications and WebGL remain
-parked. No GitHub CI was run or triggered for these changes.
+The owner-private site is version 97. It adds a compiled, guarded VU0 register
+routine with a measured Firefox/Linux CPU reduction. Brotli player activation
+remains held after its earlier failed Chromium interval check. Native
+applications and WebGL remain parked. No GitHub CI was run or triggered.
 
 ## Current release
 
-- Runtime source: `f815849ebb7291fd40e82f088f355a78c28d5ec4`.
-- Site source: `3f58e9bae57a19fbbc6259a9f5d71951dc9a3d15`.
-- Runtime release: `0caddc6a08f57d5720cfdf1ea266cee20eb2e50514f604afd8f4b3825e7a644e`.
-- Wasm SHA-256: `8f705a969803882f2c782dd28f0c6328b5a67f53c44e0659260393d44228237d`.
+- Runtime source: `7711e041bb1ee63c932492bcded49c14f51f90c0`.
+- Site source: `bb2245bdb4cd6d8cf1b77c32b33130fd32a687ba`.
+- Runtime release: `3d1f13ccb525f64acd3f940173cbde660a19b60694ea45190d2290fad329c1df`.
+- Wasm SHA-256: `6c5fd9023164be27744912a2760ed75cd5db1e651bcb3478a78c00df14de396f`.
 - Asset-pack SHA-256: `a112508523d071a5bf34d96f90a09c7020379c138706a31d96371bb51a344038`.
 
 ## Measured reductions
@@ -96,32 +94,43 @@ imports stay grouped, old immutable URLs remain usable, and compression preserve
 valid unchanged encodings. Ordinary full runtime GETs also use one object-store
 lookup instead of two; HEAD, conditional and range paths retain their checks.
 
-An optional compiler now admits bounded, register-only VU0 calls and verifies
-all 4,096 code bytes on every call. A narrow prototype reduced whole-browser
-CPU/frame by 2.60% in four planned Firefox/Linux windows (control spread 1.19%),
-with all frame/audio gates passing. The reproducible implementation passes 28
-native checks, 2,048 native ASan/UBSan and Wasm state comparisons, 9,224 rejection
-checks and two disabled-guard negative controls; its 215 VU1 programs remain.
-The first normal CMake integration used an indirect callback, increased mean
-browser CPU by 4.61% and failed a 25.82 ms interval. It is rejected. A revised
-direct linked hook retains the execution/rejection checks and requires fresh
-performance/release qualification; it is not deployed. A larger closed-dispatcher
-prototype showed no reliable
-CPU gain and was rejected, including its retained failed control interval.
-Evidence is under `qa/vu0-programs-2026-11-09` in the private workspace.
+The VU0 compiler admits complete register-only blocks with no branches,
+memory operations or Q/hardware callbacks. Every call verifies the entire
+4,096-byte image and canonical zero registers; other calls retain interpretation.
+The direct hook is explicitly anchored through the generated VU1 registration
+table, preserving all 215 compiled VU1 programs. Private recordings remain
+ignored by Git and are retained for reproducible builds.
+
+Four planned 90-second Firefox/Linux control/candidate/candidate/control windows
+reduce whole-browser CPU/frame from 24.702 to 23.905 ms, or 3.23%. Both candidate
+samples are below both controls; control spread is 2.41%. All frame/audio gates
+pass. This is one Linux AMD desktop workload, not M1 or universal FPS proof.
+The change adds 19,320 raw / 6,162 gzip Wasm bytes. It passes 28 native checks,
+2,048 native ASan/UBSan and Wasm state comparisons, 9,224 rejection cases and
+two disabled-guard negative controls. A private counter proves 4,096 direct
+selector/public-run calls actually enter the compiled block.
+
+The indirect-callback integration is rejected: CPU increased 4.61% and one
+interval reached 25.82 ms. A larger closed dispatcher also failed to establish
+a CPU saving. All failures remain under `qa/vu0-programs-2026-11-09` in the
+private workspace. An initial compressed-file attribution concern was corrected:
+the server's existing timestamp guard served the correct raw candidate; HTTP
+hashes prove that. Current browser checks also pin the actual fetched Wasm hash.
 
 ## Validation
 
 The exact packaged document passed separate five-minute owner-private HTTPS
-ordinary card/menu/race windows at 1280×800 DPR 1 on Linux, WebGPU explicitly
-enabled and profiling disabled. Root HTML was staged against real authenticated
-assets before deployment; live document, assets and access were verified afterward.
+windows at 1280×800 DPR 1 on Linux, WebGPU explicitly enabled and profiling off.
+Each began in a visually confirmed active race after ordinary card/menu startup
+and continued through the natural results screen. Earlier five-minute windows
+that stopped on instructions are retained as menu measurements and excluded
+from this gameplay qualification. Frame/audio gates were not changed.
 
 | Check | Chromium 156 | Firefox 159 |
 | --- | --- | --- |
-| GPU submissions/s | 60.002367 | 59.999927 |
-| Maximum interval | 19.870 ms | 20.440 ms |
-| Missing stereo PCM frames | 0 | 0 |
+| GPU submissions/s | 60.002426 | 59.999991 |
+| Maximum interval | 20.050 ms | 18.620 ms |
+| Missing/clipped stereo PCM frames | 0 / 0 | 0 / 0 |
 | Terminal fetch failures | 0 | 0 |
 
 Both heaps stayed at 268,435,456 bytes; source-clock, ownership and three-slot
@@ -131,7 +140,7 @@ challenge workload. Anonymous access is blocked and `/disc.iso` returns 404.
 Firefox's host cookie-domain notices are recorded separately from app errors.
 
 Both browsers match 600 exact race images on the current C++ build and pass all
-28 keyboard/controller checkpoints on the final player. A QA-only game build
+28 keyboard/virtual-controller checkpoints on the final player. A QA-only game build
 with nonzero poisoned queues also matches 600 images/browser. The actual queue
 passes 500,000 poisoned pipeline packets under ASan/UBSan and Wasm wake/event-loop
 tests. Controlled notification interleavings reproduce old missed wakes and
