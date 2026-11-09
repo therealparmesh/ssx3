@@ -698,13 +698,19 @@ void generate_vu0(const fs::path &input, const fs::path &output) {
         for (auto byte : programs[i].code) text += std::format("{},", byte);
         text += "};\n";
     }
-    text += "bool dispatch_vu0(Vu0Regs &r,std::uint8_t *mem,const std::uint8_t *code,std::uint32_t address){\n";
+    text += "}\nnamespace ps2::vu {\nbool try_generated_vu0(Vu0Regs &r,std::uint8_t *mem,const std::uint8_t *code,std::uint32_t address){\n";
+    if (!programs.empty()) {
+        text += "if(";
+        for (std::size_t i = 0; i < programs.size(); ++i)
+            text += std::format("{}address!={}u", i ? "&&" : "", programs[i].entry);
+        text += ")return false;\n";
+    }
     text += "if(r.vi[0]||r.vf[0].d[0]||r.vf[0].w[2]||r.vf[0].w[3]!=fp::kOne)return false;\n";
     for (std::size_t i = 0; i < programs.size(); ++i)
-        text += std::format("if(address=={}u && ps2::vu::vu0_code_matches(code,vu0_image_{})){{{}(r,mem);return true;}}\n", programs[i].entry, i, names[i]);
-    text += "return false;\n}\nvoid warm_vu0(){ps2::Vu0Regs r{};\n";
+        text += std::format("if(address=={}u && vu0_code_matches(code,gen::vu0_image_{})){{gen::{}(r,mem);return true;}}\n", programs[i].entry, i, names[i]);
+    text += "return false;\n}\n}\nnamespace gen {\nvoid warm_vu0(){ps2::Vu0Regs r{};\n";
     for (const auto &name : names) text += std::format("{}(r,nullptr);\n", name);
-    text += "}\n}\nvoid register_generated_vu0(){ps2::vu::register_vu0_dispatcher(gen::dispatch_vu0);ps2::register_code_warmup(gen::warm_vu0); }\n";
+    text += "}\n}\nvoid register_generated_vu0(){ps2::register_code_warmup(gen::warm_vu0); }\n";
     std::ofstream(output / "vu0_table.cpp") << text;
     std::printf("%zu straight-line VU0 programs\n", programs.size());
 }

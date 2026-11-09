@@ -32,10 +32,10 @@ struct Program {
 
 void register_programs(const Program *programs, std::uint32_t count);
 
-// Generated dispatchers retain complete-image verification and decline unknown
-// calls. A null dispatcher preserves the interpreter-only VU0 default.
-using Vu0Dispatcher = bool (*)(Vu0Regs &, std::uint8_t *, const std::uint8_t *, std::uint32_t);
-void register_vu0_dispatcher(Vu0Dispatcher dispatcher);
+// Generated game code overrides the default interpreter fallback. Its VU1
+// registration table must anchor the VU0 object when linking static archives.
+// The generated hook verifies the complete image before executing any code.
+bool try_generated_vu0(Vu0Regs &, std::uint8_t *, const std::uint8_t *, std::uint32_t);
 
 inline bool vu0_code_matches(const std::uint8_t *code, const std::uint8_t *expected) {
 #if defined(__wasm_simd128__)

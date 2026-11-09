@@ -102,8 +102,11 @@ CPU/frame by 2.60% in four planned Firefox/Linux windows (control spread 1.19%),
 with all frame/audio gates passing. The reproducible implementation passes 28
 native checks, 2,048 native ASan/UBSan and Wasm state comparisons, 9,224 rejection
 checks and two disabled-guard negative controls; its 215 VU1 programs remain.
-Its normal CMake build still requires final performance/release qualification
-and is not deployed. A larger closed-dispatcher prototype showed no reliable
+The first normal CMake integration used an indirect callback, increased mean
+browser CPU by 4.61% and failed a 25.82 ms interval. It is rejected. A revised
+direct linked hook retains the execution/rejection checks and requires fresh
+performance/release qualification; it is not deployed. A larger closed-dispatcher
+prototype showed no reliable
 CPU gain and was rejected, including its retained failed control interval.
 Evidence is under `qa/vu0-programs-2026-11-09` in the private workspace.
 

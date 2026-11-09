@@ -805,12 +805,10 @@ void register_programs(const Program *programs, std::uint32_t count) {
         if (programs[i].function) g_programs[programs[i].key] = programs[i].function;
 }
 
-namespace {
-Vu0Dispatcher g_vu0_dispatcher = nullptr;
-}
-
-void register_vu0_dispatcher(Vu0Dispatcher dispatcher) {
-    g_vu0_dispatcher = dispatcher;
+// The explicit generated registration anchor pulls a strong implementation
+// from the game archive. Keep the default out of line so it can be overridden.
+__attribute__((weak, noinline)) bool try_generated_vu0(Vu0Regs &, std::uint8_t *, const std::uint8_t *, std::uint32_t) {
+    return false;
 }
 
 void kick(int unit, std::uint32_t address) {
@@ -1111,7 +1109,7 @@ void run(int n, std::uint32_t address) {
         if (n == 1) interpret(n, address);
         // VU0 also benefits from the decoded SIMD interpreter. Keep the
         // scalar implementation available for differential checks.
-        else if (n != 0 || !g_vu0_dispatcher || !g_vu0_dispatcher(g_cpu.vu0, g_vu0_mem, g_vu0_code, address)) run_fast(n, address);
+        else if (n != 0 || !try_generated_vu0(g_cpu.vu0, g_vu0_mem, g_vu0_code, address)) run_fast(n, address);
         return;
     }
     Unit u = unit_of(n);
