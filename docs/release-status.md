@@ -1,15 +1,15 @@
 # Release status
 
-The owner-private site is version 92. It hosts the WebGPU/WebAssembly
+The owner-private site is version 93. It hosts the WebGPU/WebAssembly
 worker player and compact game assets. Native applications and WebGL remain
 parked. No GitHub CI was run or triggered for these changes.
 
 ## Current release
 
-- Runtime source: `841335420eb87690fce304b0863db9d99fe3791b`.
-- Site source: `79642532955131d063be1d8c6094a40b7f3a9b43`.
-- Runtime release: `7724bba2fb269e616a72d8348391cd0bd8b35b9d61c59ff00fc6c18c50688878`.
-- Wasm SHA-256: `bcff3c7c66980cff0a949b4e8aa2be93912fc21a0a803e923b31fb7d408f0444`.
+- Runtime source: `f815849ebb7291fd40e82f088f355a78c28d5ec4`.
+- Site source: `f836ff0aad5d5391f029edbf976aa554f0278fe9`.
+- Runtime release: `0caddc6a08f57d5720cfdf1ea266cee20eb2e50514f604afd8f4b3825e7a644e`.
+- Wasm SHA-256: `8f705a969803882f2c782dd28f0c6328b5a67f53c44e0659260393d44228237d`.
 - Asset-pack SHA-256: `a112508523d071a5bf34d96f90a09c7020379c138706a31d96371bb51a344038`.
 
 ## Measured reductions
@@ -102,8 +102,8 @@ assets before deployment; live document, assets and access were verified afterwa
 
 | Check | Chromium 156 | Firefox 159 |
 | --- | --- | --- |
-| GPU submissions/s | 60.002462 | 59.999959 |
-| Maximum interval | 19.640 ms | 19.980 ms |
+| GPU submissions/s | 60.002367 | 59.999927 |
+| Maximum interval | 19.870 ms | 20.440 ms |
 | Missing stereo PCM frames | 0 | 0 |
 | Terminal fetch failures | 0 | 0 |
 
@@ -226,7 +226,48 @@ archive-extraction records reproduce both original binaries byte-for-byte;
 the smaller build extracts no VU program objects. This loses acceleration and
 is rejected. Symbol maps reorder executable indices and are used only with
 their own emitted binaries. Evidence is in `qa/encoder-audit-2026-11-09` and
-`qa/vu-history-2026-11-09`; version 92 remains live.
+`qa/vu-history-2026-11-09`; that audit left version 92 unchanged.
+
+The Wasm interpreter now uses the existing normalized four-lane arithmetic
+for ADD/SUB/MUL/MADD/MSUB/MAX/MIN. Native arithmetic and conversion, clip and
+outer-product cases keep their scalar rules. Four planned 90-second Chromium
+control/candidate/candidate/control windows against version 92 reduce worker
+CPU from 16.011 to 15.762 ms/frame (1.56%, control spread 1.04%) and whole-browser
+CPU from 22.131 to 21.754 ms/frame (1.70%, spread 0.57%). Both candidates are below
+both controls; all frame/audio gates pass. This is one Linux desktop workload.
+
+The persistent fixture checks 106,496 whole interpreted instructions against
+independent scalar arithmetic per three real Wasm configurations, including
+raw denormals, signed zero, infinities/NaNs, masks, broadcasts and destination
+aliasing. Existing VU worker states, exception recovery and asynchronous-import
+rejection also pass. Separate QA checks cover 114,688 direct upper-operation
+outcomes and 1,448 VU state/memory outcomes per configuration; a deliberately
+broken SIMD ADD is rejected. Both final browsers match 600 exact race images
+and pass 28 keyboard/controller checkpoints. All 27 native checks pass.
+
+GPU file captures and shutdown counters are omitted from production Wasm.
+Native/developer captures and basic optional debug timing remain. Six real-game
+Chrome/Firefox modes verify ignored production capture settings, retained basic
+timing and working developer output; the developer-only GPU change links to
+exactly the old Wasm. A QA-only fflush export resolves buffered file tails and
+is excluded from production. The cut saves 5,063 raw / 2,228 gzip bytes; its
+0.13%/0.14% worker/browser CPU difference is within control variation and is
+not a CPU gain. Combined with SIMD, the release is 9,411 raw / 2,614 gzip Wasm
+bytes smaller than version 92 and exactly matches the combined prototype.
+
+Four further planned 45-second single-CPU contention windows all fail. Mean
+FPS is 44.669 control / 45.473 candidate (+1.80%, control spread 2.51%); missing
+PCM is 545,280 / 516,256 (-5.32%, spread 7.45%). These do not establish a pressure
+FPS or audio gain beyond control variation. The reported laptop issue remains
+unresolved. Captures are retained in `qa/vu-vector-upper-2026-11-09` and
+`qa/gpu-diagnostic-strip-2026-11-09`.
+
+An initial passing private Chrome window is excluded from release qualification:
+an unrelated expensive file comparison ran during its final minute. It was
+stopped and the result retained. Exactly one replacement, with the same build
+and gates, supplies the clean Chrome result in the table above. Firefox ran
+separately; no competing builds, compression or GPU jobs ran during either
+qualifying window.
 
 ThinLTO, growable-buffer compatibility shims, adaptive decoded scratch,
 early-clipping/partial-initialization and optional queue index/padding tuning
