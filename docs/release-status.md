@@ -1,15 +1,15 @@
 # Release status
 
-The owner-private site is version 87. It hosts the WebGPU/WebAssembly worker
+The owner-private site is version 88. It hosts the WebGPU/WebAssembly worker
 player and compact game assets. Native applications and WebGL remain parked.
 No GitHub CI was run or triggered for these changes.
 
 ## Current release
 
-- Runtime source: `2626455d9d24b3e3c108b5698041be2cb35232d1`.
-- Site source: `0c31c2e94c573ee0dae854e937079aaafa0a9b89`.
-- Runtime release: `a4d13337dc90d5bbacb3493f93cb8ddc3b77ff789aab28f96e2dc3be2302f724`.
-- Wasm SHA-256: `a2ecdc0e3200ad62b819ef7b3d9883628cb448a3404b6addc0ce99195b6b3fc6`.
+- Runtime source: `be5ed9dcfa4ac19dc9e34fce88d79defd739e904`.
+- Site source: `e3c05d28abf380d75be7dfa86835c06d04e18367`.
+- Runtime release: `66068c701a9239609da7071dd521d259739862c1f0a1c460264c3a146498263e`.
+- Wasm SHA-256: `1888a75fa495606168b6e932bba4b868781fd5814885f8dcd4c37e742ca99fce`.
 - Asset-pack SHA-256: `a112508523d071a5bf34d96f90a09c7020379c138706a31d96371bb51a344038`.
 
 ## Measured reductions
@@ -49,23 +49,25 @@ preserves non-overlapping entries behind the append head.
 
 ## Validation
 
-All 600 successive captured native race images matched version 86. The renderer
-is unchanged; version 86's eleven-mode Chrome/Firefox checks cover ordered exact
-pixels, doubled scale,
+The final queue build matched all 600 successive native race images from the
+frozen control in each browser. The renderer setup change also passed eleven
+Chrome/Firefox modes covering ordered exact pixels, doubled scale,
 staged uploads, varying decoded textures, full decode capacity and fallback,
 profiling, intentional shader faults and failed-readback recovery. Each browser
 also passed 28 synthetic keyboard/controller checkpoints. The actual cache
 functions passed poisoned-storage, collision, guard, wrap and pinned-entry checks
 under ASan/UBSan and native CTest.
 
-The version 87 candidate passed separate five-minute owner-private HTTPS Snow Jam
+The version 88 candidate passed separate five-minute owner-private HTTPS
 race/results windows at 1280×800, DPR 1 on Linux with WebGPU explicitly enabled.
-The normal card/menu/startup path was used; profiling was disabled.
+The normal card/menu/startup path was used; profiling was disabled. Before
+deployment, the exact packaged root document was staged against authenticated
+hosted assets; after deployment, the live document and all assets were verified.
 
 | Check | Chromium 156 | Firefox 159 |
 | --- | --- | --- |
-| GPU submissions/s | 60.002433 | 60.000107 |
-| Maximum interval | 18.085 ms | 18.860 ms |
+| GPU submissions/s | 60.002528 | 60.000051 |
+| Maximum interval | 19.385 ms | 18.240 ms |
 | Missing stereo PCM frames | 0 | 0 |
 | Terminal fetch failures | 0 | 0 |
 
@@ -106,7 +108,7 @@ or a complete campaign playthrough.
 ThinLTO was not adopted: four balanced fixed-race samples showed inconsistent
 CPU savings, while compressed Wasm grew 144,267 bytes and startup CPU increased.
 A compatible growable-memory prototype passed pixels but showed no paired CPU
-saving; its extra WebGPU shims were reverted. Production remains version 87.
+saving; its extra WebGPU shims were reverted.
 
 An early-clipping/selective-record-initialization experiment was also rejected.
 It avoided attribute construction for about 4,666 clipped triangles/frame and
@@ -123,13 +125,13 @@ parsing, VIF/VU execution and queue submission as useful CPU targets. Large fute
 samples are blocked wall time, not busy CPU. The test used an AMD RDNA 3 adapter
 and a stable 1280×800 viewport; it does not describe iPhone performance.
 
-An unpublished renderer candidate reuses setup identity until state changes,
+The release reuses setup identity until state changes,
 retaining the byte comparison after a rewrite. A temporary diagnostic counted
 10,099,722 avoided comparisons out of 10,682,537 eligible draws across 601 frames
 (94.54%, about 16,805 avoided 100-byte comparisons/frame). Production browser
 builds also omit GS register counters and optional GS tracing; native and browser
 developer builds retain those diagnostics. Wasm shrank 2,422 bytes raw / 722 bytes
-gzip. Temporary measurement counters are absent from the candidate.
+gzip. Temporary measurement counters are absent from the release.
 
 All 600 native race images matched the release. The actual setup-selection block
 passed 200,004 reference comparisons under ASan/UBSan, including flushes, equal
@@ -148,7 +150,8 @@ GPU submission followed within 0.7 ms. Maximum callback work was 2.59 ms and
 native read mapping stayed below 22.84 ms. This locates those gaps before the
 presentation callback, without identifying why delivery was delayed. Both
 browsers passed all 28 synthetic keyboard/controller checks on the candidate.
-The source candidate remains unpublished while the timing failures are isolated.
+The setup change is included in version 88. Its later passing qualification does
+not resolve or erase these earlier control/candidate failures.
 
 The unchanged presenter, supplied with synthetic pixels and no game, Wasm,
 audio or disc workload, reproduced seven long gaps over three minutes (maximum
@@ -157,7 +160,7 @@ A separate 90-second bare main/worker animation-loop capture, with no GPU API
 calls, stayed below 19.13 ms. These isolation tests narrow the investigation but
 do not establish a browser/GPU root cause or explain the control audio underrun.
 
-An unpublished startup change reads ELF segments directly into guest RAM after
+The release reads ELF segments directly into guest RAM after
 validating the headers, file spans and RAM bounds. It removes the full-file
 vector and its growth allocations. With the actual SSX 3 executable, an isolated
 Wasm allocation audit counted peak temporary C++ allocations falling from
@@ -176,9 +179,10 @@ variation and matches all 600 candidate images. All captures are retained.
 Separate one-minute normal card/menu/race windows pass the existing frame/audio
 gates in both browsers: Chrome's maximum gap is 21.815 ms, Firefox's 19.360 ms,
 with zero missing PCM frames. Prior timing/audio failures remain unresolved;
-these bounded passes are not release qualification. The hosted build is unchanged.
+these early one-minute windows were diagnostic. The version 88 qualification
+above used the final build, including the queue fix.
 
-A verified queue fix is staged for private HTTPS qualification. A notifier used
+The release fixes a missed-notification race in both queues. A notifier used
 to clear a waiting flag, allowing an old notification to disarm a newer wait.
 The next publication could then leave that waiter asleep despite available work
 or space. Only the waiter now clears its flag; progress counters and predicate
@@ -189,9 +193,13 @@ The native/sanitized two-ring pipeline passes 500,000 packets, actual Wasm wake
 and event-loop tests pass, and the final build matches 600 race images and all
 28 input checkpoints in each browser. Extra indexing/padding tuning was removed
 after four CPU windows showed savings within control variation. No CPU/FPS
-speedup is claimed for the retained correctness fix.
+speedup is claimed for the retained correctness fix. The ring structure remains
+320 bytes; optional index caches and extra cache-line padding were removed.
 
-Shared runtime file caching still requires measurement and correctness checks. ELF metadata
-stripping preserves loaded bytes and entry but saves only 2,495 gzip bytes
-(66,156 raw); it remains unpublished. The audit goal stays open.
+Two 32 MiB queue buffers remain allocated. Occupancy, maximum command size and
+startup zero-fill need measurement before reducing or changing that storage.
+Shared runtime file caching also requires measurement and correctness checks:
+currently, changing one file changes the release URL of unchanged files too.
+ELF metadata stripping preserves loaded bytes and entry but saves only 2,495 gzip
+bytes (66,156 raw); it remains unpublished. The audit goal stays open.
 See [building](building.md) and [validation](validation.md) for local commands.
