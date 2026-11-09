@@ -311,6 +311,28 @@ and its frozen archive remain prepared. The live version 96 document is the
 preceding exact player, still owner-private. Evidence and the next timing/GC
 investigation are in `qa/runtime-brotli-2026-11-09`; the goal remains active.
 
+A subsequent planned 300-second GC/callback diagnostic did not reproduce the
+failure: maximum submission/page-callback/presenter-callback intervals were
+19.985/19.920/19.915 ms, with zero missing/clipped PCM and no trace loss.
+Separate paused explicit-GC calibration verified capture on all three distinct
+realms. Maximum captured GC spans were 0.558/4.669/1.495 ms on the
+page/runtime/presenter. This instrumented window cannot clear the prior failed
+qualification or identify its cause. An initial marker setup blocked on a paused
+native pthread; it was stopped and corrected to inspect JavaScript realms only.
+No GC calls or presentation-clock changes were added to production.
+
+The packed-vertex follow-up retained the existing synchronous vertex function
+boundary with a production-Wasm noinline attribute. Its frontend packed-write
+body falls from the previous prototype's 404 to 152 LLVM lines, and its Wasm is
+844 raw bytes smaller than version 93. Production/developer Wasm each match
+20,480 reference state/draw/generation outcomes; generic packed AD readback still
+suspends and resumes. Nevertheless, four planned 90-second
+control/candidate/candidate/control windows find mean worker/browser CPU cost
+2.99%/2.33% higher, with inconsistent candidate results. All frame/audio gates
+pass, but the prototype is rejected and no source change is adopted. Evidence
+is in `qa/packed-vertex-boundary-2026-11-09`. Neither follow-up establishes a fix
+for the reported laptop lag or audio.
+
 ThinLTO, growable-buffer compatibility shims, adaptive decoded scratch,
 early-clipping/partial-initialization and optional queue index/padding tuning
 were rejected for inconsistent CPU gains or larger allocations/artifacts. One
