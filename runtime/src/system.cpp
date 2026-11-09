@@ -479,8 +479,10 @@ int run() {
     }
     gs::stats();
     ipu::stats();
+#if !defined(__EMSCRIPTEN__) || defined(PS2_DEVELOPER_TOOLS)
     if (const char *path = std::getenv("PS2_DUMP_AUDIO")) iop::spu2::dump_audio(path);
     if (std::getenv("PS2_TRACE_SPU2")) iop::spu2::dump_voices();
+#endif
     dmac::stats();
     gif::stats();
     vif::stats();

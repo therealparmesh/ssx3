@@ -17,6 +17,12 @@ namespace ps2::iop::spu2 {
 
 namespace {
 
+#if !defined(__EMSCRIPTEN__) || defined(PS2_DEVELOPER_TOOLS)
+constexpr bool kDiagnostics = true;
+#else
+constexpr bool kDiagnostics = false;
+#endif
+
 constexpr std::uint32_t kRamWords = 1u << 20;
 constexpr std::uint32_t kRamMask = kRamWords - 1;
 constexpr std::uint64_t kCyclesPerSample = 768;
@@ -86,8 +92,10 @@ bool *block_end(const Voice &v) {
     return g_block_end[c][&v - g_cores[c].voices];
 }
 std::uint16_t g_spdif_out = 0, g_spdif_mode = 0, g_spdif_media = 0;
+#if !defined(__EMSCRIPTEN__) || defined(PS2_DEVELOPER_TOOLS)
 std::vector<std::int16_t> g_audio;
 bool g_record = false;
+#endif
 std::function<void(const std::int16_t *, std::size_t)> g_sink;
 std::uint64_t g_next_tick = 0;
 bool g_tick_pending = false;
@@ -97,7 +105,7 @@ void check_irq(std::uint32_t address, std::uint32_t words) {
         if (!(k.attr & 0x40u) || k.irq) continue;
         if (((k.irqa - address) & kRamMask) >= words) continue;
         k.irq = true;
-        static const bool trace = std::getenv("PS2_TRACE_SPU2") != nullptr;
+        static const bool trace = kDiagnostics && std::getenv("PS2_TRACE_SPU2") != nullptr;
         if (trace) std::fprintf(stderr, "[spu2] core %d irq at 0x%05X (access 0x%05X+%u) time %llu\n", static_cast<int>(&k - g_cores), k.irqa, address, words,
                                 static_cast<unsigned long long>(kernel::now()));
         hw::raise_interrupt(kSpuLine);
@@ -368,7 +376,7 @@ void tick() {
     std::int32_t dry[2][kBatch][2] = {}, wet[2][kBatch][2] = {};
     std::int16_t inputs[2][kBatch][2] = {};
     std::int16_t rings[2][8][kBatch] = {};
-    static const bool count = std::getenv("PS2_SPU2_COUNT") != nullptr;
+    static const bool count = kDiagnostics && std::getenv("PS2_SPU2_COUNT") != nullptr;
     static std::uint64_t ticks = 0, active = 0, phases[5] = {};
     for (int c = 0; c < 2; ++c) {
         for (int i = 0; i < 24; ++i) {
@@ -431,7 +439,9 @@ void tick() {
     if (count && ++ticks % 15000 == 0)
         std::fprintf(stderr, "[spu2] %.1f voices per batch (attack %.1f decay %.1f sustain %.1f release %.1f)\n", static_cast<double>(active) / ticks,
                      static_cast<double>(phases[1]) / ticks, static_cast<double>(phases[2]) / ticks, static_cast<double>(phases[3]) / ticks, static_cast<double>(phases[4]) / ticks);
+#if !defined(__EMSCRIPTEN__) || defined(PS2_DEVELOPER_TOOLS)
     if (g_record) g_audio.insert(g_audio.end(), out, out + kBatch * 2);
+#endif
     if (g_sink) g_sink(out, kBatch);
     feed_input(0);
     feed_input(1);
@@ -540,7 +550,7 @@ std::uint32_t read_core(int core, std::uint32_t off) {
 
 void write_core(int core, std::uint32_t off, std::uint32_t value) {
     Core &k = g_cores[core];
-    static const bool trace = std::getenv("PS2_TRACE_SPU2") != nullptr;
+    static const bool trace = kDiagnostics && std::getenv("PS2_TRACE_SPU2") != nullptr;
     if (trace && off >= 0x180u && !(off >= 0x1C0u && off < 0x2E0u) && off != 0x1AC)
         std::fprintf(stderr, "[spu2] core %d reg 0x%03X = 0x%04X\n", core, off, value);
     if (off < 0x180u || (off >= 0x1C0u && off < 0x2E0u)) {
@@ -641,8 +651,10 @@ void reset() {
     }
     std::memset(g_block_end, 0, sizeof g_block_end);
     g_spdif_out = g_spdif_mode = g_spdif_media = 0;
+#if !defined(__EMSCRIPTEN__) || defined(PS2_DEVELOPER_TOOLS)
     g_audio.clear();
     g_record = std::getenv("PS2_DUMP_AUDIO") != nullptr;
+#endif
     g_next_tick = 0;
     g_tick_pending = false;
 }
@@ -700,6 +712,7 @@ void dma(int core, std::uint32_t madr, std::uint32_t words, bool to_spu, int cha
 
 void set_sink(std::function<void(const std::int16_t *, std::size_t)> sink) { g_sink = std::move(sink); }
 
+#if !defined(__EMSCRIPTEN__) || defined(PS2_DEVELOPER_TOOLS)
 void dump_voices() {
     for (int c = 0; c < 2; ++c)
         for (int i = 0; i < 24; ++i) {
@@ -721,6 +734,7 @@ void dump_audio(const char *path) {
     std::fwrite(g_audio.data(), 2, g_audio.size(), f);
     std::fclose(f);
 }
+#endif
 
 }
 

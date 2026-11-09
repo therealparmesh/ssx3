@@ -15,6 +15,14 @@ images. Full-game timing still fails the frame/audio gates, so it remains
 unpublished. No CPU gain is established on the shared test host. Earlier VIF and
 audio prototypes also remain held outside the source tree.
 
+Local source also omits production SPU tracing, voice statistics, diagnostic WAV
+capture and stop-time audio dumps; native/developer builds retain them. Native
+ASan/UBSan and SIMD/Asyncify Wasm match 32,768 PCM lanes, 16 complete SPU states,
+64 IRQs and 528 scheduled events. The rebuilt canonical player passes one
+30-second smoke per browser with no missing/clipped PCM. Wasm grows 133 raw bytes
+and shrinks 449 gzip bytes; no CPU/FPS or resident-memory saving is established.
+This cleanup remains unpublished and does not resolve the reported M1 issue.
+
 Local source fixes missing VU code-cache invalidation after 128-bit guest
 stores. Thirty compiled-VU1 cases and three VU0 flag-cache aliases pass in
 native, Wasm and ASan/UBSan builds; both pre-fix failures reproduce. All 29
