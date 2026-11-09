@@ -152,11 +152,11 @@ if(PS2_GENERATED)
         set(PS2_WEB_PATCHES "" CACHE FILEPATH "Patch list the runtime writes into memory, preloaded as /game/patches.txt")
         add_executable(ps2web host/web.cpp)
         if(PS2_WEB_ASYNC STREQUAL "asyncify")
-            # Generated EE/VU code and the decoded VU interpreter run only on
-            # workers. Disc, queue and pacing waits are synchronous futex
-            # waits; GPU suspension lives on
-            # the main thread. Enforce that invariant before entering either
-            # worker, rather than silently allowing an uninstrumented unwind.
+            # Game execution, IOP jobs and VIF/VU transfers use synchronous
+            # worker waits. Their excluded function families must not suspend;
+            # GPU/render queue waits retain Asyncify on the rendering runtime.
+            # Reject asynchronous imports before entering either game worker,
+            # rather than allowing an uninstrumented unwind.
             target_compile_definitions(ps2web PRIVATE PS2_WEB_SYNC_GAME_WORKERS)
             target_link_options(ps2web PRIVATE "-sASYNCIFY_REMOVE=@${CMAKE_CURRENT_SOURCE_DIR}/web/sync-game-functions.json")
             target_link_options(ps2web PRIVATE "SHELL:--js-library \"${CMAKE_CURRENT_SOURCE_DIR}/web/sync-game-workers.js\"")

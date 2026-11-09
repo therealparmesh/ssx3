@@ -32,6 +32,7 @@ if(!ENVIRONMENT_IS_PTHREAD){
             '-std=c++20', '-O2', '-pthread', '-DPS2_RENDER_PROXY_WAKE',
             '-fexceptions', '-sASYNCIFY', '-sDISABLE_EXCEPTION_CATCHING=0',
             '-sASYNCIFY_STACK_SIZE=1048576', '-sPTHREAD_POOL_SIZE=1',
+            '-sASYNCIFY_REMOVE=@' + str(root / 'web/sync-game-functions.json'),
             '-sENVIRONMENT=node', '-sEXIT_RUNTIME=1', '--pre-js', str(pre),
             '--js-library', str(root / 'web/sync-game-workers.js'), '-o', str(target),
         ]
