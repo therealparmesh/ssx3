@@ -122,7 +122,8 @@ bool vu_active() { return g_vu.active(); }
 void post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes) { outbox().post(type, arg0, arg1, data, bytes); }
 
 void Ring::start(std::size_t capacity) {
-    buffer_ = std::make_unique<std::uint8_t[]>(capacity);
+    // Each header and payload is written before head_ publishes it.
+    buffer_ = std::make_unique_for_overwrite<std::uint8_t[]>(capacity);
     capacity_ = capacity;
 }
 

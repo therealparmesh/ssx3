@@ -5,7 +5,19 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <new>
 #include <thread>
+
+// Queue correctness must not depend on unused backing storage being zero.
+void *operator new[](std::size_t size) {
+    void *data = std::malloc(size ? size : 1);
+    if (!data) throw std::bad_alloc();
+    std::memset(data, 0xA5, size);
+    return data;
+}
+void operator delete[](void *data) noexcept { std::free(data); }
+void operator delete[](void *data, std::size_t) noexcept { std::free(data); }
 
 using ps2::gs::queue::Header;
 using ps2::gs::queue::Ring;

@@ -196,8 +196,24 @@ after four CPU windows showed savings within control variation. No CPU/FPS
 speedup is claimed for the retained correctness fix. The ring structure remains
 320 bytes; optional index caches and extra cache-line padding were removed.
 
-Two 32 MiB queue buffers remain allocated. Occupancy, maximum command size and
-startup zero-fill need measurement before reducing or changing that storage.
+Two 32 MiB queue buffers remain allocated. In ordinary boot/menu/race diagnostics,
+the render queue peaked at 7,813,472 bytes and VU at 3,805,008 bytes. These are
+producer-side upper bounds from bounded captures, not whole-game capacity limits.
+An unpublished candidate omits the initial clear of all 64 MiB. Two Chromium
+baseline boots spent 24.159 and 24.510 ms in those allocations; a separate clean
+candidate boot spent 0.015 ms. An earlier candidate startup briefly overlapped
+another test build and is retained separately. These are allocation timings,
+not an end-to-end load-time, process-RSS or gameplay-FPS improvement.
+
+The actual queue passes 500,000 poisoned-storage pipeline packets under
+ASan/UBSan, and the Wasm wake/event-loop tests pass. A separate QA-only game
+build filled both buffers with nonzero poison; all 600 race images matched the
+control in each desktop browser. A native probe inspected all 64 MiB and
+confirmed that the old allocation overwrites poison with zero while the new
+allocation preserves it. Both instrumented 90-second normal-menu/race captures
+passed the existing timing/audio gates; the final production link and private
+release qualification remain pending. Capacity and Wasm heap size are unchanged.
+
 Shared runtime file caching also requires measurement and correctness checks:
 currently, changing one file changes the release URL of unchanged files too.
 ELF metadata stripping preserves loaded bytes and entry but saves only 2,495 gzip
