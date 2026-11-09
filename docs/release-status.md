@@ -1,13 +1,16 @@
 # Release status
 
-The owner-private site is version 93. It hosts the WebGPU/WebAssembly
+The owner-private site is version 96. Its player and compiled runtime are
+unchanged from version 93; the intervening releases add compatible delivery
+and private stored-object verification support. Brotli player activation is
+held after a failed Chromium frame-interval check. It hosts the WebGPU/WebAssembly
 worker player and compact game assets. Native applications and WebGL remain
 parked. No GitHub CI was run or triggered for these changes.
 
 ## Current release
 
 - Runtime source: `f815849ebb7291fd40e82f088f355a78c28d5ec4`.
-- Site source: `f836ff0aad5d5391f029edbf976aa554f0278fe9`.
+- Site source: `3f58e9bae57a19fbbc6259a9f5d71951dc9a3d15`.
 - Runtime release: `0caddc6a08f57d5720cfdf1ea266cee20eb2e50514f604afd8f4b3825e7a644e`.
 - Wasm SHA-256: `8f705a969803882f2c782dd28f0c6328b5a67f53c44e0659260393d44228237d`.
 - Asset-pack SHA-256: `a112508523d071a5bf34d96f90a09c7020379c138706a31d96371bb51a344038`.
@@ -269,6 +272,45 @@ and gates, supplies the clean Chrome result in the table above. Firefox ran
 separately; no competing builds, compression or GPU jobs ran during either
 qualifying window.
 
+A packed-vertex forwarding prototype passes 20,480 state/draw/generation/counter
+comparisons in production and developer Wasm, retains general packed-readback
+suspension, and matches 600 race images/browser. Four planned 90-second windows
+pass frame/audio checks, but worker/browser CPU falls only 0.86%/0.85%, within
+control spreads 1.10%/0.99%; it grows Wasm by 1,906 bytes and is rejected.
+Frontend LLVM expands packed handling from 280 to 404 lines and inlines vertex
+processing into the instrumented caller. That may bypass the separate vertex
+Asyncify exemption; it is not a final-Wasm or root-cause proof. Evidence is in
+`qa/packed-vertex-2026-11-09`.
+
+The prepared Brotli release losslessly reduces ten startup runtime files from
+7,316,350 gzip bytes to 5,844,588 Brotli bytes: 1,471,762 bytes (20.12%). Decoded
+runtime and game-pack bytes are unchanged. Both native browsers decode all ten
+Brotli responses to exact expected SHA-256 values. Packaging rejects stale or
+corrupt encodings and pins raw/gzip/Brotli bytes in versioned dependency groups.
+Normal full runtime GETs retain one object-store lookup. Existing URLs retain
+their old layout; the first Brotli migration uses new URLs. This is a transfer
+saving, not a measured startup-time, FPS or laptop-audio improvement.
+
+The Sites gateway can transcode gzip requests, including identity fallback for
+binary data. Publication verifies every stored object through the owner-private
+verification route with no-transform/no-store, then checks exact decoded bytes
+on negotiated responses. Brotli wire bytes also match the encoded SHA. All 30
+objects pass. Original client encoding metadata is used when available. Initial
+coded-wire verification failures and the exact Firefox host-cookie-notice
+classification correction are retained; no frame/audio gates were relaxed.
+
+Activation is held. The new staged Brotli document's five-minute Chromium run
+averages 60.002400 FPS with zero missing/clipped PCM and a fixed 256 MiB heap,
+but nine intervals reach 25.055–27.385 ms and fail the unchanged 25 ms gate.
+Firefox passes 60.000115 FPS / 19.660 ms with zero missing/clipped PCM and the
+same fixed heap. One planned subsequent Chromium control using the old gzip
+document passes 60.002365 FPS / 22.965 ms. This single comparison does not identify
+a cause or rule out regression. The failed Chromium capture is retained;
+no unchanged-candidate repeat is used to obtain a pass. Activation remains held. Source `16217f18fd38a3f33d519e1164cf449c8f07019d`
+and its frozen archive remain prepared. The live version 96 document is the
+preceding exact player, still owner-private. Evidence and the next timing/GC
+investigation are in `qa/runtime-brotli-2026-11-09`; the goal remains active.
+
 ThinLTO, growable-buffer compatibility shims, adaptive decoded scratch,
 early-clipping/partial-initialization and optional queue index/padding tuning
 were rejected for inconsistent CPU gains or larger allocations/artifacts. One
@@ -279,8 +321,8 @@ disc cache and geometric growth remain. The ring structure remains 320 bytes.
 
 Bounded normal-play queue captures peaked at 7,813,472 render bytes and
 3,805,008 VU bytes. These are not whole-game limits; on-demand growth preserves
-the previous 32 MiB per-command capacity. Brotli delivery and fewer redundant
-publication requests remain unimplemented candidates. ELF metadata stripping
+the previous 32 MiB per-command capacity. Brotli activation is held as described above;
+fewer redundant publication requests remain a candidate. ELF metadata stripping
 saves only 66,156 raw / 2,495 gzip bytes and remains unpublished. The audit goal
 stays open.
 
