@@ -86,6 +86,29 @@ the frame-counter fixture's source boundary for the new optional-timer guard;
 the initial fixture failure is retained. This small cleanup remains local and
 unpublished. Evidence: `qa/offline-captures-2026-11-09`.
 
+A verified Firefox profile identifies substantial queue payload-copy CPU work.
+Local Wasm now copies packets of at most 256 bytes, divisible by 16, with inline
+quadword loads/stores; all other sizes retain `memcpy`. Queue publication,
+capacity, wrap, growth and notification rules are unchanged. Four planned
+90-second unrestricted Firefox/Linux ABBA windows show 3.22% lower whole-browser
+CPU per guest field against 2.57% control spread; both candidates are below both
+controls and pass the frame/audio gates. This bounded result is not statistical
+proof, an M1 measurement or final release qualification.
+
+Native ASan/UBSan and actual SIMD/Asyncify Wasm each pass 500,000 pipeline
+packets, 8,856 size/position/growth cases and 16,928 unaligned payload cases.
+Both browsers match 600 reference images. All 215 compiled VU1 registrations
+remain, and the canonical Wasm matches the measured binary. All 30 native tests
+and 20 raw/gzip assets pass. The linked player adds 240 raw / 62 gzip bytes.
+The isolated JS differs from canonical only in three startup package-name
+literals; the original measured JS is retained and all ten final raw runtime
+assets match canonical. Chromium's smoke passes, but an unexpectedly expensive
+JS diff overlaps that window, so it is excluded as clean timing evidence.
+Both browsers pass 28 keyboard/virtual-controller checks with canonical assets.
+No unchanged run is repeated to seek a pass. The optimization remains local
+and unpublished; the M1 audio/lag report remains unresolved. Evidence:
+`qa/queue-payload-copy-2026-11-09`.
+
 Local source fixes missing VU code-cache invalidation after 128-bit guest
 stores. Thirty compiled-VU1 cases and three VU0 flag-cache aliases pass in
 native, Wasm and ASan/UBSan builds; both pre-fix failures reproduce. All 29

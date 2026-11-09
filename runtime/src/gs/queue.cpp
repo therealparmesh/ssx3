@@ -188,6 +188,14 @@ void Ring::post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *d
     std::uint8_t *at = buffer_.get() + head % capacity;
     const Header h{type, bytes, arg0, arg1};
     std::memcpy(at, &h, sizeof h);
+#if defined(__EMSCRIPTEN__) && defined(__wasm_simd128__)
+    // Small quadword packets are common. Keep their copies in Wasm rather
+    // than entering the browser's general memory.copy implementation.
+    if (bytes <= 256 && (bytes & 15u) == 0) {
+        for (std::uint32_t offset = 0; offset < bytes; offset += 16)
+            __builtin_memcpy_inline(at + sizeof h + offset, static_cast<const std::uint8_t *>(data) + offset, 16);
+    } else
+#endif
     if (bytes) std::memcpy(at + sizeof h, data, bytes);
     head_.store(head + need, std::memory_order_release);
     posted_.fetch_add(1);
