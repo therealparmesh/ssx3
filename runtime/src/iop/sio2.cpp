@@ -5,6 +5,7 @@
 #include "ps2/system.hpp"
 
 #include "ps2/state.hpp"
+#include "../binary_file.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -12,7 +13,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
-#include <fstream>
 #include <filesystem>
 #include <vector>
 
@@ -176,10 +176,10 @@ std::uint8_t xor_of(const std::uint8_t *p, std::size_t n) {
 void load_card() {
     if (g_card.present || g_options.memcard_path.empty()) return;
     g_card.data.assign(kCardBytes, 0xFF);
-    std::ifstream in(g_options.memcard_path, std::ios::binary);
-    if (in) in.read(reinterpret_cast<char *>(g_card.data.data()), static_cast<std::streamsize>(kCardBytes));
+    auto in = file::open(g_options.memcard_path, "rb");
+    const bool complete = in && std::fread(g_card.data.data(), 1, kCardBytes, in.get()) == kCardBytes;
     g_card.present = true;
-    std::fprintf(stderr, "[mc] card in slot 1: %s%s\n", g_options.memcard_path.c_str(), in ? "" : " (new, unformatted)");
+    std::fprintf(stderr, "[mc] card in slot 1: %s%s\n", g_options.memcard_path.c_str(), complete ? "" : " (new, unformatted)");
 }
 
 void memory_card(std::size_t at, std::uint32_t out_size) {
@@ -328,13 +328,12 @@ void flush_cards() {
     if (!c.dirty || ++c.quiet < 50) return;
     c.quiet = 0;
     const std::string temporary = g_options.memcard_path + ".tmp";
-    std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
-    const bool opened = out.is_open();
-    if (out) out.write(reinterpret_cast<const char *>(c.data.data()), static_cast<std::streamsize>(c.data.size()));
-    out.close();
+    auto out = file::open(temporary, "wb");
+    const bool opened = bool(out);
+    const bool written = file::write_and_close(std::move(out), c.data.data(), c.data.size());
     std::error_code error;
-    if (out) std::filesystem::rename(temporary, g_options.memcard_path, error);
-    if (!out || error) {
+    if (written) std::filesystem::rename(temporary, g_options.memcard_path, error);
+    if (!written || error) {
         // Never replace the previous card with a partial write. Keep the
         // in-memory save dirty and retry after another quiet interval.
         if (opened) { std::error_code ignored; std::filesystem::remove(temporary, ignored); }

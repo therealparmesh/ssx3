@@ -18,6 +18,7 @@
 #include "ps2/system.hpp"
 #include "ps2/visuals.hpp"
 #include "ps2/startup.hpp"
+#include "binary_file.hpp"
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
@@ -29,9 +30,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
-#include <fstream>
 #include <cstdlib>
-#include <iterator>
 #include <stdexcept>
 
 namespace ps2 {
@@ -327,9 +326,8 @@ bool save_state(const std::string &path) {
     try {
         state::Writer w;
         machine_state(w);
-        std::ofstream out(path, std::ios::binary);
-        out.write(reinterpret_cast<const char *>(w.out.data()), static_cast<std::streamsize>(w.out.size()));
-        if (!out) throw std::runtime_error("cannot write " + path);
+        if (!file::write_and_close(file::open(path, "wb"), w.out.data(), w.out.size()))
+            throw std::runtime_error("cannot write " + path);
         std::fprintf(stderr, "[state] saved frame %llu to %s (%zu KB)\n", static_cast<unsigned long long>(g_frames), path.c_str(), w.out.size() >> 10);
         return true;
     } catch (const std::exception &e) {
@@ -352,28 +350,29 @@ bool load_state(const std::uint8_t *data, std::size_t size) {
 }
 
 bool load_state(const std::string &path) {
-    std::ifstream in(path, std::ios::binary);
+    auto in = file::open(path, "rb");
     if (!in) {
         std::fprintf(stderr, "[state] cannot open %s\n", path.c_str());
         return false;
     }
-    const std::vector<std::uint8_t> data{std::istreambuf_iterator<char>(in), {}};
+    std::vector<std::uint8_t> data;
+    if (!file::read_all(in.get(), data)) {
+        std::fprintf(stderr, "[state] cannot read %s\n", path.c_str());
+        return false;
+    }
     return load_state(data.data(), data.size());
 }
 
 std::uint64_t frame_count() { return g_frames.load(std::memory_order_relaxed); }
 
 bool load_elf(const std::string &path, std::uint32_t &entry) {
-    std::ifstream file(path, std::ios::binary | std::ios::ate);
-    if (!file) return false;
-    const auto end = file.tellg();
-    if (end < std::streamoff(52)) return false;
-    const auto size = static_cast<std::uint64_t>(end);
+    auto input = file::open(path, "rb");
+    std::uint64_t size = 0;
+    if (!input || !file::size(input.get(), size) || size < 52) return false;
     const auto read = [&](std::uint64_t offset, void *out, std::uint32_t bytes) {
         if (offset > size || bytes > size - offset) return false;
-        file.seekg(static_cast<std::streamoff>(offset));
-        file.read(static_cast<char *>(out), bytes);
-        return bool(file);
+        return file::seek(input.get(), offset) &&
+               (!bytes || std::fread(out, 1, bytes, input.get()) == bytes);
     };
     const auto u32 = [](const std::uint8_t *p) {
         return std::uint32_t(p[0]) | (std::uint32_t(p[1]) << 8) |

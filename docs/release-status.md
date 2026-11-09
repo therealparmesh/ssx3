@@ -109,6 +109,28 @@ No unchanged run is repeated to seek a pass. The optimization remains local
 and unpublished; the M1 audio/lag report remains unresolved. Evidence:
 `qa/queue-payload-copy-2026-11-09`.
 
+Local binary file I/O now uses checked C stdio for states, ELF loading, memory
+cards and missing-code logs. This removes 258,841 raw / 60,569 gzip Wasm bytes.
+Save formats are unchanged; memory-card replacement waits for successful write
+and close, and failed saves retain dirty status for retry. Native suite and
+focused followups cover 32 tests, including byte-exact full-state round trips,
+partial-card FF fill, failed-save preservation and real sparse ELF offsets above
+2 GiB. Native sanitizers and actual SDK fixtures cover block boundaries,
+read/flush/close failures and virtual 5 GiB offsets; four deliberately broken
+close/offset variants are rejected. SDK runtime card and ELF checks pass.
+GPU-backed full-state snapshots are tested natively; Node has no GPU adapter.
+
+Both browsers match 600 images and pass 28 keyboard/virtual-controller checks.
+The clean 90-second Chromium smoke passes, but Firefox fails with a 62.44 ms
+submission interval and 12,256 missing stereo PCM frames. Heap/source-clock
+checks pass, with no new disc waits or console errors. This single capture does
+not establish whether the cleanup regressed performance. The failure remains
+recorded and publication is held; no CPU/FPS/startup gain or M1 fix is claimed.
+The canonical binary matches the tested Wasm, all 20 raw/gzip assets agree and
+215 compiled VU1 registrations remain. Initial fixture failures, including the
+diagnosed default-SDK-stack overflow corrected with a 16 KiB read block, are
+retained in `qa/binary-file-io-2026-11-09`.
+
 Local source fixes missing VU code-cache invalidation after 128-bit guest
 stores. Thirty compiled-VU1 cases and three VU0 flag-cache aliases pass in
 native, Wasm and ASan/UBSan builds; both pre-fix failures reproduce. All 29

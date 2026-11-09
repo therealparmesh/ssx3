@@ -78,6 +78,32 @@ int main() {
         valid({{1024, ps2::kRamSize, 0, 0}}, {ps2::kRamSize});
         valid({{1000, 0x1000, 24, 24}}, {0x1000});
 
+#if !defined(__EMSCRIPTEN__) && (defined(__unix__) || defined(__APPLE__))
+        // Exercise a real sparse file beyond signed 32-bit offsets without
+        // allocating its holes in memory. Browser MEMFS has different limits.
+        {
+            auto b = fixture({{512, 0x3000, 16, 32}});
+            constexpr std::uint32_t offset = 0x80000200u;
+            put32(b, 64 + 4, offset);
+            {
+                std::ofstream out(file, std::ios::binary);
+                out.write(reinterpret_cast<const char *>(b.data()), 512);
+                out.seekp(static_cast<std::streamoff>(offset));
+                out.write(reinterpret_cast<const char *>(b.data() + 512), 16);
+                check(bool(out), "Cannot write sparse ELF fixture");
+            }
+            std::fill_n(ps2::g_ram, ps2::kRamSize, 0xA5);
+            std::fill(expected.begin(), expected.end(), 0xA5);
+            std::copy_n(b.begin() + 512, 16, expected.begin() + 0x3000);
+            std::fill_n(expected.begin() + 0x3010, 16, 0);
+            std::uint32_t entry = 0;
+            check(ps2::load_elf(file, entry) && entry == 0x80001008,
+                  "ELF segment beyond signed 32-bit offset was rejected");
+            check(std::equal(expected.begin(), expected.end(), ps2::g_ram), "Sparse ELF payload or BSS changed");
+            ++accepted;
+        }
+#endif
+
         const auto reject = [&](const Bytes &b) {
             write(b); std::uint32_t entry = 0xDEADBEEF;
             check(!ps2::load_elf(file, entry), "Malformed ELF accepted");

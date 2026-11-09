@@ -1,9 +1,9 @@
 #include "ps2/generated.hpp"
 #include "ps2/system.hpp"
+#include "binary_file.hpp"
 
 #include <algorithm>
 #include <cstdio>
-#include <fstream>
 #include <set>
 #include <string>
 #include <vector>
@@ -108,12 +108,11 @@ void record_miss(std::uint32_t pc) {
         char token[96];
         std::snprintf(token, sizeof token, "%s:%x", m->module->name, pc - m->base);
         if (!g_module_misses.insert(token).second || g_options.misses_path.empty()) return;
-        std::ofstream(g_options.misses_path, std::ios::app) << token << "\n";
+        if (auto out = file::open(g_options.misses_path, "a")) std::fprintf(out.get(), "%s\n", token);
         return;
     }
     if (!g_misses.insert(pc).second || g_options.misses_path.empty()) return;
-    std::ofstream out(g_options.misses_path, std::ios::app);
-    out << std::hex << pc << "\n";
+    if (auto out = file::open(g_options.misses_path, "a")) std::fprintf(out.get(), "%x\n", pc);
 }
 
 }

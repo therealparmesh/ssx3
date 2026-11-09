@@ -31,7 +31,45 @@ void expect(bool ok, const char *message) {
     if (!ok) throw std::runtime_error(message);
 }
 
-void memory_card_retries_failed_writes() {
+void state_files_preserve_binary_data() {
+    namespace fs = std::filesystem;
+    struct Scratch {
+        fs::path path = fs::temp_directory_path() / ("ps2-state-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        Scratch() { expect(fs::create_directory(path), "Could not create state test directory"); }
+        ~Scratch() { std::error_code error; fs::remove_all(path, error); }
+    } scratch;
+    const auto first = (scratch.path / "first.state").string(), second = (scratch.path / "second.state").string();
+    const auto read = [](const std::string &path) {
+        std::ifstream input(path, std::ios::binary | std::ios::ate);
+        expect(bool(input), "Could not open saved state");
+        const auto size = input.tellg();
+        expect(size > 0, "Saved state is empty");
+        std::vector<std::uint8_t> bytes(static_cast<std::size_t>(size));
+        input.seekg(0);
+        input.read(reinterpret_cast<char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        expect(bool(input), "Saved state was truncated");
+        return bytes;
+    };
+    ps2::g_cpu.r[3].w[0] = 0x1234ABCD;
+    for (std::size_t i = 0; i < ps2::kRamSize; ++i) ps2::g_ram[i] = static_cast<std::uint8_t>(i * 31 + 17);
+    const std::vector<std::uint8_t> ram(ps2::g_ram, ps2::g_ram + ps2::kRamSize);
+    expect(ps2::save_state(first), "Could not save state file");
+    const auto bytes = read(first);
+    ps2::g_cpu.r[3].w[0] = 0;
+    std::fill_n(ps2::g_ram, ps2::kRamSize, 0xCD);
+    expect(ps2::load_state(first), "Could not reload state file");
+    expect(ps2::g_cpu.r[3].w[0] == 0x1234ABCD && std::equal(ram.begin(), ram.end(), ps2::g_ram), "File load changed CPU/RAM state");
+    expect(ps2::save_state(second) && read(second) == bytes, "State file round trip changed serialized bytes");
+    expect(!ps2::load_state((scratch.path / "missing.state").string()), "Missing state file reported success");
+    expect(!ps2::load_state(scratch.path.string()), "State read error reported success");
+    expect(ps2::g_cpu.r[3].w[0] == 0x1234ABCD && std::equal(ram.begin(), ram.end(), ps2::g_ram), "Failed file open/read changed the guest");
+    expect(!ps2::save_state((scratch.path / "missing" / "state").string()), "Failed state open reported success");
+#ifdef __linux__
+    expect(!ps2::save_state("/dev/full"), "Failed state write reported success");
+#endif
+}
+
+void memory_card_retries_failed_writes(bool partial = false) {
     namespace fs = std::filesystem;
     struct Scratch {
         fs::path path = fs::temp_directory_path() / ("ps2-card-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -41,8 +79,10 @@ void memory_card_retries_failed_writes() {
     const auto directory = scratch.path / "card", hidden = scratch.path / "temporarily-unavailable";
     fs::create_directory(directory);
     const auto file = directory / "Mcd001.ps2";
-    const std::vector<std::uint8_t> original(528u * 0x4000u, 0x7A);
-    { std::ofstream out(file, std::ios::binary); out.write(reinterpret_cast<const char *>(original.data()), original.size()); }
+    std::vector<std::uint8_t> original(528u * 0x4000u, partial ? 0xFF : 0x7A);
+    if (partial) for (unsigned i = 0; i < 17; ++i) original[i] = static_cast<std::uint8_t>(i * 13 + 7);
+    const auto original_size = partial ? 17 : original.size();
+    { std::ofstream out(file, std::ios::binary); out.write(reinterpret_cast<const char *>(original.data()), original_size); }
     unsigned saved = 0, failures = 0;
     ps2::g_options.memcard_path = file.string();
     ps2::g_options.on_memcard_saved = [&] {
@@ -67,6 +107,13 @@ void memory_card_retries_failed_writes() {
     expect(failures == 1, "Card write failure was not reported");
     expect(ps2::memory_card_pending(), "Failed card write lost its pending status");
     fs::rename(hidden, directory);
+    expect(fs::file_size(file) == original_size, "Failed save changed the previous card length");
+    {
+        std::vector<std::uint8_t> previous(original_size);
+        std::ifstream in(file, std::ios::binary);
+        in.read(reinterpret_cast<char *>(previous.data()), previous.size());
+        expect(bool(in) && std::equal(previous.begin(), previous.end(), original.begin()), "Failed save changed the previous card bytes");
+    }
     for (int i = 0; i < 50; ++i) ps2::iop::sio2::flush_cards();
     expect(saved == 1, "Card write failure discarded the pending save instead of retrying");
     expect(!ps2::memory_card_pending(), "Completed card write stayed pending");
@@ -388,8 +435,13 @@ void path_three_streams_append_and_restore(bool queued) {
 
 }
 
-int main() {
+int main(int argc, char **argv) {
     try {
+        if (argc == 2 && std::strcmp(argv[1], "--partial-card") == 0) {
+            memory_card_retries_failed_writes(true);
+            std::puts("PASS: partial card prefix, unread FF fill, failed saves preserve original bytes, full-size save and retries");
+            return 0;
+        }
         readback_cache_tracks_gpu_writes();
         upload_history_survives_capacity_pressure();
         packed_colours_bypass_stmod();
@@ -399,6 +451,7 @@ int main() {
         path_three_keeps_packet_order();
         memory_card_retries_failed_writes();
         path_three_streams_append_and_restore(false);
+        state_files_preserve_binary_data();
         ps2::gs::queue::render().start(65536);
         path_three_streams_append_and_restore(true);
         std::puts("PASS: packed colours, STMOD row updates, VU CLIP latency, PATH3 ordering, snapshot and reset");
