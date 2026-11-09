@@ -14,11 +14,20 @@ inline constexpr std::uint32_t kScratchpadSize = 16u << 10;
 extern std::uint8_t g_ram[];
 extern std::uint8_t g_spr[];
 
+// Porting watchpoints must not add a flag check to every production guest store.
+#if !defined(__EMSCRIPTEN__) || defined(PS2_DEVELOPER_TOOLS)
 extern bool g_watch_on;
 extern std::uint32_t g_watch_base, g_watch_end;
 void watch_hit(std::uint32_t a, std::uint32_t v, const char *via);
 void watch_span(std::uint32_t a, std::uint32_t n, const char *via);
 void init_watch();
+#else
+inline constexpr bool g_watch_on = false;
+inline constexpr std::uint32_t g_watch_base = 0, g_watch_end = 0;
+inline void watch_hit(std::uint32_t, std::uint32_t, const char *) {}
+inline void watch_span(std::uint32_t, std::uint32_t, const char *) {}
+inline void init_watch() {}
+#endif
 
 template <typename T>
 inline bool watched(std::uint32_t a, std::uint32_t v) {

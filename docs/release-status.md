@@ -23,6 +23,23 @@ ASan/UBSan and SIMD/Asyncify Wasm match 32,768 PCM lanes, 16 complete SPU states
 and shrinks 449 gzip bytes; no CPU/FPS or resident-memory saving is established.
 This cleanup remains unpublished and does not resolve the reported M1 issue.
 
+Production memory watchpoints are also omitted, including the flag checks in
+all generated guest stores. Native/developer watchpoints remain, and the CMake
+developer definition now reaches generated code through the public runtime
+interface. This removes 764,815 raw / 36,735 gzip Wasm bytes and preserves all
+215 compiled VU1 registrations. Five production/developer/Wasm/sanitized
+configurations match 39,040 memory checks each, including hardware routing and
+VU invalidations; real compiled-cache regressions and 600 images/browser pass.
+Four planned 90-second Chromium ABBA windows show a 9.53% lower worker CPU mean,
+within 15.41% control spread, so no CPU/FPS gain is established. Both candidate
+windows have zero missing PCM but miss frame timing; a separate Firefox window
+also has starvation. This is a verified code-size cleanup, remains unpublished,
+and does not fix the M1 report. The canonical player matches the tested Wasm
+exactly, all 20 raw/gzip assets agree, all 29 native checks pass, and developer
+macro propagation is verified for the runtime, generated game and host. Both
+browsers also pass 28 keyboard/virtual-controller integration checks. Evidence:
+`qa/memory-watchpoints-2026-11-09`.
+
 Local source fixes missing VU code-cache invalidation after 128-bit guest
 stores. Thirty compiled-VU1 cases and three VU0 flag-cache aliases pass in
 native, Wasm and ASan/UBSan builds; both pre-fix failures reproduce. All 29
@@ -134,6 +151,15 @@ The change adds 19,320 raw / 6,162 gzip Wasm bytes. It passes 28 native checks,
 2,048 native ASan/UBSan and Wasm state comparisons, 9,224 rejection cases and
 two disabled-guard negative controls. A private counter proves 4,096 direct
 selector/public-run calls actually enter the compiled block.
+
+A further isolated compiler admits two acyclic, register-only branched VU0
+routines. Native ASan/UBSan and SIMD/Asyncify Wasm match 6,144 complete states
+and 27,660 selector rejections; branch/flag/end-delay oracles and 600 game
+images/browser pass. Weighted kernels improve, but four full-game windows and
+80 balanced two-second windows within one VM establish no CPU saving. The
+single-VM check verifies both native paths with counters and includes every
+window; its paired interval crosses zero. The prototype stays outside source
+and is not published. Evidence: `qa/vu0-acyclic-2026-11-09`.
 
 The indirect-callback integration is rejected: CPU increased 4.61% and one
 interval reached 25.82 ms. A larger closed dispatcher also failed to establish

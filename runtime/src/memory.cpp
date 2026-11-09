@@ -22,6 +22,7 @@ enum class Region { Ram, Scratchpad, Io, Vu, Rom, None };
 
 }
 
+#if !defined(__EMSCRIPTEN__) || defined(PS2_DEVELOPER_TOOLS)
 // A watchpoint for porting work: PS2_WATCH=base,len makes every write into
 // that range of main memory print itself, guest store or bulk copy, with the
 // cpu state at the time.
@@ -58,6 +59,8 @@ void watch_span(std::uint32_t a, std::uint32_t n, const char *via) {
         std::fprintf(stderr, "[watch] span from %08X: word %08X = %08X via %s, pc 0x%08X\n", a, k, v, via, g_cpu.pc);
     }
 }
+
+#endif
 
 namespace {
 
