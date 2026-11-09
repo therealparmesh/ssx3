@@ -26,6 +26,7 @@ public:
     void wake();
 
 private:
+    void release_tail(std::uint64_t tail);
     std::unique_ptr<std::uint8_t[]> buffer_;
     std::uint64_t capacity_ = 0;
     alignas(64) std::atomic<std::uint64_t> head_{0};

@@ -4,6 +4,7 @@
 #include <climits>
 #include <cmath>
 #include <cstring>
+#include <stdexcept>
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
@@ -122,6 +123,8 @@ bool vu_active() { return g_vu.active(); }
 void post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes) { outbox().post(type, arg0, arg1, data, bytes); }
 
 void Ring::start(std::size_t capacity) {
+    if (capacity < sizeof(Header) || capacity % 16)
+        throw std::invalid_argument("GS queue capacity must hold aligned headers");
     // Each header and payload is written before head_ publishes it.
     buffer_ = std::make_unique_for_overwrite<std::uint8_t[]>(capacity);
     capacity_ = capacity;
@@ -129,21 +132,29 @@ void Ring::start(std::size_t capacity) {
 
 void Ring::post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes) {
     const std::uint64_t need = sizeof(Header) + align16(bytes);
+    if (need > capacity_) throw std::length_error("GS queue command exceeds capacity");
     std::uint64_t head = head_.load(std::memory_order_relaxed);
     for (;;) {
         const std::uint64_t pos = head % capacity_;
         const std::uint64_t pad = pos + need > capacity_ ? capacity_ - pos : 0;
+        const std::uint64_t reservation = pad ? pad : need;
         const std::uint32_t seen = freed_.load(std::memory_order_acquire);
-        if (head + pad + need - tail_.load(std::memory_order_acquire) <= capacity_) {
+        if (head + reservation - tail_.load(std::memory_order_acquire) <= capacity_) {
             if (pad) {
                 const Header wrap{kWrap, 0, 0, 0};
                 std::memcpy(buffer_.get() + pos, &wrap, sizeof wrap);
                 head += pad;
+                // A large command and its padding may exceed the entire ring.
+                // Publish padding first so the consumer can release it while
+                // this producer waits for room for the actual command.
+                head_.store(head, std::memory_order_release);
+                wake();
+                continue;
             }
             break;
         }
         producer_waiting_.store(1);
-        if (head + pad + need - tail_.load() > capacity_) wait(freed_, seen);
+        if (head + reservation - tail_.load() > capacity_) wait(freed_, seen);
         producer_waiting_.store(0);
     }
     std::uint8_t *at = buffer_.get() + head % capacity_;
@@ -172,13 +183,17 @@ bool Ring::peek(Header &header, const std::uint8_t *&payload) {
             return true;
         }
         tail += capacity_ - pos;
-        tail_.store(tail, std::memory_order_release);
+        release_tail(tail);
     }
     return false;
 }
 
 void Ring::pop(const Header &header) {
-    tail_.store(tail_.load(std::memory_order_relaxed) + sizeof(Header) + align16(header.bytes), std::memory_order_release);
+    release_tail(tail_.load(std::memory_order_relaxed) + sizeof(Header) + align16(header.bytes));
+}
+
+void Ring::release_tail(std::uint64_t tail) {
+    tail_.store(tail, std::memory_order_release);
     freed_.fetch_add(1);
     if (producer_waiting_.load()) notify(freed_);
 }

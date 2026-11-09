@@ -42,3 +42,22 @@ with tempfile.TemporaryDirectory(prefix='ps2-render-queue-') as directory:
             marker = 'PASS: explicit Wasm producer' if enabled_proxy else 'PASS: native Wasm queue wait'
             assert result.returncode == 0 and marker in text and 'FAIL:' not in text, text
             print(name + ': ' + result.stdout.strip())
+
+    if not args.expect_timeout:
+        # Exercise the actual full-capacity wrap protocol with Node's real
+        # shared Wasm memory/pthreads and the asynchronous main-thread wait.
+        shim = Path(directory) / 'refresh.js'
+        shim.write_text('globalThis.requestAnimationFrame = callback => setTimeout(() => callback(performance.now()), 1);\n'
+                        'globalThis.cancelAnimationFrame = clearTimeout;\n')
+        target = Path(directory) / 'large.cjs'
+        subprocess.run([
+            args.emxx, str(root / 'tests/queue_large.cpp'), str(args.queue_source),
+            '-I' + str(root / 'runtime/src'), '-I' + str(root / 'runtime/src/gs'),
+            '-std=c++20', '-O2', '-fexceptions', '-pthread', '-DPS2_QUEUE_WEB_CASES',
+            '-sASYNCIFY', '-sPTHREAD_POOL_SIZE=2', '-sDISABLE_EXCEPTION_CATCHING=0',
+            '-sEXIT_RUNTIME=1', '-sENVIRONMENT=node', '--pre-js', str(shim), '-o', str(target),
+        ], check=True)
+        result = subprocess.run(['node', str(target)], capture_output=True, text=True, timeout=30)
+        text = result.stdout + result.stderr
+        assert result.returncode == 0 and 'full-capacity wrapping commands' in text and 'FAIL:' not in text, text
+        print('large: ' + result.stdout.strip())
