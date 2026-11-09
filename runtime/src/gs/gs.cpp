@@ -41,9 +41,15 @@ std::uint64_t g_csr = 0x551B4000ull, g_imr = 0x7F00ull, g_busdir, g_siglblid;
 std::uint64_t g_primitives = 0;
 
 #ifdef PS2_GPU
-bool gpu_on() { return gpu::mode() != gpu::Mode::off; }
-bool cpu_raster() { return gpu::mode() != gpu::Mode::primary; }
+#if defined(__EMSCRIPTEN__) && !defined(PS2_DEVELOPER_TOOLS)
+constexpr bool kHardwareOnly = true;
 #else
+constexpr bool kHardwareOnly = false;
+#endif
+bool gpu_on() { return kHardwareOnly || gpu::mode() != gpu::Mode::off; }
+bool cpu_raster() { return !kHardwareOnly && gpu::mode() != gpu::Mode::primary; }
+#else
+constexpr bool kHardwareOnly = false;
 constexpr bool gpu_on() { return false; }
 constexpr bool cpu_raster() { return true; }
 #endif
@@ -383,16 +389,23 @@ void write_pixel(std::uint32_t psm, std::uint32_t bp, std::uint32_t bw, std::uin
     }
 }
 
-void init() {
-    static bool built = false;
-    if (built) return;
+bool init() {
+    static bool built = false, ready = true;
+    if (built) return ready;
     build_tables();
     built = true;
 #ifdef PS2_GPU
-    const char *backend = std::getenv("PS2_GS");
-    const gpu::Mode wanted = !backend || std::strcmp(backend, "gpu") == 0 ? gpu::Mode::primary : std::strcmp(backend, "both") == 0 ? gpu::Mode::mirror : gpu::Mode::off;
-    if (wanted != gpu::Mode::off && !gpu::init(wanted)) std::fprintf(stderr, "[gs] WebGPU unavailable, using the software renderer\n");
+    if constexpr (kHardwareOnly) {
+        // The production browser requires WebGPU. Do not start game workers
+        // after failed initialization or carry a silent software fallback.
+        ready = gpu::init(gpu::Mode::primary);
+    } else {
+        const char *backend = std::getenv("PS2_GS");
+        const gpu::Mode wanted = !backend || std::strcmp(backend, "gpu") == 0 ? gpu::Mode::primary : std::strcmp(backend, "both") == 0 ? gpu::Mode::mirror : gpu::Mode::off;
+        if (wanted != gpu::Mode::off && !gpu::init(wanted)) std::fprintf(stderr, "[gs] WebGPU unavailable, using the software renderer\n");
+    }
 #endif
+    return ready;
 }
 
 void render_reset() {
@@ -402,7 +415,7 @@ void render_reset() {
     ++g_setup_generation;
     g_transfer = Transfer{};
     g_primitives = 0;
-    raster::reset();
+    if constexpr (!kHardwareOnly) raster::reset();
 }
 
 void reset() {

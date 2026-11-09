@@ -36,7 +36,7 @@ for (const mode of ['jspi', 'asyncify']) {
     'Only the qualified primary build enables prepared copy frames');
 }
 const first = shell.indexOf('async function canPresent(');
-const last = shell.indexOf('\nfunction webgpuHelp', first);
+const last = shell.indexOf('\nasync function chooseGpu', first);
 assert(first >= 0 && last > first);
 const source = shell.slice(first, last);
 

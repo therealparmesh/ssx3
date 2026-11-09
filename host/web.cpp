@@ -325,6 +325,7 @@ double g_audio_ratio = 1.0, g_audio_peak_deviation = 0.0;
 double g_audio_target_frames = 1920.0;
 std::atomic<bool> g_paused{false};
 std::atomic<std::uint32_t> g_pause_request{0}, g_pause_acknowledged{0};
+std::atomic<bool> g_emulation_active{false};
 Slot g_slots[kSlots];
 // Read-only diagnostics distinguish a native disc wait from background HTTP.
 // Cache hits take no timestamps and update no counters.
@@ -596,6 +597,9 @@ struct Launch {
 };
 
 void *emulate(void *data) {
+    struct Finished {
+        ~Finished() { g_emulation_active.store(false); }
+    } finished;
     ps2web_require_sync_worker();
     // Trigger deferred Wasm compilation before the first game frame. Only
     // explicit no-op entries are called, on a worker so the page stays usable.
@@ -671,7 +675,10 @@ extern "C" EMSCRIPTEN_KEEPALIVE void ps2web_pause(int paused) {
 }
 
 extern "C" EMSCRIPTEN_KEEPALIVE int ps2web_pause_ready() {
-    return g_paused.load() && g_pause_acknowledged.load() == g_pause_request.load();
+    // No guest thread can acknowledge a failed startup. Its card filesystem
+    // is already quiescent and must remain recoverable from the error screen.
+    return g_paused.load() && (!g_emulation_active.load() ||
+           g_pause_acknowledged.load() == g_pause_request.load());
 }
 
 extern "C" EMSCRIPTEN_KEEPALIVE int ps2web_card_pending() { return ps2::memory_card_pending(); }
@@ -761,7 +768,10 @@ int main(int argc, char **argv) {
     register_generated_code();
     register_generated_vu();
 
-    ps2::init_graphics();
+    if (!ps2::init_graphics()) {
+        fail("Hardware graphics could not start. Reload to try again.");
+        return 1;
+    }
     const bool no_surface = EM_ASM_INT({ return Module.noSurface ? 1 : 0; });
     bool copy = EM_ASM_INT({ return Module.presentCopy ? 1 : 0; });
     bool surface = false;
@@ -794,7 +804,9 @@ int main(int argc, char **argv) {
         }
     }
     pthread_t thread;
+    g_emulation_active.store(true);
     if (pthread_create(&thread, &attr, emulate, &launch) != 0) {
+        g_emulation_active.store(false);
         std::fprintf(stderr, "[web] cannot start the emulation thread\n");
         return 1;
     }

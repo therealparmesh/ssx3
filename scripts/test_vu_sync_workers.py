@@ -12,8 +12,12 @@ args = parser.parse_args()
 with tempfile.TemporaryDirectory(prefix='ps2-vu-sync-') as directory:
     output = Path(directory)
     reference = None
-    for protected in (False, True):
-        target = output / ('protected.cjs' if protected else 'baseline.cjs')
+    # The developer build exercises the scalar reference selected by the
+    # fixture. Production must produce the same states with diagnostics gone.
+    for name, protected, diagnostics in [('baseline', False, True),
+                                         ('protected', True, True),
+                                         ('production', True, False)]:
+        target = output / (name + '.cjs')
         command = [
             args.emxx, str(root / 'tests/vu_sync_workers.cpp'), str(root / 'runtime/src/vu_micro.cpp'),
             '-I' + str(root / 'runtime/include'), '-I' + str(root / 'runtime/src'),
@@ -25,6 +29,8 @@ with tempfile.TemporaryDirectory(prefix='ps2-vu-sync-') as directory:
         ]
         if protected:
             command += ['-sASYNCIFY_REMOVE=@' + str(root / 'web/sync-game-functions.json')]
+        if diagnostics:
+            command += ['-DPS2_DEVELOPER_TOOLS']
         compiled = subprocess.run(command, capture_output=True, text=True)
         if compiled.returncode:
             print(compiled.stdout + compiled.stderr)

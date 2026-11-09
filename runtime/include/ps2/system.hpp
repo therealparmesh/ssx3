@@ -117,7 +117,8 @@ struct WindowTarget {
 bool attach_window(const WindowTarget &target);
 void resize_window(std::uint32_t width, std::uint32_t height);
 bool present_frame();
-void init_graphics();
+// Production browsers require accelerated graphics; native hosts may fall back.
+bool init_graphics();
 void start_render_thread();
 void start_vu_thread();
 void run_vu_thread();

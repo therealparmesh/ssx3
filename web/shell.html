@@ -1198,19 +1198,9 @@ async function canPresent(power) {
   }
 }
 
-function webgpuHelp(onCpu) {
-  const firefox = navigator.userAgent.includes('Firefox/');
-  const linux = navigator.userAgent.includes('Linux') && !navigator.userAgent.includes('Android');
-  if (firefox) return 'WebGPU is turned off in this Firefox, so the game runs on the slow software renderer. Set dom.webgpu.enabled to true in about:config and reload.';
-  if (linux && onCpu) return 'WebGPU runs on the CPU here, so the game is slow. Turn on chrome://flags/#enable-vulkan as well, then restart the browser.';
-  if (linux) return 'WebGPU is turned off in this browser, so the game runs on the slow software renderer. Turn on chrome://flags/#enable-unsafe-webgpu and chrome://flags/#enable-vulkan, then restart the browser.';
-  return 'This browser has no WebGPU, so the game runs on the slow software renderer. A current Chrome, Edge or Safari is much faster.';
-}
-
 async function chooseGpu() {
   if (!navigator.gpu) {
-    Module.gpuHelp = webgpuHelp(false);
-    return 'WebGPU unavailable, software renderer';
+    throw new Error('WebGPU is required to play. Enable hardware graphics acceleration in a supported browser, then reload.');
   }
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
   if (!adapter) {
@@ -1402,11 +1392,6 @@ var Module = {
       if (Module.failed) return;
       Module.discSize = bytes;
       Module.gpuInfo = gpu;
-      if (Module.gpuHelp && !missing.length) {
-        const help = document.getElementById('help');
-        help.textContent = Module.gpuHelp;
-        help.hidden = false;
-      }
       statusEl.textContent = Module.discSize ? (params.has('debug') ? 'Ready, ' + gpu : 'Ready to play') : 'Game disc unavailable';
     }).catch((error) => {
       Module.discUnavailable = true;

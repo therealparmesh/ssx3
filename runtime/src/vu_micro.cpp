@@ -26,6 +26,12 @@ namespace ps2::vu {
 
 namespace {
 
+#if defined(__EMSCRIPTEN__) && !defined(PS2_DEVELOPER_TOOLS)
+constexpr bool kDiagnostics = false;
+#else
+constexpr bool kDiagnostics = true;
+#endif
+
 struct Unit {
     Vu0Regs *regs;
     std::uint8_t *code;
@@ -445,7 +451,7 @@ float u2f(std::uint32_t v) {
 }
 
 void xgkick(Unit &u, std::uint32_t address) {
-    if (g_reference_dry) return;
+    if constexpr (kDiagnostics) { if (g_reference_dry) return; }
     std::uint8_t buffer[16 * 1024 + 16];
     std::uint32_t q = address & (u.data_qwords - 1), count = 0;
     bool done = false;
@@ -773,7 +779,7 @@ void register_programs(const Program *programs, std::uint32_t count) {
 }
 
 void kick(int unit, std::uint32_t address) {
-    if (g_kick_log && unit == 1) g_kick_log->push_back(address);
+    if constexpr (kDiagnostics) { if (g_kick_log && unit == 1) g_kick_log->push_back(address); }
     Unit u = unit_of(unit);
     xgkick(u, address);
 }
@@ -836,7 +842,7 @@ std::int64_t g_chained = -1;
 std::uint64_t g_last_key = 0;
 
 void interpret(int unit, std::uint32_t pc) {
-    if (unit == 1 && g_capture) {
+    if (kDiagnostics && unit == 1 && g_capture) {
         *g_capture = pc;
         return;
     }
@@ -861,17 +867,16 @@ void interpret(int unit, std::uint32_t pc) {
 void run_entry(int unit, std::uint32_t pc) {
     // Compiled programs are the default; retain an interpreter override for
     // differential checks and diagnosing newly recorded programs.
-    static const bool interpret_only = std::getenv("PS2_VU_INTERPRET") != nullptr;
-    static const bool count = std::getenv("PS2_VU_COUNT") != nullptr;
-    static std::uint64_t compiled = 0, interpreted = 0;
-    static std::unordered_map<std::uint32_t, std::uint64_t> misses;
+    static const bool interpret_only = kDiagnostics && std::getenv("PS2_VU_INTERPRET") != nullptr;
+    static const bool count = kDiagnostics && std::getenv("PS2_VU_COUNT") != nullptr;
+    static std::uint64_t compiled = 0;
     if (unit == 1 && !interpret_only) {
         const ProgramFn fn = lookup(pc);
         if (fn) {
-            ++compiled;
-            const ProgramFn jit = g_entries[(pc & 16383u) >> 3].jit;
+            if constexpr (kDiagnostics) ++compiled;
+            const ProgramFn jit = kDiagnostics ? g_entries[(pc & 16383u) >> 3].jit : nullptr;
             static std::uint64_t sampled = 0;
-            static const bool check_vs_interpreter = std::getenv("PS2_VU_CHECK") != nullptr;
+            static const bool check_vs_interpreter = kDiagnostics && std::getenv("PS2_VU_CHECK") != nullptr;
             static bool checking = false;
             if (check_vs_interpreter && !checking && ++sampled % 64 == 0) {
                 // The interpreter is the reference: run the compiled function
@@ -928,6 +933,8 @@ void run_entry(int unit, std::uint32_t pc) {
     }
     if (unit == 1) g_interpreted_calls.fetch_add(1, std::memory_order_relaxed);
     if (count && unit == 1) {
+        static std::uint64_t interpreted = 0;
+        static std::unordered_map<std::uint32_t, std::uint64_t> misses;
         ++misses[pc];
         if (++interpreted % 5000 == 0) {
             std::fprintf(stderr, "[vu1] compiled %llu interpreted %llu:", static_cast<unsigned long long>(compiled), static_cast<unsigned long long>(interpreted));
@@ -966,8 +973,8 @@ ProgramFn lookup(std::uint32_t address) {
     c.jit = e.jit;
     if (e.candidates.size() < 8) e.candidates.push_back(std::move(c));
     else e.candidates[e.next++ % 8] = std::move(c);
-    static const char *record = std::getenv("PS2_VU_RECORD");
-    if (!e.function && (record || g_options.on_vu_program)) {
+    static const char *record = kDiagnostics ? std::getenv("PS2_VU_RECORD") : nullptr;
+    if (kDiagnostics && !e.function && (record || g_options.on_vu_program)) {
         char name[64];
         std::snprintf(name, sizeof name, "%016llX_%04X.bin", static_cast<unsigned long long>(key), address & 16383u);
         if (g_options.on_vu_program) {
@@ -999,8 +1006,8 @@ void run_fast(int n, std::uint32_t address) {
     // Both VUs can interpret concurrently. Disabled diagnostics must not
     // mutate a shared counter on every instruction.
     static std::atomic<std::uint64_t> total{0}, calls{0};
-    static const bool count = std::getenv("PS2_VU_COUNT") != nullptr;
-    static const bool record_jumps = std::getenv("PS2_VU_RECORD") != nullptr || static_cast<bool>(g_options.on_vu_program);
+    static const bool count = kDiagnostics && std::getenv("PS2_VU_COUNT") != nullptr;
+    static const bool record_jumps = kDiagnostics && (std::getenv("PS2_VU_RECORD") != nullptr || static_cast<bool>(g_options.on_vu_program));
     if (count) {
         const auto call = calls.fetch_add(1, std::memory_order_relaxed) + 1;
         if (call % 20000 == 0) std::fprintf(stderr, "[vu1] %llu calls, %llu instructions\n", (unsigned long long)call, (unsigned long long)total.load(std::memory_order_relaxed));
@@ -1064,7 +1071,7 @@ void run_fast(int n, std::uint32_t address) {
 }
 
 void run(int n, std::uint32_t address) {
-    static const bool exact = std::getenv("PS2_VU_EXACT") != nullptr;
+    static const bool exact = kDiagnostics && std::getenv("PS2_VU_EXACT") != nullptr;
     if (!exact) {
         if (n == 1) interpret(n, address);
         // VU0 also benefits from the decoded SIMD interpreter. Keep the

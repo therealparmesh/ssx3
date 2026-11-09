@@ -47,7 +47,7 @@ extern State g_state;
 extern std::uint32_t g_setup_generation;
 std::uint8_t *memory();
 
-void init();
+bool init();
 void state(ps2::state::Stream &s);
 void reset();
 void write(std::uint32_t reg, std::uint64_t value);

@@ -15,6 +15,7 @@ namespace {
 
 inline std::int32_t simm(std::uint32_t w) { return static_cast<std::int16_t>(w & 0xFFFFu); }
 
+#if !defined(__EMSCRIPTEN__) || defined(PS2_DEVELOPER_TOOLS)
 std::vector<std::uint8_t> g_probes;
 
 bool load_probes() {
@@ -44,6 +45,7 @@ void probe(const Cpu &c, std::uint32_t pc) {
         }
     }
 }
+#endif
 
 void bad(Cpu &c, std::uint32_t pc, std::uint32_t w) {
     std::fprintf(stderr, "[iop] unknown instruction %08X at 0x%08X (ra 0x%08X)\n", w, pc, c.r[31]);
@@ -59,13 +61,17 @@ std::uint32_t fetch(std::uint32_t pc) {
 }
 
 void execute(Cpu &c, std::int64_t &budget) {
+#if !defined(__EMSCRIPTEN__) || defined(PS2_DEVELOPER_TOOLS)
     static const bool probing = load_probes();
+#endif
     while (budget-- > 0) {
         const std::uint32_t pc = c.pc;
+#if !defined(__EMSCRIPTEN__) || defined(PS2_DEVELOPER_TOOLS)
         if (probing) {
             const std::uint32_t a = pc & (kRamSize - 1);
             if (g_probes[a >> 5] & (1u << ((a >> 2) & 7u))) probe(c, pc);
         }
+#endif
         const std::uint32_t w = fetch(pc);
         c.pc = c.npc;
         c.npc += 4;
