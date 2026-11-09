@@ -201,8 +201,12 @@ else
 fi
 
 echo "== [5/6] vector unit programs"
+vu0_args=()
+if compgen -G "$game/vu0/*.bin" > /dev/null; then
+  vu0_args=(--vu0-straightline "$game/vu0")
+fi
 if compgen -G "$game/vu1/*.bin" > /dev/null; then
-  "$tools/vurecomp" "$game/vu1" "$generated" | tail -1
+  "$tools/vurecomp" "$game/vu1" "$generated" "${vu0_args[@]}" | tail -1
 else
   echo "none recorded, the native runner interprets them and the page compiles them on the fly"
 fi
@@ -215,7 +219,7 @@ if [ "$web" = 1 ]; then
     # native translation intact, including discoveries from exploration.
     translate "$ps2_web_generated" no-tail-calls
     if compgen -G "$game/vu1/*.bin" > /dev/null; then
-      "$tools/vurecomp" "$game/vu1" "$ps2_web_generated" | tail -1
+      "$tools/vurecomp" "$game/vu1" "$ps2_web_generated" "${vu0_args[@]}" | tail -1
     fi
   fi
   "$here/build_web.sh" "$name" "$EMSDK"

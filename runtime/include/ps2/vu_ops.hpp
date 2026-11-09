@@ -10,6 +10,10 @@
 #include <cstring>
 #include <vector>
 
+#if defined(__wasm_simd128__)
+#include <wasm_simd128.h>
+#endif
+
 #define PS2_VU_INLINE inline __attribute__((always_inline))
 
 namespace ps2::vu {
@@ -27,6 +31,22 @@ struct Program {
 };
 
 void register_programs(const Program *programs, std::uint32_t count);
+
+// Generated dispatchers retain complete-image verification and decline unknown
+// calls. A null dispatcher preserves the interpreter-only VU0 default.
+using Vu0Dispatcher = bool (*)(Vu0Regs &, std::uint8_t *, const std::uint8_t *, std::uint32_t);
+void register_vu0_dispatcher(Vu0Dispatcher dispatcher);
+
+inline bool vu0_code_matches(const std::uint8_t *code, const std::uint8_t *expected) {
+#if defined(__wasm_simd128__)
+    v128_t changed = wasm_i32x4_splat(0);
+    for (unsigned at = 0; at < 4096; at += 16)
+        changed = wasm_v128_or(changed, wasm_v128_xor(wasm_v128_load(code + at), wasm_v128_load(expected + at)));
+    return !wasm_v128_any_true(changed);
+#else
+    return std::memcmp(code, expected, 4096) == 0;
+#endif
+}
 
 inline std::uint32_t lower_major(std::uint32_t lo) { return lo >> 25; }
 // Flag reads bypass the one-instruction VI delay seen by branch operands.

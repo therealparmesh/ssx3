@@ -96,6 +96,17 @@ imports stay grouped, old immutable URLs remain usable, and compression preserve
 valid unchanged encodings. Ordinary full runtime GETs also use one object-store
 lookup instead of two; HEAD, conditional and range paths retain their checks.
 
+An optional compiler now admits bounded, register-only VU0 calls and verifies
+all 4,096 code bytes on every call. A narrow prototype reduced whole-browser
+CPU/frame by 2.60% in four planned Firefox/Linux windows (control spread 1.19%),
+with all frame/audio gates passing. The reproducible implementation passes 28
+native checks, 2,048 native ASan/UBSan and Wasm state comparisons, 9,224 rejection
+checks and two disabled-guard negative controls; its 215 VU1 programs remain.
+Its normal CMake build still requires final performance/release qualification
+and is not deployed. A larger closed-dispatcher prototype showed no reliable
+CPU gain and was rejected, including its retained failed control interval.
+Evidence is under `qa/vu0-programs-2026-11-09` in the private workspace.
+
 ## Validation
 
 The exact packaged document passed separate five-minute owner-private HTTPS
@@ -185,8 +196,10 @@ allocation or prove a leak was fixed. Evidence is retained under
 The reported laptop lag/garbled audio remains unresolved. Whole-browser CPU
 contention reproduced audio starvation alongside slow simulation/rendering; the
 current smaller build still starves at about 44 FPS when restricted to one VM
-logical CPU. This is a stress case, not that laptop's measured behavior. Its
-browser, OS and model are still unknown. SIMD audio, bounds-first shader loading,
+logical CPU. This is a stress case, not that laptop's measured behavior. The
+reported target is an M1 MacBook Pro running current Firefox and macOS; exact
+versions were not provided. No target-machine measurement is available here.
+SIMD audio, bounds-first shader loading,
 extra format pipelines and direct presentation did not establish a sufficient
 full-game gain; those prototypes were not retained.
 

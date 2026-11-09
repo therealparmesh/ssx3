@@ -22,6 +22,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
+
 namespace ps2::vu {
 
 namespace {
@@ -804,6 +805,14 @@ void register_programs(const Program *programs, std::uint32_t count) {
         if (programs[i].function) g_programs[programs[i].key] = programs[i].function;
 }
 
+namespace {
+Vu0Dispatcher g_vu0_dispatcher = nullptr;
+}
+
+void register_vu0_dispatcher(Vu0Dispatcher dispatcher) {
+    g_vu0_dispatcher = dispatcher;
+}
+
 void kick(int unit, std::uint32_t address) {
     if constexpr (kDiagnostics) { if (g_kick_log && unit == 1) g_kick_log->push_back(address); }
     Unit u = unit_of(unit);
@@ -1102,7 +1111,7 @@ void run(int n, std::uint32_t address) {
         if (n == 1) interpret(n, address);
         // VU0 also benefits from the decoded SIMD interpreter. Keep the
         // scalar implementation available for differential checks.
-        else run_fast(n, address);
+        else if (n != 0 || !g_vu0_dispatcher || !g_vu0_dispatcher(g_cpu.vu0, g_vu0_mem, g_vu0_code, address)) run_fast(n, address);
         return;
     }
     Unit u = unit_of(n);
