@@ -383,6 +383,31 @@ void fast_upper(Vu0Regs &r, const Decoded &d, UpperOut &o) {
         return;
     default: break;
     }
+#if defined(__wasm_simd128__)
+    // Use the same normalized four-lane arithmetic as compiled VU programs.
+    // Conversion/clip/outer-product cases retain their existing scalar rules.
+    using namespace vuops;
+    const v4u a = vload(s);
+    v4u b;
+    switch (d.source) {
+    case kVec: b = vload(t); break;
+    case kBc: b = vsplat(t.w[d.bc]); break;
+    case kQ: b = vsplat(r.q); break;
+    case kI: b = vsplat(r.i); break;
+    }
+    v4u result;
+    switch (d.kind) {
+    case kAdd: result = vadd(a, b); break;
+    case kSub: result = vsub(a, b); break;
+    case kMul: result = vmul(a, b); break;
+    case kMadd: result = vmadd(vload(r.acc), a, b); break;
+    case kMsub: result = vmsub(vload(r.acc), a, b); break;
+    case kMax: result = vmax(a, b); break;
+    case kMin: result = vmin(a, b); break;
+    default: return;
+    }
+    vstore(o.value, result);
+#else
     std::uint32_t b[4];
     switch (d.source) {
     case kVec: for (int i = 0; i < 4; ++i) b[i] = t.w[i]; break;
@@ -400,6 +425,7 @@ void fast_upper(Vu0Regs &r, const Decoded &d, UpperOut &o) {
     case kMin: for (int i = 0; i < 4; ++i) o.value.w[i] = fp::min(s.w[i], b[i]); break;
     default: break;
     }
+#endif
 }
 
 void scan_flags(int unit, const std::uint8_t *code, std::uint32_t size) {

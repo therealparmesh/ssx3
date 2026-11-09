@@ -37,7 +37,7 @@ so unrelated rebuilds do not invalidate cached assets.
 
 The split presenter submits empty GPU work only while a readback mapping is pending, to advance completion on Firefox implementations with slow completion polling. Map completion, failure and shutdown cancel pending progress polls. Desktop checks do not qualify phone GPUs or physical controllers/audio devices; see [validation](validation.md).
 
-Normal browser play disables GPU timestamp queries; `?debug` enables them when supported. Native runs retain timing collection by default. `PS2_GPU_TIMESTAMPS=0` disables native timing collection, while an explicit `PS2_GPU_PROFILE` still requests the timestamps needed for its profile. Native environment variables are not arbitrary URL options.
+Normal browser play disables GPU timestamp queries; `?debug` enables them when supported. GPU file captures and shutdown counters require `PS2_DEVELOPER_TOOLS=ON` in browser builds; native builds retain them. Native runs retain timing collection by default. `PS2_GPU_TIMESTAMPS=0` disables native timing collection, while an explicit `PS2_GPU_PROFILE` in native/developer builds still requests the timestamps needed for its profile. Native environment variables are not arbitrary URL options.
 
 ## GPU readback regression without game assets
 

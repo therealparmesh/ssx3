@@ -155,6 +155,14 @@ namespace ps2::gs::gpu {
 
 namespace {
 
+#if defined(__EMSCRIPTEN__) && !defined(PS2_DEVELOPER_TOOLS)
+// File captures and shutdown counters belong to developer builds. The small
+// optional GPU timing query used by the player's debug view stays available.
+constexpr bool kDiagnostics = false;
+#else
+constexpr bool kDiagnostics = true;
+#endif
+
 enum Pipeline { kUpload, kCopyRead, kCopyWrite, kLoadClut, kDisplay, kRaster, kResolve, kSnapshot, kDecode, kPipelines };
 const char *const kEntryPoints[kPipelines] = {"upload", "copy_read", "copy_write", "load_clut", "display", "raster", "resolve", "snapshot", "decode"};
 
@@ -668,6 +676,7 @@ std::uint32_t snapshot_batch(std::uint32_t prims, std::uint32_t &lo, std::uint32
 }
 
 void note_raster(std::uint32_t prims, std::uint32_t tiles, std::uint32_t entries, std::uint32_t snapshot) {
+    if constexpr (!kDiagnostics) return;
     if (!g_profile_out) return;
     const Batch &b = g_batch;
     const std::uint32_t *first = b.setups.data();
@@ -1017,7 +1026,7 @@ void profile_submit() {
         wgpuBufferUnmap(g_profile_read);
     }
     g_commands.clear();
-    g_command_info.clear();
+    if constexpr (kDiagnostics) g_command_info.clear();
     ++g_serial;
     g_param_records.clear();
     g_arena.clear();
@@ -1032,7 +1041,7 @@ void submit(WGPUTextureView present_view = nullptr, WGPUBuffer copy_target = nul
         if (copy_target) submit_copy(g_scratch, copy_target, copy_bytes);
         return;
     }
-    if (g_profile_out && !present_view && g_timestamps && frame_count() >= g_profile_from && frame_count() < g_profile_to) {
+    if (kDiagnostics && g_profile_out && !present_view && g_timestamps && frame_count() >= g_profile_from && frame_count() < g_profile_to) {
         profile_submit();
         // Profiling waits for its timestamp readback before the display copy,
         // preserving the diagnostic path's existing submission order.
@@ -1077,10 +1086,10 @@ void submit(WGPUTextureView present_view = nullptr, WGPUBuffer copy_target = nul
     if (measure) cd.timestampWrites = &writes;
     WGPUComputePassEncoder pass = wgpuCommandEncoderBeginComputePass(enc, &cd);
     Pipeline current = kPipelines;
-    ++g_submits;
+    if constexpr (kDiagnostics) ++g_submits;
     ++g_total_passes;
     for (const Command &c : g_commands) {
-        ++g_dispatches[c.pipeline];
+        if constexpr (kDiagnostics) ++g_dispatches[c.pipeline];
         if (c.pipeline != current) {
             wgpuComputePassEncoderSetPipeline(pass, g_pipelines[c.pipeline]);
             current = c.pipeline;
@@ -1141,7 +1150,7 @@ void submit(WGPUTextureView present_view = nullptr, WGPUBuffer copy_target = nul
     wgpuDevicePoll(g_device, false, nullptr);
 #endif
     g_commands.clear();
-    g_command_info.clear();
+    if constexpr (kDiagnostics) g_command_info.clear();
     ++g_serial;
     g_param_records.clear();
     g_arena.clear();
@@ -1375,7 +1384,7 @@ bool init(Mode m) {
     bool timestamps = true;
 #endif
     if (const char *value = std::getenv("PS2_GPU_TIMESTAMPS")) timestamps = std::atoi(value) != 0;
-    timestamps = timestamps || std::getenv("PS2_GPU_PROFILE") != nullptr;
+    timestamps = timestamps || (kDiagnostics && std::getenv("PS2_GPU_PROFILE") != nullptr);
     g_timestamps = timestamps && wgpuAdapterHasFeature(adapter, WGPUFeatureName_TimestampQuery);
     if (g_timestamps) {
         dd.requiredFeatureCount = 1;
@@ -1405,7 +1414,7 @@ bool init(Mode m) {
     if (!g_device) return false;
     g_queue = wgpuDeviceGetQueue(g_device);
 
-    if (const char *spec = std::getenv("PS2_GPU_PROFILE")) {
+    if (const char *spec = kDiagnostics ? std::getenv("PS2_GPU_PROFILE") : nullptr) {
         char path[512] = {};
         unsigned long long a = 0, z = 0;
         if (std::sscanf(spec, "%llu,%llu,%511s", &a, &z, path) == 3) {
@@ -1826,6 +1835,7 @@ void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, co
 }
 
 void stats() {
+    if constexpr (!kDiagnostics) return;
     if (g_mode == Mode::off) return;
     std::fprintf(stderr, "[gpu] %llu submits, dispatches:", static_cast<unsigned long long>(g_submits));
     for (int i = 0; i < kPipelines; ++i) std::fprintf(stderr, " %s %llu", kEntryPoints[i], static_cast<unsigned long long>(g_dispatches[i]));

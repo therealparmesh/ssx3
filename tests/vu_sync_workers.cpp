@@ -1,4 +1,5 @@
 #include "ps2/cpu.hpp"
+#include "ps2/vu_ops.hpp"
 #include "ps2/system.hpp"
 #include "hw.hpp"
 #include "vu_micro.hpp"
@@ -35,7 +36,58 @@ constexpr std::uint32_t nop=0x8000033c,upper_nop=0x2ff,end=0x40000000;
 std::uint64_t hash(const void*p,std::size_t n){auto*b=static_cast<const unsigned char*>(p);std::uint64_t h=1469598103934665603ull;while(n--){h^=*b++;h*=1099511628211ull;}return h;}
 void put(unsigned unit,unsigned pc,std::uint32_t lo,std::uint32_t hi=upper_nop){auto*code=unit?ps2::g_vu1_code:ps2::g_vu0_code;std::memcpy(code+pc,&lo,4);std::memcpy(code+pc+4,&hi,4);}
 std::uint32_t lower(unsigned index,unsigned fields){return 0x80000000u|((index/4)<<6)|(0x3cu+(index&3))|fields;}
+
+// Compare whole interpreted instructions against independent scalar arithmetic.
+// Include raw denormals, signed zeros, infinities/NaNs and register aliasing.
+void upper_arithmetic() {
+    constexpr std::uint32_t edge[] = {0,0x80000000,1,0x80000001,0x7fffff,0x807fffff,0x800000,0x80800000,
+        0x3f000000,0xbf000000,0x3f800000,0xbf800000,0x40000000,0xc0000000,0x3f800001,0x3f7fffff,
+        0x4b000000,0xcb000000,0x7f7fffff,0xff7fffff,0x7f800000,0xff800000,0x7fffffff,0xffffffff,
+        0x7fc00000,0xffc00000,0x00800001,0x80800001,0x3eaaaaab,0xbeaaaaab,0x00800000,0x01000000};
+    // Vector, broadcast, Q and I encodings. MAX/MIN have no Q form.
+    constexpr unsigned opcodes[7][4] = {{0x28,0x00,0x20,0x22},{0x2c,0x04,0x24,0x26},
+        {0x2a,0x18,0x1c,0x1e},{0x29,0x08,0x21,0x23},{0x2d,0x0c,0x25,0x27},
+        {0x2b,0x10,~0u,0x1d},{0x2f,0x14,~0u,0x1f}};
+    std::uint32_t seed=0x73d982b1;unsigned cases=0;
+    const auto random=[&]{seed^=seed<<13;seed^=seed>>17;seed^=seed<<5;return seed;};
+    for(unsigned unit:{0u,1u})for(unsigned op=0;op<7;++op)for(unsigned source=0;source<4;++source) {
+        if(opcodes[op][source]==~0u)continue;
+        for(unsigned mask=0;mask<16;++mask)for(unsigned sample=0;sample<128;++sample) {
+            auto&r=ps2::vu::regs(unit);std::memset(&r,0,sizeof r);r.vf[0].w[3]=0x3f800000;
+            for(unsigned reg=1;reg<4;++reg)for(auto&w:r.vf[reg].w)w=sample<32?edge[(sample+random()%32)%32]:random();
+            for(auto&w:r.acc.w)w=sample<32?edge[(sample+random()%32)%32]:random();
+            r.q=sample<32?edge[sample]:random();r.i=sample<32?edge[31-sample]:random();
+            const unsigned fd=sample%4,bc=sample%4;
+            const auto before=r;auto expected=before.vf[fd];
+            for(unsigned lane=0;lane<4;++lane) {
+                const auto a=before.vf[1].w[lane];
+                const auto b=source==0?before.vf[2].w[lane]:source==1?before.vf[2].w[bc]:source==2?before.q:before.i;
+                std::uint32_t value;
+                switch(op) {
+                case 0:value=ps2::vuops::add(a,b);break;
+                case 1:value=ps2::vuops::sub(a,b);break;
+                case 2:value=ps2::vuops::mul(a,b);break;
+                case 3:value=ps2::vuops::madd(before.acc.w[lane],a,b);break;
+                case 4:value=ps2::vuops::msub(before.acc.w[lane],a,b);break;
+                case 5:value=ps2::fp::max(a,b);break;
+                default:value=ps2::fp::min(a,b);break;
+                }
+                if(fd&&(mask&(8u>>lane)))expected.w[lane]=value;
+            }
+            auto*code=unit?ps2::g_vu1_code:ps2::g_vu0_code;std::memset(code,0,unit?16384:4096);
+            put(unit,0,nop,end|(mask<<21)|(2u<<16)|(1u<<11)|(fd<<6)|opcodes[op][source]|(source==1?bc:0));
+            put(unit,8,nop);ps2::vu::code_changed(unit);ps2::vu::run_fast(unit,0);
+            assert(std::memcmp(&r.vf[fd],&expected,sizeof expected)==0);
+            for(unsigned reg=1;reg<32;++reg)if(reg!=fd)assert(std::memcmp(&r.vf[reg],&before.vf[reg],sizeof r.vf[reg])==0);
+            assert(std::memcmp(&r.acc,&before.acc,sizeof r.acc)==0&&r.tpc==16);
+            ++cases;
+        }
+    }
+    assert(cases==106496);std::printf("UPPER %u interpreted/scalar arithmetic outcomes\n",cases);
+}
+
 void fixtures(){
+    upper_arithmetic();
     setenv("PS2_VU_EXACT","1",1);
     for(unsigned unit:{0u,1u})for(unsigned test=0;test<4;++test){
         auto&r=ps2::vu::regs(unit);auto*mem=unit?ps2::g_vu1_mem:ps2::g_vu0_mem;auto*code=unit?ps2::g_vu1_code:ps2::g_vu0_code;const auto size=unit?16384u:4096u;

@@ -36,15 +36,19 @@ with tempfile.TemporaryDirectory(prefix='ps2-vu-sync-') as directory:
             print(compiled.stdout + compiled.stderr)
             compiled.check_returncode()
         advice = (compiled.stdout + compiled.stderr).splitlines()
-        for name in ('ps2::vu::run_fast(', 'ps2::vu::(anonymous namespace)::lower('):
+        for name in ('ps2::vu::run_fast(',):
             instrumented = any(line.startswith('[asyncify] ' + name) and ' can change the state ' in line for line in advice)
             assert instrumented != protected, (name, protected, 'Unexpected compiler instrumentation')
+        if protected:
+            # LLVM may inline lower into run_fast; any remaining lower must stay synchronous.
+            assert not any('::lower(' in line and ' can change the state ' in line for line in advice)
         result = subprocess.run(['node', str(target)], capture_output=True, text=True, timeout=30)
         assert result.returncode == 0 and not result.stderr, result.stdout + result.stderr
+        assert 'UPPER 106496 interpreted/scalar arithmetic outcomes' in result.stdout, result.stdout
         assert result.stdout.count('STATE ') == 8 and 'PASS: synchronous VU0/VU1' in result.stdout, result.stdout
         if reference is None:
             reference = result.stdout
         assert result.stdout == reference, 'Worker state or exception recovery changed'
         rejected = subprocess.run(['node', str(target), 'async'], capture_output=True, text=True, timeout=30)
         assert rejected.returncode != 0 and 'Unexpected asynchronous VU-worker operation' in rejected.stderr, rejected.stdout + rejected.stderr
-    print('PASS: uninstrumented VU0/VU1 scalar states, memory writes, branches, flags, C++ exception recovery and async-import rejection')
+    print('PASS: 106496 upper arithmetic outcomes per Wasm variant; uninstrumented VU0/VU1 scalar states, memory writes, branches, flags, C++ exception recovery and async-import rejection')
