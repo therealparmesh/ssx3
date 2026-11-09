@@ -211,10 +211,22 @@ matches 600 images/browser and 392 VU0/VU1 state/memory outcomes against the
 unchanged scalar reference in three real Wasm variants. Four planned 90-second
 windows all pass frame/audio checks, but worker/browser CPU falls only
 0.27%/0.31%, within control spreads of 2.09%/1.81%; the prototype is not retained.
-Direct-object linking independently shrank Wasm by about 3.6 MB, even without
-the history change. That confound was removed by replacing the archive member
-in place before measurement; no such size saving is attributed or shipped.
-Evidence is in `qa/encoder-audit-2026-11-09`; version 92 remains the live build.
+A subsequent selective-history prototype also passes 1,448 VU state/memory
+outcomes per three real Wasm builds and 600 exact images/browser. Four 90-second
+windows pass every frame/audio gate, but worker/browser CPU falls only
+0.02%/0.17%, within control spreads of 0.33%/0.88%; it adds 1,216 raw Wasm bytes
+and is rejected. Instrumented VU0 counts show 49.07% of instructions write VI
+registers and 32.86% have delay-eligible writes; optimized LLVM still contains
+history copies. Reduced source-level copying did not establish a CPU saving.
+
+The apparent 3.6 MB saving from direct-object linking has a verified cause:
+the linker selects the runtime's weak empty `register_generated_vu` instead of
+the generated table, omitting its 215 compiled programs. Linker traces and
+archive-extraction records reproduce both original binaries byte-for-byte;
+the smaller build extracts no VU program objects. This loses acceleration and
+is rejected. Symbol maps reorder executable indices and are used only with
+their own emitted binaries. Evidence is in `qa/encoder-audit-2026-11-09` and
+`qa/vu-history-2026-11-09`; version 92 remains live.
 
 ThinLTO, growable-buffer compatibility shims, adaptive decoded scratch,
 early-clipping/partial-initialization and optional queue index/padding tuning
