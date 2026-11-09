@@ -46,9 +46,15 @@ void slow_st32(std::uint32_t a, std::uint32_t v);
 void slow_st64(std::uint32_t a, std::uint64_t v);
 void slow_st128(std::uint32_t a, const Reg128 &v);
 
-template <typename T>
+template <typename T, bool RamAliases = false>
 inline T *fast(std::uint32_t a) {
     if (a < kRamSize) [[likely]] return reinterpret_cast<T *>(g_ram + a);
+#if defined(__EMSCRIPTEN__) && !defined(PS2_DEVELOPER_TOOLS)
+    // Large stores dominate uncached RAM traffic; leave other helpers compact.
+    if constexpr (RamAliases)
+        if ((a & 0xE0000000u) == 0x20000000u)
+            return reinterpret_cast<T *>(g_ram + (a & (kRamSize - 1)));
+#endif
     if ((a >> 14) == (kScratchpadBase >> 14)) return reinterpret_cast<T *>(g_spr + (a & (kScratchpadSize - 1)));
     return nullptr;
 }
@@ -108,13 +114,13 @@ inline void st32(std::uint32_t a, std::uint32_t v) {
 
 inline void st64(std::uint32_t a, std::uint64_t v) {
     watched<std::uint32_t>(a, static_cast<std::uint32_t>(v));
-    if (auto *p = fast<std::uint8_t>(a)) { store(p, v); return; }
+    if (auto *p = fast<std::uint8_t, true>(a)) { store(p, v); return; }
     slow_st64(a, v);
 }
 
 inline void st128(std::uint32_t a, const Reg128 &v) {
     watched<std::uint32_t>(a, v.w[0]);
-    if (auto *p = fast<std::uint8_t>(a)) { std::memcpy(p, &v, 16); return; }
+    if (auto *p = fast<std::uint8_t, true>(a)) { std::memcpy(p, &v, 16); return; }
     slow_st128(a, v);
 }
 

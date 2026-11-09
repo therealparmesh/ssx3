@@ -12,7 +12,7 @@ The local V2 transport publishes frame metadata with the shared pixels and keeps
 three owned slots. Delayed notifications, concurrent publication order, storage
 growth, pause, viewport resize and device-loss checks pass; both browsers match 600 game
 images. Full-game timing still fails the frame/audio gates, so it remains
-unpublished. No CPU gain is established on the shared test host. Earlier VIF and
+unpublished. No CPU gain from that transport change is established. Earlier VIF and
 audio prototypes also remain held outside the source tree.
 
 Local source also omits production SPU tracing, voice statistics, diagnostic WAV
@@ -39,6 +39,33 @@ exactly, all 20 raw/gzip assets agree, all 29 native checks pass, and developer
 macro propagation is verified for the runtime, generated game and host. Both
 browsers also pass 28 keyboard/virtual-controller integration checks. Evidence:
 `qa/memory-watchpoints-2026-11-09`.
+
+Production 64/128-bit stores now handle the two ordinary RAM alias windows
+without out-of-line dispatch. A real-race diagnostic counted about 19,000
+RAM-alias slow calls/frame, mainly large stores; the targeted diagnostic
+records no remaining large alias stores in that path. Other reads/stores and native/developer watchpoints
+keep their existing paths. The all-width prototype remains held: it adds
+1,757,814 raw bytes for an inconclusive ordinary-desktop CPU result. The targeted
+version adds 278,366 raw / 11,510 gzip bytes instead.
+
+Four planned 90-second Chromium ABBA windows restrict each owned browser to
+the same four logical CPUs, an explicit CPU-contention experiment. Both
+candidates have lower worker CPU than both controls; the mean is 20.27% lower
+with 17.28% control spread. After-run PSS differs by 311 KiB against 1,473 KiB
+control spread. These samples establish neither a general memory saving nor
+ordinary-desktop/M1 performance. Both Chromium candidates still miss frame
+timing; unrestricted Firefox also has missing PCM. This optimization is local
+and unpublished, and the reported M1 issue remains unresolved.
+
+Five native/Wasm configurations pass the memory, boundary and pointer-routing
+checks; a widened-mask negative control fails. The real compiled-VU cache tests
+and 600 prepared game images/browser pass. A public asset-free regression adds
+200 alias-boundary cases plus hardware/VU routing. The canonical Wasm matches
+the measured artifact exactly. All 30 native tests and 28 keyboard/virtual
+controller checks per browser pass. The optional ten-second console diagnostic
+was also verified on the normal Firefox page without enabling the debug HUD.
+Evidence: `qa/memory-alias-stores-2026-11-09`;
+`qa/memory-alias-2026-11-09` retains the all-width comparison and original counts.
 
 Local source fixes missing VU code-cache invalidation after 128-bit guest
 stores. Thirty compiled-VU1 cases and three VU0 flag-cache aliases pass in
