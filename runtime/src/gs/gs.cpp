@@ -458,6 +458,9 @@ void kick(bool draw) {
 }
 
 void vertex(std::uint32_t x, std::uint32_t y, std::uint32_t z, std::uint8_t f, bool draw) {
+    // Production Asyncify exempts this command-building path. Keep its
+    // callees and allocator/proxy callbacks synchronous; GPU waits belong
+    // in submission/readback and the renderer loop.
     State &s = g_state;
     if (s.count >= 3) s.count = 2;
     Vertex &v = s.queue[s.count++];

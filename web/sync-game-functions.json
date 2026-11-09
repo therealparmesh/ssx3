@@ -2,5 +2,6 @@
   "gen::*",
   "ps2::vu::*",
   "ps2::vif::*",
-  "ps2::iop::*"
+  "ps2::iop::*",
+  "ps2::gs::vertex*"
 ]

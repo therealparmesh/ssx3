@@ -157,6 +157,10 @@ if(PS2_GENERATED)
             # GPU/render queue waits retain Asyncify on the rendering runtime.
             # Reject asynchronous imports before entering either game worker,
             # rather than allowing an uninstrumented unwind.
+            # Vertex processing also stays synchronous: it builds renderer
+            # commands and performs synchronous uploads. Its allocator/proxy
+            # callbacks must not suspend. GPU submission, readback and render
+            # queue waits remain instrumented.
             target_compile_definitions(ps2web PRIVATE PS2_WEB_SYNC_GAME_WORKERS)
             target_link_options(ps2web PRIVATE "-sASYNCIFY_REMOVE=@${CMAKE_CURRENT_SOURCE_DIR}/web/sync-game-functions.json")
             target_link_options(ps2web PRIVATE "SHELL:--js-library \"${CMAKE_CURRENT_SOURCE_DIR}/web/sync-game-workers.js\"")

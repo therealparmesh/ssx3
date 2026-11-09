@@ -108,6 +108,31 @@ renderer checks cover eleven modes/browser and cache collision/poison/guard case
 
 ## Limits and remaining work
 
+The unpublished audit removes production VU/IOP diagnostics and the unused
+software-renderer branch, and stops native workers after failed GPU startup.
+The old build starts two workers behind the error screen; the candidate starts
+none and preserves every byte of an 8,650,752-byte card export in both browsers.
+Its 108,081-byte raw Wasm reduction alone did not establish an overall CPU gain.
+
+A subsequent vertex-only Asyncify exemption reduces worker CPU from 16.568 to
+16.303 ms/frame (1.60%) and whole-browser CPU from 22.528 to 22.364 ms/frame
+(0.73%) in four planned 90-second control/candidate/candidate/control windows.
+Both candidate values are below both controls; control spreads were 0.63% and
+0.27%, respectively. All four frame/audio gates pass. Both browsers match 600
+exact reference images and pass all 28 keyboard/controller checkpoints on the
+rebuilt player. Separate instrumented builds reject forced suspension
+before unwind, detect a disabled-guard negative control, and service 123 Chrome /
+115 Firefox native callbacks inside vertex processing without unexpected
+suspension. This is a modest desktop CPU saving, not a laptop audio fix.
+
+Publication is held. The pre-vertex private candidate's 300-second Chrome run
+held 60.003 FPS with a maximum 18.120 ms interval and no missing/clipped PCM, but
+its heap grew from 256 MiB to 307.25 MiB. The unchanged live control stayed at
+256 MiB. A separate local diagnostic stayed at 256 MiB through five minutes;
+boot/loading workloads differed, so causation and the allocation remain unknown.
+The private site is still version 90. Evidence is retained under
+`qa/runtime-diagnostics-2026-11-09` in the workspace.
+
 The reported laptop lag/garbled audio remains unresolved. Whole-browser CPU
 contention reproduced audio starvation alongside slow simulation/rendering; the
 current smaller build still starves at about 44 FPS when restricted to one VM
