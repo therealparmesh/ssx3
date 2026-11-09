@@ -799,6 +799,8 @@ void emit_pre() {
 }
 
 void emit_all() {
+    // Exempt from production Asyncify: command preparation and its allocator/
+    // proxy callbacks must stay synchronous. Submit/wait outside this scope.
     emit_pre();
     flush_batch();
 }
@@ -810,6 +812,8 @@ void queue_pre(const PreOp &op) {
 }
 
 std::uint64_t queue_upload(const std::uint8_t *bytes, std::size_t size, std::uint32_t lead_bits) {
+    // Also exempt from production Asyncify. Cache writes are synchronous;
+    // GPU submission/readback and suspending callbacks belong outside here.
     Image &im = g_image;
     const std::uint64_t bits = static_cast<std::uint64_t>(size) * 8;
     if (bits <= lead_bits) return 0;
