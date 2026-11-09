@@ -55,7 +55,8 @@ with tempfile.TemporaryDirectory(prefix='ps2-render-queue-') as directory:
             '-I' + str(root / 'runtime/src'), '-I' + str(root / 'runtime/src/gs'),
             '-std=c++20', '-O2', '-fexceptions', '-pthread', '-DPS2_QUEUE_WEB_CASES',
             '-sASYNCIFY', '-sPTHREAD_POOL_SIZE=2', '-sDISABLE_EXCEPTION_CATCHING=0',
-            '-sEXIT_RUNTIME=1', '-sENVIRONMENT=node', '--pre-js', str(shim), '-o', str(target),
+            '-sEXIT_RUNTIME=1', '-sENVIRONMENT=node', '-sALLOW_MEMORY_GROWTH=1',
+            '--pre-js', str(shim), '-o', str(target),
         ], check=True)
         result = subprocess.run(['node', str(target)], capture_output=True, text=True, timeout=30)
         text = result.stdout + result.stderr

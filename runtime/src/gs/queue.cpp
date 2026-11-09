@@ -122,42 +122,70 @@ bool vu_active() { return g_vu.active(); }
 
 void post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes) { outbox().post(type, arg0, arg1, data, bytes); }
 
-void Ring::start(std::size_t capacity) {
+void Ring::start(std::size_t capacity, std::size_t maximum) {
     if (capacity < sizeof(Header) || capacity % 16)
         throw std::invalid_argument("GS queue capacity must hold aligned headers");
+    if (!maximum) maximum = capacity;
+    if (maximum < capacity || maximum % 16)
+        throw std::invalid_argument("GS queue maximum must hold the initial capacity");
     // Each header and payload is written before head_ publishes it.
     buffer_ = std::make_unique_for_overwrite<std::uint8_t[]>(capacity);
-    capacity_ = capacity;
+    maximum_ = maximum;
+    capacity_.store(capacity, std::memory_order_release);
+}
+
+std::uint64_t Ring::grow_for(std::uint64_t need, std::uint64_t head) {
+    if (need > maximum_) throw std::length_error("GS queue command exceeds capacity");
+    // pop() releases the consumer's final pointer before publishing tail_.
+    // Empty peek() never reads the buffer/capacity. The next head_ release
+    // publishes the replacement to the consumer without resetting positions.
+    for (;;) {
+        const std::uint32_t seen = freed_.load(std::memory_order_acquire);
+        if (tail_.load(std::memory_order_acquire) == head) break;
+        producer_waiting_.store(1);
+        if (tail_.load() != head) wait(freed_, seen);
+        producer_waiting_.store(0);
+    }
+    std::uint64_t next = capacity_.load(std::memory_order_relaxed);
+    while (next < need) next = next > maximum_ / 2 ? maximum_ : next * 2;
+    // Allocate before replacing: failure leaves the original empty ring usable.
+    auto buffer = std::make_unique_for_overwrite<std::uint8_t[]>(next);
+    buffer_ = std::move(buffer);
+    capacity_.store(next, std::memory_order_relaxed);
+    return next;
 }
 
 void Ring::post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes) {
     const std::uint64_t need = sizeof(Header) + align16(bytes);
-    if (need > capacity_) throw std::length_error("GS queue command exceeds capacity");
     std::uint64_t head = head_.load(std::memory_order_relaxed);
+    std::uint64_t capacity = capacity_.load(std::memory_order_relaxed);
+    if (need > capacity) capacity = grow_for(need, head);
     for (;;) {
-        const std::uint64_t pos = head % capacity_;
-        const std::uint64_t pad = pos + need > capacity_ ? capacity_ - pos : 0;
-        const std::uint64_t reservation = pad ? pad : need;
+        const std::uint64_t pos = head % capacity;
+        const std::uint64_t pad = pos + need > capacity ? capacity - pos : 0;
+        const bool split = pad && pad + need > capacity;
+        const std::uint64_t reservation = pad + (split ? 0 : need);
         const std::uint32_t seen = freed_.load(std::memory_order_acquire);
-        if (head + reservation - tail_.load(std::memory_order_acquire) <= capacity_) {
+        if (head + reservation - tail_.load(std::memory_order_acquire) <= capacity) {
             if (pad) {
                 const Header wrap{kWrap, 0, 0, 0};
                 std::memcpy(buffer_.get() + pos, &wrap, sizeof wrap);
                 head += pad;
-                // A large command and its padding may exceed the entire ring.
-                // Publish padding first so the consumer can release it while
-                // this producer waits for room for the actual command.
-                head_.store(head, std::memory_order_release);
-                wake();
-                continue;
+                if (split) {
+                    // Only oversized combinations need a separate wake. Small
+                    // packets can publish padding and data together as before.
+                    head_.store(head, std::memory_order_release);
+                    wake();
+                    continue;
+                }
             }
             break;
         }
         producer_waiting_.store(1);
-        if (head + reservation - tail_.load() > capacity_) wait(freed_, seen);
+        if (head + reservation - tail_.load() > capacity) wait(freed_, seen);
         producer_waiting_.store(0);
     }
-    std::uint8_t *at = buffer_.get() + head % capacity_;
+    std::uint8_t *at = buffer_.get() + head % capacity;
     const Header h{type, bytes, arg0, arg1};
     std::memcpy(at, &h, sizeof h);
     if (bytes) std::memcpy(at + sizeof h, data, bytes);
@@ -176,13 +204,14 @@ bool Ring::peek(Header &header, const std::uint8_t *&payload) {
     std::uint64_t tail = tail_.load(std::memory_order_relaxed);
     const std::uint64_t head = head_.load(std::memory_order_acquire);
     while (tail != head) {
-        const std::uint64_t pos = tail % capacity_;
+        const std::uint64_t capacity = capacity_.load(std::memory_order_relaxed);
+        const std::uint64_t pos = tail % capacity;
         std::memcpy(&header, buffer_.get() + pos, sizeof header);
         if (header.type != kWrap) {
             payload = buffer_.get() + pos + sizeof header;
             return true;
         }
-        tail += capacity_ - pos;
+        tail += capacity - pos;
         release_tail(tail);
     }
     return false;

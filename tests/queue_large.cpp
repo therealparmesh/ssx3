@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <new>
 #include <stdexcept>
 #include <thread>
 #include <vector>
@@ -17,13 +18,38 @@ using namespace std::chrono_literals;
 using namespace ps2::gs::queue;
 
 namespace {
+std::atomic<bool> fail_array{false};
+std::atomic<std::size_t> array_bytes{0}, peak_array_bytes{0};
+struct alignas(std::max_align_t) Allocation { std::size_t bytes; };
+}
+
+void *operator new[](std::size_t bytes) {
+    if (fail_array.exchange(false)) throw std::bad_alloc();
+    auto *allocation = static_cast<Allocation *>(std::malloc(sizeof(Allocation) + bytes));
+    if (!allocation) throw std::bad_alloc();
+    allocation->bytes = bytes;
+    const auto total = array_bytes.fetch_add(bytes) + bytes;
+    auto peak = peak_array_bytes.load();
+    while (peak < total && !peak_array_bytes.compare_exchange_weak(peak, total)) {}
+    std::memset(allocation + 1, 0xA5, bytes);
+    return allocation + 1;
+}
+void operator delete[](void *pointer) noexcept {
+    if (!pointer) return;
+    auto *allocation = static_cast<Allocation *>(pointer) - 1;
+    array_bytes.fetch_sub(allocation->bytes);
+    std::free(allocation);
+}
+void operator delete[](void *pointer, std::size_t) noexcept { ::operator delete[](pointer); }
+
+namespace {
 void check(bool ok, const char *message) {
     if (!ok) { std::fprintf(stderr, "FAIL: %s\n", message); std::abort(); }
 }
 
-void packet(std::size_t capacity, std::size_t offset, std::size_t bytes) {
+void packet(std::size_t capacity, std::size_t offset, std::size_t bytes, std::size_t maximum = 0) {
     Ring ring;
-    ring.start(capacity);
+    ring.start(capacity, maximum);
     Header header{};
     const std::uint8_t *payload = nullptr;
     if (offset) {
@@ -58,6 +84,85 @@ void packet(std::size_t capacity, std::size_t offset, std::size_t bytes) {
     emscripten_sleep(0);
 #endif
 }
+
+void delayed_growth() {
+    Ring ring;
+    ring.start(256, 512);
+    std::vector<std::uint8_t> old(48, 0x31), next(300, 0x72);
+    ring.post(kGif, 1, 0, old.data(), old.size());
+    Header header{}; const std::uint8_t *payload = nullptr;
+    check(ring.peek(header, payload) && header.arg0 == 1, "Missing held command");
+    std::atomic<bool> entered{false}, done{false};
+    std::thread producer([&] { entered.store(true); ring.post(kGif, 2, 0, next.data(), next.size()); done.store(true); });
+    const auto enter_deadline = std::chrono::steady_clock::now() + 2s;
+    while (!entered.load()) {
+        check(std::chrono::steady_clock::now() < enter_deadline, "Growth producer did not start");
+        std::this_thread::yield();
+    }
+    std::this_thread::sleep_for(10ms);
+    check(!done.load(), "Growth replaced a buffer still held by its consumer");
+    check(std::memcmp(payload, old.data(), old.size()) == 0, "Growth invalidated the consumer's held pointer");
+    ring.pop(header);
+    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    while (!ring.peek(header, payload)) {
+        check(std::chrono::steady_clock::now() < deadline, "Growth did not resume after draining");
+        ring.wait_for_work(1);
+    }
+    check(header.arg0 == 2 && header.bytes == next.size() &&
+          std::memcmp(payload, next.data(), next.size()) == 0, "Growth changed the new packet");
+    ring.pop(header); producer.join();
+#ifdef __EMSCRIPTEN__
+    emscripten_sleep(0);
+#endif
+}
+
+void failed_growth() {
+    Ring ring;
+    ring.start(128, 512);
+    std::vector<std::uint8_t> bytes(256, 0x63);
+    fail_array.store(true);
+    bool failed = false;
+    try { ring.post(kGif, 1, 0, bytes.data(), bytes.size()); }
+    catch (const std::bad_alloc &) { failed = true; }
+    check(failed && ring.active(), "Allocation failure destroyed the original ring");
+    ring.post(kGif, 2, 0, nullptr, 0);
+    Header header{}; const std::uint8_t *payload = nullptr;
+    check(ring.peek(header, payload) && header.arg0 == 2, "Original ring unusable after failed growth");
+    ring.pop(header);
+    ring.post(kGif, 3, 0, bytes.data(), bytes.size());
+    check(ring.peek(header, payload) && header.arg0 == 3 &&
+          std::memcmp(payload, bytes.data(), bytes.size()) == 0, "Growth retry failed");
+    ring.pop(header);
+}
+
+void allocation_bounds() {
+    constexpr std::size_t initial = 16u << 20, maximum = 32u << 20;
+    const auto before = array_bytes.load();
+    peak_array_bytes.store(before);
+    {
+        Ring first, second;
+#if defined(__EMSCRIPTEN__) && !defined(PS2_DEVELOPER_TOOLS)
+        first.start(kInitialCapacity, kMaximumCapacity);
+        second.start(kInitialCapacity, kMaximumCapacity);
+#else
+        first.start(initial, maximum); second.start(initial, maximum);
+#endif
+        check(array_bytes.load() == before + 2 * initial, "Initial queue footprint changed");
+        std::vector<std::uint8_t> large(initial + 1, 0x56);
+        for (Ring *ring : {&first, &second}) {
+            ring->post(kGif, 9, 0, large.data(), large.size());
+            Header header{}; const std::uint8_t *payload = nullptr;
+            check(ring->peek(header, payload) && header.bytes == large.size() &&
+                  std::memcmp(payload, large.data(), large.size()) == 0,
+                  "Legacy large command was not preserved");
+            ring->pop(header);
+        }
+        check(array_bytes.load() == before + 2 * maximum, "Growth exceeded the legacy queue capacities");
+        check(peak_array_bytes.load() == before + 2 * maximum + initial,
+              "Growth temporary allocation bound changed");
+    }
+    check(array_bytes.load() == before, "Queue growth leaked an array");
+}
 }
 
 int main() {
@@ -65,7 +170,7 @@ int main() {
     // and payload together. This case deadlocks the old producer.
     packet(256, 16, 240);
     unsigned cases = 1;
-    for (const std::size_t capacity : {64, 80, 256, 272}) {
+    for (const std::size_t capacity : {16, 32, 64, 80, 256, 272}) {
         for (std::size_t offset = 0; offset < capacity; offset += 16) {
             for (std::size_t bytes = 0; bytes <= capacity - sizeof(Header); ++bytes) {
 #ifdef PS2_QUEUE_WEB_CASES
@@ -77,11 +182,27 @@ int main() {
             }
         }
     }
+    for (const std::size_t capacity : {16, 32, 64, 80, 128, 272}) {
+        for (std::size_t offset = 0; offset < capacity; offset += 16) {
+            packet(capacity, offset, capacity * 2 - sizeof(Header), capacity * 4);
+            packet(capacity, offset, capacity * 4 - sizeof(Header), capacity * 4);
+            cases += 2;
+        }
+    }
+    delayed_growth();
+    failed_growth();
+    allocation_bounds();
     for (const std::size_t capacity : {0, 1, 15, 17, 255}) {
         Ring ring;
         bool rejected = false;
         try { ring.start(capacity); } catch (const std::invalid_argument &) { rejected = true; }
         check(rejected, "Invalid capacity was accepted");
+    }
+    for (const std::size_t maximum : {128, 257}) {
+        Ring invalid;
+        bool rejected = false;
+        try { invalid.start(256, maximum); } catch (const std::invalid_argument &) { rejected = true; }
+        check(rejected, "Invalid maximum capacity was accepted");
     }
     Ring ring;
     ring.start(256);
@@ -97,5 +218,5 @@ int main() {
     check(ring.peek(header, payload) && header.arg0 == 42,
           "Rejected command changed queue contents");
     ring.pop(header);
-    std::printf("PASS: %u packet sizes/positions, including full-capacity wrapping commands\n", cases);
+    std::printf("PASS: %u packet sizes/positions, including full-capacity wrapping commands; growth, held-reader data, allocation failure and bounds\n", cases);
 }

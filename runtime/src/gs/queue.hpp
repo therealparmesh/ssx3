@@ -7,6 +7,13 @@
 
 namespace ps2::gs::queue {
 
+inline constexpr std::size_t kMaximumCapacity = 32u << 20;
+#if defined(__EMSCRIPTEN__) && !defined(PS2_DEVELOPER_TOOLS)
+inline constexpr std::size_t kInitialCapacity = 16u << 20;
+#else
+inline constexpr std::size_t kInitialCapacity = kMaximumCapacity;
+#endif
+
 enum Type : std::uint32_t { kWrap, kGif, kGifReset, kReset, kVertexReset, kVblank, kPresent, kDownload, kVif1, kVif1Write, kVuReset, kState, kVuFence };
 
 enum class Role { Emulation, Vu, Render };
@@ -17,8 +24,10 @@ struct Header {
 
 class Ring {
 public:
-    void start(std::size_t capacity);
-    bool active() const { return capacity_ != 0; }
+    // One producer and one consumer. Start before either begins accessing it.
+    // A nonzero maximum permits growth for individual oversized commands.
+    void start(std::size_t capacity, std::size_t maximum = 0);
+    bool active() const { return capacity_.load(std::memory_order_relaxed) != 0; }
     void post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes);
     bool peek(Header &header, const std::uint8_t *&payload);
     void pop(const Header &header);
@@ -26,9 +35,11 @@ public:
     void wake();
 
 private:
+    std::uint64_t grow_for(std::uint64_t need, std::uint64_t head);
     void release_tail(std::uint64_t tail);
     std::unique_ptr<std::uint8_t[]> buffer_;
-    std::uint64_t capacity_ = 0;
+    std::atomic<std::uint64_t> capacity_{0};
+    std::uint64_t maximum_ = 0;
     alignas(64) std::atomic<std::uint64_t> head_{0};
     alignas(64) std::atomic<std::uint64_t> tail_{0};
     alignas(64) std::atomic<std::uint32_t> posted_{0};
