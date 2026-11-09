@@ -41,5 +41,5 @@ if [ "$worker" = ON ]; then
         assets+=("$asset")
     done
 fi
-for asset in "${assets[@]}"; do gzip -knf9 "$out/$asset"; done
+python3 "$here/scripts/compress_web_assets.py" "$out" "${assets[@]}"
 printf 'built %s/ps2web.html; serve it with scripts/serve.py %q %q\n' "$out" "build/web-$game$suffix" "games/$game/disc.iso"

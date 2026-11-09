@@ -8,6 +8,7 @@ self.addEventListener('message', async function initialize(event) {
   if (message?.type !== 'init' || initialized) return;
   initialized = true;
   const core = ps2WorkerRuntime, config = message.config;
+  const assetUrl = file => new URL(config.assetUrls?.[file] || file, config.assetBase).href;
   self.Module = {};
   let producer, readbackProgress;
   const status = core.makeStatus(), values = new Float64Array(core.fields.length);
@@ -97,7 +98,7 @@ self.addEventListener('message', async function initialize(event) {
       if (!chromium) readbackProgress = ps2ReadbackProgress.install(self, failure);
       producer = ps2PixelProducer.create({ canvas: config.canvas, port: config.presenterPort,
         primeFrames: 3,
-        url: new URL('pixel-presenter-worker.js', config.runtimeUrl), lowPower: config.lowPower,
+        url: assetUrl('pixel-presenter-worker.js'), lowPower: config.lowPower,
         onFailure: failure, onPresent: () => Module.onPresent(),
         onCapacity: () => { const wake = Module.surfaceYield; Module.surfaceYield = undefined; if (wake) wake(); } });
     } catch (error) { failure(error); return; }
@@ -105,7 +106,7 @@ self.addEventListener('message', async function initialize(event) {
   self.Module = {
     canvas: producer ? new OffscreenCanvas(1, 1) : config.canvas, noInitialRun: true,
     mainScriptUrlOrBlob: config.runtimeUrl,
-    locateFile: file => new URL(file, config.assetBase).href,
+    locateFile: assetUrl,
     arguments: config.arguments, discUrl: config.discUrl, discSize: config.discSize,
     stateUrl: config.stateUrl, fastBoot: config.fastBoot, fullEffects: config.fullEffects,
     noCard: config.noCard, noSurface: false, presentCopy: !!producer, bufferedSurface: !producer,

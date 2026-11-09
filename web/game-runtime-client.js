@@ -1,6 +1,7 @@
 // Adapt the established DOM shell to a worker-owned game. Only read-only
 // telemetry is cached; pause completion is tied to the page's latest request.
 async function startWorkerPlayer(runtimeUrl) {
+  const assetUrl = file => new URL(Module.locateFile(file, new URL('.', runtimeUrl).href), runtimeUrl);
   const splitPresenter = params.get('presenter') !== 'direct';
   Module.ENV = {};
   Module.presentCopy = false;
@@ -11,7 +12,7 @@ async function startWorkerPlayer(runtimeUrl) {
   Module.discSize = bytes; Module.gpuInfo = gpu;
   Module.presentCopy = splitPresenter; Module.bufferedSurface = !splitPresenter;
   fitCanvas();
-  const worker = new Worker(new URL('game-runtime-worker.js', runtimeUrl), { name: 'ssx3-runtime' });
+  const worker = new Worker(assetUrl('game-runtime-worker.js'), { name: 'ssx3-runtime' });
   let presenter = null, presenterChannel = null;
   function stopPresenter() {
     if (presenter) {
@@ -65,7 +66,7 @@ async function startWorkerPlayer(runtimeUrl) {
       // Chromium requires the display worker to be created by a window for
       // worker animation callbacks. Transfer only a port to the game owner.
       presenterChannel = new MessageChannel();
-      presenter = new Worker(new URL('pixel-presenter-worker.js', runtimeUrl), { name: 'ssx3-presenter' });
+      presenter = new Worker(assetUrl('pixel-presenter-worker.js'), { name: 'ssx3-presenter' });
       presenter.addEventListener('error', presenterError);
       presenter.addEventListener('messageerror', presenterError);
       presenter.postMessage({ type: 'connect', port: presenterChannel.port2 }, [presenterChannel.port2]);
@@ -111,6 +112,7 @@ async function startWorkerPlayer(runtimeUrl) {
     bridge.start({ canvas: offscreen, runtimeUrl: runtimeUrl.href,
       splitPresenter, presenterPort: presenterChannel?.port1,
       assetBase: new URL(globalThis.SSX3_ASSET_BASE || '.', runtimeUrl).href,
+      assetUrls: globalThis.SSX3_ASSET_URLS || null,
       arguments: Module.arguments, discUrl: new URL(Module.discUrl, document.baseURI).href,
       discSize: bytes, stateUrl: Module.stateUrl ? new URL(Module.stateUrl, document.baseURI).href : null,
       fastBoot: Module.fastBoot, fullEffects: Module.fullEffects, noCard: Module.noCard,

@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict'), fs = require('node:fs'), vm = require('node:vm'), path = require('node:path');
 const source = fs.readFileSync(path.join(__dirname, '../web/game-runtime-client.js'), 'utf8');
-async function exercise(userAgent, query, expectedSplit, failureMode) {
+async function exercise(userAgent, query, expectedSplit, failureMode, assetUrls) {
   const calls = [], status = { pauseSequence: 0, pauseReady: 0 }, heap = new Uint8Array(new SharedArrayBuffer(256));
   const ring = new Int32Array(heap.buffer, 32, 4); ring[0] = 4800; ring[1] = 2400;
   let resolveReady, rejectReady, transferred = 0, initialized = 0, cardGeneration = 0, onEvent, onFatal, savedEvents = 0, failures = 0;
@@ -17,6 +17,7 @@ async function exercise(userAgent, query, expectedSplit, failureMode) {
     request(method, args = []) { calls.push([method, ...args]); return Promise.resolve(method === 'cardExists' ? true : undefined); },
   };
   const Module = { arguments: ['/game/core.elf'], discUrl: 'disc.iso', noCard: false,
+    locateFile: (file, prefix) => assetUrls?.[file] || prefix + file,
     onRuntimeInitialized() { ++initialized; }, print() {}, setStatus() {}, onPresent() {}, onFrame() {}, ps2CardSaved() { ++savedEvents; }, ps2CardSaveFailed() {} };
   const canvas = { width: 1280, height: 760, transferControlToOffscreen() { if (failureMode === 'canvas') throw new Error('Canvas transfer failed'); ++transferred; return { offscreen: true }; } };
   const workers = [], ports = [];
@@ -32,6 +33,7 @@ async function exercise(userAgent, query, expectedSplit, failureMode) {
     constructor() { this.port1 = { closed: 0, close() { ++this.closed; } }; this.port2 = { closed: 0, close() { ++this.closed; } }; ports.push(this); }
   }
   const context = vm.createContext({ Module, canvas, URL, Uint8Array, Int32Array, Atomics, MessageChannel,
+    SSX3_ASSET_URLS: assetUrls,
     Worker, ps2WorkerRuntime: { createBridge: (worker, options) => { onEvent = options.onEvent; onFatal = options.onFatal; return bridge; } },
     navigator: { userAgent }, document: { baseURI: 'http://localhost/game/' },
     discSize: async () => 4096, chooseGpu: async () => 'GPU test', acquireCardStorage: async () => {},
@@ -47,10 +49,13 @@ async function exercise(userAgent, query, expectedSplit, failureMode) {
     return;
   }
   await operation;
+  assert.equal(workers[0].url, new URL(assetUrls?.['game-runtime-worker.js'] || 'game-runtime-worker.js', 'http://localhost/game/').href);
+  assert.equal(calls[0][1].assetUrls, assetUrls || null);
   assert.equal(transferred, 1); assert.equal(initialized, 1);
   assert.equal(workers.length, expectedSplit ? 2 : 1);
   if (expectedSplit) {
     assert.match(workers[1].url, /pixel-presenter-worker.js$/);
+    assert.equal(workers[1].url, new URL(assetUrls?.['pixel-presenter-worker.js'] || 'pixel-presenter-worker.js', 'http://localhost/game/').href);
     assert.equal(workers[1].messages[0].message.port, ports[0].port2);
     assert.equal(calls[0][1].presenterPort, ports[0].port1);
     assert.equal(calls[0][2][1], ports[0].port1);
@@ -98,5 +103,8 @@ async function exercise(userAgent, query, expectedSplit, failureMode) {
   for (const [userAgent, query, split] of [['Firefox/158', '', true], ['Chrome/156', '', true], ['Firefox/158', 'presenter=direct', false], ['Chrome/156', 'presenter=direct', false], ['Chrome/156', 'presenter=pixels', true]])
     await exercise(userAgent, query, split);
   for (const failure of ['constructor', 'canvas', 'metadata', 'early']) await exercise('Chrome/156', 'presenter=pixels', true, failure);
-  console.log('PASS: renderer selection, worker-crash recovery, pause generations, input ordering, shared audio counters and card dispatch');
+  const urls = { 'game-runtime-worker.js': '/releases/runtime/game-runtime-worker.js', 'pixel-presenter-worker.js': '/releases/presentation/pixel-presenter-worker.js', 'ps2web.wasm': '/releases/wasm/ps2web.wasm', 'ps2web.data': '/releases/data/ps2web.data' };
+  await exercise('Chrome/156', '', true, undefined, urls);
+  await exercise('Firefox/159', 'presenter=direct', false, undefined, urls);
+  console.log('PASS: mapped/legacy worker URLs, renderer selection, worker-crash recovery, pause generations, input ordering, shared audio counters and card dispatch');
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -1337,7 +1337,7 @@ var Module = {
   yieldForBufferedFrames: '@PS2_WEB_ASYNC@' === 'asyncify' && /(?:Chrom(?:e|ium)|Firefox)\//.test(navigator.userAgent),
   stagedUploads: '@PS2_WEB_ASYNC@' === 'asyncify' && /Firefox\//.test(navigator.userAgent),
   canvas,
-  locateFile: (file, prefix) => (globalThis.SSX3_ASSET_BASE || prefix || '') + file,
+  locateFile: (file, prefix) => globalThis.SSX3_ASSET_URLS?.[file] || (globalThis.SSX3_ASSET_BASE || prefix || '') + file,
   instantiateWasm: instantiatePlayer,
   arguments: ['/game/core.elf'].concat(params.has('arg') ? ['--arg', params.get('arg')] : [], aspect === '16:9' ? ['--widescreen'] : [], params.getAll('press').flatMap((p) => p.split(',').flatMap((x) => ['--press', x]))),
   discUrl: params.get('disc') || 'game-data',
@@ -1588,7 +1588,7 @@ if (!missing.length) {
     const runtimeUrl = new URL(source.src, document.baseURI);
     const load = file => new Promise((resolve, reject) => {
       const script = document.createElement('script');
-      script.src = new URL(file, runtimeUrl).href;
+      script.src = new URL(Module.locateFile(file, new URL('.', runtimeUrl).href), runtimeUrl).href;
       script.onload = resolve;
       script.onerror = () => reject(new Error('Could not load the game worker.'));
       document.body.appendChild(script);
