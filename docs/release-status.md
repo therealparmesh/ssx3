@@ -1,15 +1,15 @@
 # Release status
 
-The owner-private site is version 89. It hosts the WebGPU/WebAssembly
+The owner-private site is version 90. It hosts the WebGPU/WebAssembly
 worker player and compact game assets. Native applications and WebGL remain
 parked. No GitHub CI was run or triggered for these changes.
 
 ## Current release
 
-- Runtime source: `1cfbf73b33b4dd00a4fe3b04acd98a7118949772`.
-- Site source: `757ddf5291c7fdc860599c93184ffa7e7557f02a`.
-- Runtime release: `6cd1921b6806b23fc476edd80203aefbc011537844084118cd857d4c2bb250c8`.
-- Wasm SHA-256: `d3997ca403d0890e3226761137142a3c84e3e637927fee924c26a9ed350e07bd`.
+- Runtime source: `fa2cdb20a6e9724fb53194dae90c398977fa13ef`.
+- Site source: `7cc021cc1e1cc55cbc748d809f03a74a58872874`.
+- Runtime release: `620a3028f4cb34c02b089ef0dcbb43f7424cf3deebfa6c9c3ef962d2aa876be2`.
+- Wasm SHA-256: `c2b9cf51f406d2dec53240b4946aedd686c3ed074586f8d291b4283e0135eb37`.
 - Asset-pack SHA-256: `a112508523d071a5bf34d96f90a09c7020379c138706a31d96371bb51a344038`.
 
 ## Measured reductions
@@ -58,6 +58,14 @@ timing/audio gates passed: maximum intervals 20.055, 18.060, 19.360, 18.415 ms,
 zero missing PCM. Tracing ended before measurement; no competing builds,
 compression or GPU workloads ran. This describes one Linux AMD desktop.
 
+Synchronous IOP/VIF/VU function families also omit Asyncify bookkeeping. Game
+workers retain pre-unwind rejection; rendering-runtime waits stay instrumented.
+This removes 174,324 raw / 37,146 gzip bytes. Four planned 45-second single-CPU
+contention windows improved mean displayed FPS by 1.41% and missing PCM by 3.66%;
+all stressed windows still failed. Four ordinary 60-second windows showed a
+1.08% worker CPU reduction within 1.13% control spread, and essentially unchanged
+whole-browser CPU (0.02%). No ordinary CPU/FPS improvement is claimed.
+
 Canonical file URLs preserve unchanged data/helpers across compiled-game
 updates. In fresh Chrome and Firefox contexts, both actual game versions booted
 and presented at least 120 images; the second reused all eight common assets
@@ -77,8 +85,8 @@ assets before deployment; live document, assets and access were verified afterwa
 
 | Check | Chromium 156 | Firefox 159 |
 | --- | --- | --- |
-| GPU submissions/s | 60.002507 | 60.000091 |
-| Maximum interval | 19.220 ms | 18.960 ms |
+| GPU submissions/s | 60.002398 | 59.999987 |
+| Maximum interval | 19.145 ms | 18.100 ms |
 | Missing stereo PCM frames | 0 | 0 |
 | Terminal fetch failures | 0 | 0 |
 
@@ -99,6 +107,14 @@ interrupts, unpacking, deferred PATH3, snapshots and reset. Earlier retained
 renderer checks cover eleven modes/browser and cache collision/poison/guard cases.
 
 ## Limits and remaining work
+
+The reported laptop lag/garbled audio remains unresolved. Whole-browser CPU
+contention reproduced audio starvation alongside slow simulation/rendering; the
+current smaller build still starves at about 44 FPS when restricted to one VM
+logical CPU. This is a stress case, not that laptop's measured behavior. Its
+browser, OS and model are still unknown. SIMD audio, bounds-first shader loading,
+extra format pipelines and direct presentation did not establish a sufficient
+full-game gain; those prototypes were not retained.
 
 Earlier control/candidate captures include 26.690–33.880 ms presentation gaps and
 one control with 832 missing PCM frames. Those failures remain unresolved.
