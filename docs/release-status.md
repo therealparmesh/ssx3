@@ -333,6 +333,30 @@ pass, but the prototype is rejected and no source change is adopted. Evidence
 is in `qa/packed-vertex-boundary-2026-11-09`. Neither follow-up establishes a fix
 for the reported laptop lag or audio.
 
+A wake-counter prototype used sequentially consistent head/tail publication to
+update progress tokens only for armed waiters, retaining unconditional explicit
+wakes and waiter-owned flags. It passes 500,000 native ASan/UBSan pipeline
+packets, 8,856 growth/wrap cases, 294 real Wasm cases, controlled early/late
+producer/consumer interleavings and their four broken negative controls. Both
+browsers match 600 images. Four planned 90-second ABBA windows pass frame/audio
+gates, but worker/browser CPU reductions of 0.84%/0.99% remain within control
+spreads of 1.84%/1.71%. Its one-byte raw Wasm cut is immaterial; it is rejected.
+Evidence is in `qa/queue-wake-counter-2026-11-09`.
+
+A separate instrumented capture records 17,755,040 VU0 writebacks: 66.33% write
+all lanes, 24.13% only X, 9.47% XYZ and 0.07% only W; no VU1 interpreter writes
+occur in that workload. A full-lane SIMD-store prototype retains scalar partial
+writes and adds 18 raw Wasm bytes. It passes 106,496 arithmetic and 2,560
+independent lower/upper alias, conversion and accumulator cases per three real
+Wasm variants, plus worker-state, exception and suspension-guard checks. A
+deliberately zeroed full store is rejected. Both browsers match 600 images.
+Its four planned 90-second ABBA windows all pass frame/audio checks, but worker
+CPU is 0.02% higher and browser CPU 0.30% lower, within control spreads of
+0.63%/0.37%; it is rejected. Neither prototype is adopted or resampled to seek a
+pass. `qa/vu-writeback-2026-11-09` retains the captures and a program-level VU0
+compilation lead; unit-specific address/memory rules need explicit treatment
+before any implementation. The laptop report remains unresolved.
+
 ThinLTO, growable-buffer compatibility shims, adaptive decoded scratch,
 early-clipping/partial-initialization and optional queue index/padding tuning
 were rejected for inconsistent CPU gains or larger allocations/artifacts. One
