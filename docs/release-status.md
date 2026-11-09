@@ -1,15 +1,15 @@
 # Release status
 
-The owner-private site is version 90. It hosts the WebGPU/WebAssembly
+The owner-private site is version 91. It hosts the WebGPU/WebAssembly
 worker player and compact game assets. Native applications and WebGL remain
 parked. No GitHub CI was run or triggered for these changes.
 
 ## Current release
 
-- Runtime source: `fa2cdb20a6e9724fb53194dae90c398977fa13ef`.
-- Site source: `7cc021cc1e1cc55cbc748d809f03a74a58872874`.
-- Runtime release: `620a3028f4cb34c02b089ef0dcbb43f7424cf3deebfa6c9c3ef962d2aa876be2`.
-- Wasm SHA-256: `c2b9cf51f406d2dec53240b4946aedd686c3ed074586f8d291b4283e0135eb37`.
+- Runtime source: `16645bc553adc2091e4deaebc9689b9287abaea4`.
+- Site source: `528cbf491f6bd688df12e769a5850531056d0ae5`.
+- Runtime release: `2d0921612fd39ca86425692e64abee8a6a2551b3cc3ca0615ffb0e80d3bae220`.
+- Wasm SHA-256: `5143106e448c28b5d466d55e9dda1dfa6fc82f0ad9d282a37a3cee391399c98c`.
 - Asset-pack SHA-256: `a112508523d071a5bf34d96f90a09c7020379c138706a31d96371bb51a344038`.
 
 ## Measured reductions
@@ -34,12 +34,29 @@ executable, peak temporary C++ allocations fell from 6,295,552 to 4,096 bytes
 watch notifications match the old loader. Native/sanitized tests cover valid,
 malformed, overlapping, aliased and missing inputs. This is not an RSS/FPS claim.
 
-Both 32 MiB queue buffers remain allocated, but their unused initial clear is
-gone. Two Chromium boots spent 24.159/24.510 ms in those allocations; a separate
-clean candidate boot spent 0.015 ms. Another candidate startup overlapped a test
-build and is retained separately. A native probe inspected all 64 MiB; the old
-allocation overwrites poison with zero, while the new allocation preserves it.
-This removes startup writes, not 64 MiB of allocated memory or gameplay work.
+Browser command queues start at 16 MiB each, removing 32 MiB of initial
+allocations. Individual large packets can grow either ring to its previous
+32 MiB maximum after the consumer releases all pointers. The fixed-ring API and
+native/developer defaults remain unchanged. Two fully grown rings still use
+64 MiB; allocate-before-replace can briefly use 80 MiB during the second growth.
+Earlier removal of their unused initial clear remains in place.
+
+Four planned 90-second Chromium control/candidate/candidate/control windows all
+passed the frame/audio gates with fixed 256 MiB heaps. Whole-browser PSS averaged
+32.55 MiB lower before timing and 37.30 MiB lower afterward; it was sampled while
+paused, outside the timed windows. End control spread was 9.38 MiB. These are
+Linux process PSS observations, not GPU memory or a universal device saving.
+Worker/browser mean CPU was 0.22%/0.03% higher, within control spreads of
+1.04%/1.26%; no additional CPU/FPS improvement is established by this queue cut.
+An earlier candidate's 0.52% worker CPU regression is retained in evidence.
+
+A full-size wrapping packet previously deadlocked behind unpublished padding;
+the old source reproduces that failure. Padding is now published separately
+only when it and the command cannot fit together. The current queue passes
+8,856 native ASan/UBSan packet/growth cases and 294 real Wasm/pthread/Asyncify
+cases, including held consumer pointers, allocation failure, non-power-of-two
+capacities and preserved maximum packet sizes. All 27 native checks pass.
+ThreadSanitizer could not run because of the host's unexpected memory mapping.
 
 Renderer setup identity avoids about 16,805 redundant 100-byte comparisons/frame
 (94.54% of eligible draws in one 601-frame capture). Optional GS/VIF/GIF counters
@@ -85,8 +102,8 @@ assets before deployment; live document, assets and access were verified afterwa
 
 | Check | Chromium 156 | Firefox 159 |
 | --- | --- | --- |
-| GPU submissions/s | 60.002398 | 59.999987 |
-| Maximum interval | 19.145 ms | 18.100 ms |
+| GPU submissions/s | 60.002482 | 59.999835 |
+| Maximum interval | 20.100 ms | 19.140 ms |
 | Missing stereo PCM frames | 0 | 0 |
 | Terminal fetch failures | 0 | 0 |
 
@@ -108,7 +125,7 @@ renderer checks cover eleven modes/browser and cache collision/poison/guard case
 
 ## Limits and remaining work
 
-The unpublished audit removes production VU/IOP diagnostics and the unused
+The released audit removes production VU/IOP diagnostics and the unused
 software-renderer branch, and stops native workers after failed GPU startup.
 The old build starts two workers behind the error screen; the candidate starts
 none and preserves every byte of an 8,650,752-byte card export in both browsers.
@@ -125,13 +142,15 @@ before unwind, detect a disabled-guard negative control, and service 123 Chrome 
 115 Firefox native callbacks inside vertex processing without unexpected
 suspension. This is a modest desktop CPU saving, not a laptop audio fix.
 
-Publication is held. The pre-vertex private candidate's 300-second Chrome run
-held 60.003 FPS with a maximum 18.120 ms interval and no missing/clipped PCM, but
-its heap grew from 256 MiB to 307.25 MiB. The unchanged live control stayed at
-256 MiB. A separate local diagnostic stayed at 256 MiB through five minutes;
-boot/loading workloads differed, so causation and the allocation remain unknown.
-The private site is still version 90. Evidence is retained under
-`qa/runtime-diagnostics-2026-11-09` in the workspace.
+A pre-vertex private candidate failed its fixed-heap gate: its five-minute
+Chrome window had no missing/clipped PCM and held 60.003 FPS, but its heap grew
+from 256 MiB to 307.25 MiB. That failed result remains retained. A calibrated
+named diagnostic did not reproduce growth during five minutes of private play;
+its three native-worker growth hooks were verified on separate tiny memories.
+The current smaller-queue release passes new planned five-minute private Chrome
+and Firefox windows with fixed 256 MiB heaps. This does not identify the older
+allocation or prove a leak was fixed. Evidence is retained under
+`qa/runtime-diagnostics-2026-11-09` and `qa/runtime-allocation-2026-11-09`.
 
 The reported laptop lag/garbled audio remains unresolved. Whole-browser CPU
 contention reproduced audio starvation alongside slow simulation/rendering; the
@@ -163,12 +182,12 @@ Disabling upload caching increased traffic about 75% (4.151 MB/frame). Earlier
 smaller disc-cache/heap-growth candidates failed frame/audio gates; the 64 MiB
 disc cache and geometric growth remain. The ring structure remains 320 bytes.
 
-Queue capacity is still under audit: bounded normal-play captures peaked at
-7,813,472 render bytes and 3,805,008 VU bytes. These producer-side upper bounds
-are not whole-game limits; large-command wrapping/backpressure must be proved
-before capacity cuts. Brotli delivery and fewer redundant publication requests
-are unimplemented candidates. ELF metadata stripping saves only 66,156 raw /
-2,495 gzip bytes and remains unpublished. The audit goal stays open.
+Bounded normal-play queue captures peaked at 7,813,472 render bytes and
+3,805,008 VU bytes. These are not whole-game limits; on-demand growth preserves
+the previous 32 MiB per-command capacity. Brotli delivery and fewer redundant
+publication requests remain unimplemented candidates. ELF metadata stripping
+saves only 66,156 raw / 2,495 gzip bytes and remains unpublished. The audit goal
+stays open.
 
 The pack is 2,107,113,488 bytes, 29.89% smaller than the original image. Opening
 movies/padding are removed; all 157 retained files matched checksums. The player
