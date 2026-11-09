@@ -20,7 +20,10 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const html = `<!doctype html><meta charset="utf-8"><title>Pixel renderer check</title><link rel="icon" href="data:,">
 <style>body{margin:0}canvas{display:block;width:129px;height:97px}</style><canvas id="canvas" width="129" height="97"></canvas>
 <script src="/pixel-producer.js"></script><script>
-window.shown=0;window.failures=[];const canvas=document.querySelector('canvas'),link=new MessageChannel();
+window.shown=0;window.failures=[];window.holdFrames=false;window.heldFrames=[];const canvas=document.querySelector('canvas'),link=new MessageChannel();
+const postFrame=link.port1.postMessage.bind(link.port1);
+link.port1.postMessage=(message,...args)=>{if(holdFrames&&message.type==='frame')heldFrames.push(message);else postFrame(message,...args)};
+window.releaseHeldFrames=()=>{holdFrames=false;for(const message of heldFrames.splice(0))postFrame(message)};
 window.fixtureWorker=new Worker('/fixture-worker.js');
 fixtureWorker.addEventListener('error',e=>{window.workerError=e.message});
 fixtureWorker.postMessage({type:'connect',port:link.port2},[link.port2]);
@@ -123,10 +126,21 @@ async function verify(page, label, frame, width = 129, height = 97) {
   await publish(first);await waitShown(7);await verify(page,'height-only-resize',first,160,91);
   await page.evaluate(() => {producer.resize(161,91);canvas.style.width='161px';});
   await publish(first);await waitShown(8);await verify(page,'width-only-resize',first,161,91);
+  await page.evaluate(() => {
+    holdFrames=true;
+    for(const color of [[255,0,0],[0,255,0],[0,0,255]])send(1,1,false,color);
+  });
+  await waitShown(11);
+  assert.equal(await page.evaluate(() => heldFrames.length),3,'Frame notifications must still be withheld');
+  const blue={width:1,height:1,wide:false,solid:[0,0,255]};
+  await verify(page,'shared-frame-before-notification',blue,161,91);
+  await page.evaluate(() => releaseHeldFrames());await sleep(100);
+  assert.equal(await page.evaluate(() => shown),11,'Late notifications must not redraw consumed pixels');
+  await verify(page,'late-notifications-do-not-replay',blue,161,91);
   const stats = await page.evaluate(() => new Promise(resolve => { function receive(event) { if (!event.data?.qaStats) return; fixtureWorker.removeEventListener('message', receive); resolve(event.data.qaStats); } fixtureWorker.addEventListener('message', receive); fixtureWorker.postMessage({ qa: 'stats' }); }));
   if (kind === 'firefox') {
     assert.equal(stats.bufferWrites, 0, 'Firefox retains its prepared texture-upload path');
-    assert.equal(stats.textureWrites, 8, 'Every Firefox frame must upload its pixels');
+    assert.equal(stats.textureWrites, 11, 'Every Firefox frame must upload its pixels');
   } else {
     assert(stats.bufferWrites > 0 && stats.textureWrites > 0, 'Both aligned uploads and the fallback must run');
   }

@@ -19,6 +19,10 @@ class Worker {
     assert.equal(nativeWorker.messages.at(-1).buffer, undefined, 'Native frames must not grow a slot');
   }
   native.close();
+  const mixed = create({ Worker, url: 'old-presenter.js', canvas: {} });
+  Worker.last.emit({ type: 'ready', version: VERSION - 1 });
+  await assert.rejects(mixed.ready, /version mismatch/);
+  mixed.close();
   let shown = 0, wakes = 0;
   const p = create({ Worker, url: 'presenter.js', canvas: {}, slotBytes: 4, onPresent: () => ++shown, onCapacity: () => ++wakes });
   const worker = Worker.last, init = worker.messages[0], state = new Int32Array(init.slotState);
@@ -26,10 +30,10 @@ class Worker {
   const publish = n => p.publish(new Uint8Array([n, n, n, 255]), 1, 1, false);
   publish(1); publish(2); publish(3);
   assert.equal(p.frames.length, 3); assert.equal(p.free.length, 0);
-  const pinned = p.frames[0]; Atomics.store(state, pinned.id * 2, 2);
+  const pinned = p.frames[0]; Atomics.store(state, pinned.id * (state.length / 3), 2);
   publish(4); assert.equal(p.replacements, 1);
   assert.equal(new Uint8Array(init.buffers[pinned.id])[0], 1, 'A pinned GPU upload must never be overwritten');
-  Atomics.store(state, pinned.id * 2, 0);
+  Atomics.store(state, pinned.id * (state.length / 3), 0);
   worker.emit({ type: 'release', id: pinned.id, sequence: pinned.sequence, shown: 1, refresh: 1000 / 60 });
   assert.equal(p.free.length, 1); assert.equal(wakes, 1); assert.equal(shown, 1);
   worker.emit({ type: 'release', id: pinned.id, sequence: pinned.sequence, shown: 1 });
@@ -42,14 +46,14 @@ class Worker {
   assert.equal(new Uint8Array(grown.buffer)[0], 9); assert.equal(init.buffers[grown.id].byteLength, 4);
   // A physically consumed slot may have a release notification queued behind
   // producer work. Reusing it must not let that older event free its new data.
-  for (const f of p.frames) Atomics.store(state, f.id * 2, 2);
-  const stale = p.frames[0], oldSequence = stale.sequence; Atomics.store(state, stale.id * 2, 0);
+  for (const f of p.frames) Atomics.store(state, f.id * (state.length / 3), 2);
+  const stale = p.frames[0], oldSequence = stale.sequence; Atomics.store(state, stale.id * (state.length / 3), 0);
   publish(8); const reused = p.frames.find(f => f.id === stale.id); assert.notEqual(reused.sequence, oldSequence);
   const count = p.free.length;
   worker.emit({ type: 'release', id: stale.id, sequence: oldSequence, shown: 2 });
   assert.equal(p.free.length, count, 'A delayed release cannot free a reused generation');
   // Sequence zero is valid after uint32 wrap and must be represented unsigned.
-  Atomics.store(state, reused.id * 2, 0); Atomics.store(state, reused.id * 2 + 1, -1);
+  Atomics.store(state, reused.id * (state.length / 3), 0); Atomics.store(state, reused.id * (state.length / 3) + 1, -1);
   publish(10); assert.equal(worker.messages.at(-1).sequence, 0);
   const before = p.frames.length; assert.throws(() => p.publish(new Uint8Array(3), 1, 1, false), /dimensions/);
   assert.equal(p.frames.length, before);

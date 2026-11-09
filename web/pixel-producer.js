@@ -2,18 +2,20 @@
 // presenter. A slot remains pinned until the upload call has copied its contents.
 (function(root) {
   'use strict';
-  const VERSION = 1, FREE = 0, READY = 1, READING = 2, WRITING = 3, COUNT = 3;
+  const VERSION = 2, FREE = 0, READY = 1, READING = 2, WRITING = 3, COUNT = 3, WORDS = 8;
   function create(options) {
     const primeFrames = options.primeFrames === undefined ? 2 : options.primeFrames;
     if (!Number.isInteger(primeFrames) || primeFrames < 2 || primeFrames > COUNT)
       throw new Error('Invalid presenter priming depth.');
     const worker = options.port || new (options.Worker || Worker)(options.url, { name: 'ssx3-presenter' });
-    const state = new Int32Array(new SharedArrayBuffer(COUNT * 2 * 4));
+    // State, generation, dimensions, aspect, buffer version and 64-bit order.
+    // READY publishes the pixels and all metadata in one release operation.
+    const state = new Int32Array(new SharedArrayBuffer(COUNT * WORDS * 4));
     const slots = Array.from({ length: COUNT }, (_, id) => ({ id,
-      bytes: new Uint8Array(new SharedArrayBuffer(options.slotBytes || 1024 * 1024)), sequence: 0 }));
+      bytes: new Uint8Array(new SharedArrayBuffer(options.slotBytes || 1024 * 1024)), sequence: 0, bufferVersion: 0 }));
     const frames = [], free = slots.slice();
     let closed = false, failed = false, initialized = false, lastShown = 0, refresh = 1000 / 60, resolveReady, rejectReady;
-    let replacements = 0;
+    let replacements = 0, publicationOrder = 0;
     const ready = new Promise((resolve, reject) => { resolveReady = resolve; rejectReady = reject; });
     ready.catch(() => {});
     function failure(error) {
@@ -65,34 +67,41 @@
         if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 ||
             width > 4096 || height > 4096 || size > 64 * 1024 * 1024 || !(bytes instanceof Uint8Array) || bytes.byteLength !== size)
           throw new Error('Invalid game frame dimensions.');
+        if (!Number.isSafeInteger(publicationOrder + 1)) throw new Error('Presenter frame order overflow.');
         let frame = free.pop();
         if (frame) {
-          if (Atomics.compareExchange(state, frame.id * 2, FREE, WRITING) !== FREE)
+          if (Atomics.compareExchange(state, frame.id * WORDS, FREE, WRITING) !== FREE)
             throw new Error('Presenter slot was not free.');
         } else {
           const index = frames.findIndex(candidate => {
-            const value = Atomics.load(state, candidate.id * 2);
+            const value = Atomics.load(state, candidate.id * WORDS);
             if (value !== FREE && value !== READY) return false;
-            if (Atomics.compareExchange(state, candidate.id * 2, value, WRITING) !== value) return false;
+            if (Atomics.compareExchange(state, candidate.id * WORDS, value, WRITING) !== value) return false;
             if (value === READY) ++replacements;
             return true;
           });
           if (index < 0) throw new Error('No writable presenter slot.');
           frame = frames.splice(index, 1)[0];
         }
-        frame.sequence = (Atomics.add(state, frame.id * 2 + 1, 1) + 1) >>> 0;
+        const offset = frame.id * WORDS;
+        frame.sequence = (Atomics.add(state, offset + 1, 1) + 1) >>> 0;
         let buffer;
         if (size > frame.bytes.byteLength) {
           frame.bytes = new Uint8Array(new SharedArrayBuffer(2 ** Math.ceil(Math.log2(size))));
+          ++frame.bufferVersion;
           buffer = frame.bytes.buffer;
         }
         frame.bytes.set(bytes);
         frames.push(frame);
-        Atomics.store(state, frame.id * 2, READY);
+        const order = ++publicationOrder;
+        state[offset + 2] = width; state[offset + 3] = height; state[offset + 4] = wide ? 1 : 0;
+        state[offset + 5] = frame.bufferVersion;
+        state[offset + 6] = order >>> 0; state[offset + 7] = Math.floor(order / 0x100000000);
+        Atomics.store(state, offset, READY);
         // A larger backing store travels with its generation. The consumer
         // cannot pin that generation before receiving the matching metadata.
         worker.postMessage({ type: 'frame', id: frame.id, sequence: frame.sequence,
-          width, height, wide: !!wide, buffer });
+          width, height, wide: !!wide, bufferVersion: frame.bufferVersion, buffer });
       },
       pause(value) { if (!closed) worker.postMessage({ type: 'pause', value: !!value }); },
       resize(width, height) { if (!closed) worker.postMessage({ type: 'resize', width, height }); },

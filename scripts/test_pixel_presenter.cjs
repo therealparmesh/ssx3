@@ -1,5 +1,5 @@
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),vm=require('node:vm'),assert=require('node:assert/strict'),{execFileSync}=require('node:child_process');
-const {create}=require('../web/pixel-producer.js');
+const {create,VERSION}=require('../web/pixel-producer.js');
 const root=path.join(__dirname,'..'),temp=fs.mkdtempSync(path.join(os.tmpdir(),'ssx3-clock-'));
 execFileSync('python3',[path.join(root,'scripts/export_frame_clock.py'),path.join(root,'web/frame-presentation.js'),temp+'/frame-clock.js']);
 class Worker {
@@ -8,15 +8,19 @@ class Worker {
  postMessage(value){this.messages.push(structuredClone(value))} emit(value){this.listeners.get('message')?.({data:value})} terminate(){++this.terminated}
 }
 async function exercise(usePort){
- let nextRaf,lose,armed=true,protectedWrite=true,producer,state,worker,stamp=0;
+ let nextRaf,lose,armed=true,protectedWrite=true,producer,state,worker,stamp=0,scanReads=0,publishDuringScan=null;
  const uploads=[],viewports=[],failures=[];let destroyed=0,unconfigured=0,bufferDestroyed=0,bufferCopies=0,lastPass;const order=[];
  const device={destroy(){++destroyed},lost:new Promise(resolve=>{lose=resolve}),addEventListener(){},createShaderModule(){return{}},createRenderPipeline(){return{getBindGroupLayout(){return{}}}},createSampler(){return{}},createBuffer(){return{destroy(){++bufferDestroyed}}},createTexture(){return{createView(){return{}},destroy(){}}},createBindGroup(){return{}},createRenderBundleEncoder(){return{setPipeline(){},setBindGroup(){},draw(){},finish(){return{}}}},createCommandEncoder(){return{copyBufferToTexture(source,destination,size){assert.equal(source.bytesPerRow,size.width*4);assert.equal(source.rowsPerImage,size.height);assert.equal(size.depthOrArrayLayers,1);assert(destination.texture);++bufferCopies;order.push('copy')},beginRenderPass(descriptor){assert(descriptor.colorAttachments[0].view);lastPass=descriptor;order.push('render');return{setViewport(...args){viewports.push(args)},executeBundles(){},end(){}}},finish(){return{}}}},queue:{writeTexture(target,data){
   const before=data[0];
   if(protectedWrite){protectedWrite=false;producer.publish(new Uint8Array([11,11,11,255]),1,1,false)}
   assert.equal(data[0],before,'A pinned upload changed underneath the consumer');uploads.push({first:data[0],bytes:data.byteLength});
  },writeBuffer(target,offset,data,dataOffset,size){assert.equal(offset,0);assert.equal(dataOffset,0);uploads.push({first:data[0],bytes:size});order.push('write')},submit(){order.push('submit')}}};
- const atomics={load:Atomics.load,store:Atomics.store,add:Atomics.add,compareExchange(array,index,expected,value){
-  if(armed&&index===4&&expected===1&&value===2){armed=false;producer.publish(new Uint8Array(8).fill(99),2,1,true)}
+ const atomics={load(array,index){
+  const value=Atomics.load(array,index);
+  if(publishDuringScan&&index===0&&++scanReads===2){const publish=publishDuringScan;publishDuringScan=null;publish()}
+  return value;
+ },store:Atomics.store,add:Atomics.add,compareExchange(array,index,expected,value){
+  if(armed&&index===2*(state.length/3)&&expected===1&&value===2){armed=false;producer.publish(new Uint8Array(8).fill(99),2,1,true)}
   return Atomics.compareExchange(array,index,expected,value);
  }};
  const gpuContext={configure(){},unconfigure(){++unconfigured},getCurrentTexture(){return{createView(){return{}}}}};
@@ -37,11 +41,47 @@ async function exercise(usePort){
  }
  const deliver=async()=>{for(const message of worker.messages.splice(0))await receive({data:message})};
  const tick=()=>{stamp+=1000/60;nextRaf(stamp)};
+ if(usePort==='metadata') {
+  armed=false;protectedWrite=false;
+  assert.equal(init.version,2);assert.equal(state.length,24);
+  const publish=(value,width=1,wide=false)=>producer.publish(new Uint8Array(width*4).fill(value),width,1,wide);
+  publish(1);publish(2);publish(3);
+  tick();tick();tick();
+  assert.deepEqual(uploads.map(x=>x.first),[1,2,3],'Shared pixels must be presentable before their notifications arrive');
+  await deliver();tick();assert.equal(uploads.length,3,'Late notifications must not replay consumed generations');
+  publish(4,2,true);publish(5);publish(6);
+  const resized=worker.messages.shift();
+  tick();assert.equal(uploads.length,3,'Unknown resized storage must block newer frames rather than use stale pixels or reorder them');
+  await receive({data:resized});tick();
+  assert.equal(uploads.at(-1).first,4);assert.equal(uploads.at(-1).bytes,8);
+  assert(Math.abs(viewports.at(-1)[2]/viewports.at(-1)[3]-16/9)<1e-10,'Aspect must come from the current shared generation');
+  tick();tick();assert.deepEqual(uploads.slice(-3).map(x=>x.first),[4,5,6]);
+  await deliver();tick();assert.equal(uploads.length,6);
+  const index=producer.free.findIndex(frame=>frame.id===resized.id);
+  producer.free.push(producer.free.splice(index,1)[0]);
+  publish(7,4);const grown=worker.messages.shift();
+  assert(grown.bufferVersion>resized.bufferVersion);
+  await receive({data:grown});await receive({data:resized});tick();
+  assert.equal(uploads.at(-1).first,7);assert.equal(uploads.at(-1).bytes,16,'An older resize notification must not replace newer storage');
+  const free=producer.free.at(-1);Atomics.store(state,free.id*8+1,-1);
+  publish(8);tick();assert.equal(uploads.at(-1).first,8,'Generation zero after uint32 wrap remains consumable without a notification');
+  await deliver();
+  for(const [value,high,low] of [[9,0,0xFFFFFFFE],[10,0,0xFFFFFFFF],[11,1,0]]) {
+   publish(value);const frame=producer.frames.at(-1);state[frame.id*8+6]=low;state[frame.id*8+7]=high;
+  }
+  tick();tick();tick();assert.deepEqual(uploads.slice(-3).map(x=>x.first),[9,10,11],'Global FIFO order must survive the 32-bit order boundary');
+  await deliver();tick();assert.equal(uploads.length,11);assert.equal(producer.free.length,3);assert.deepEqual(failures,[]);
+  producer.free.sort((a,b)=>b.id-a.id);
+  publishDuringScan=()=>{publish(12);publish(13)};
+  tick();tick();assert.deepEqual(uploads.slice(-2).map(x=>x.first),[12,13],'Publishing into already scanned slots must preserve FIFO order');
+  await deliver();assert.equal(producer.free.length,3);assert.deepEqual(failures,[]);
+  producer.close();return;
+ }
  producer.publish(new Uint8Array([1,1,1,255]),1,1,false);producer.publish(new Uint8Array([7,7,7,255]),1,1,false);producer.publish(new Uint8Array([3,3,3,255]),1,1,false);await deliver();
  tick();assert.equal(uploads[0]?.first,7,'The old generation must be rejected after acquiring a replaced slot');
  assert.equal(uploads[0].bytes,4);assert.equal(producer.replacements,2);assert.equal(new Uint8Array(init.buffers[1])[0],7);
  await deliver();tick();tick();assert.deepEqual(uploads.map(x=>x.first),[7,99,11]);assert.equal(uploads[1].bytes,8);assert.equal(producer.free.length,3);
- const publish=async(value,sequence)=>{const slot=producer.free.at(-1);Atomics.store(state,slot.id*2+1,sequence);producer.publish(new Uint8Array([value,value,value,255]),1,1,false);await deliver();tick();assert.equal(uploads.at(-1).first,value)};
+ const publish=async(value,sequence)=>{const slot=producer.free.at(-1);Atomics.store(state,slot.id*(state.length/3)+1,sequence);producer.publish(new Uint8Array([value,value,value,255]),1,1,false);await deliver();tick();assert.equal(uploads.at(-1).first,value)};
  await publish(21,-1);await publish(22,0x7FFFFFFF);
  for (const [width,height,value] of [[64,1,41],[64,1,42],[128,2,43]]) {
   const bytes=new Uint8Array(width*height*4).fill(value);producer.publish(bytes,width,height,false);await deliver();tick();
@@ -74,7 +114,7 @@ async function exerciseInitializationStop(phase){
  class Port{start(){}close(){++closed}postMessage(m){messages.push(m)}}
  const scope={SharedArrayBuffer,Uint8Array,Int32Array,MessagePort:Port,navigator:{gpu:{requestAdapter:()=>adapterPromise,getPreferredCanvasFormat:()=> 'bgra8unorm'}},requestAnimationFrame(){++rafs},postMessage(m){messages.push(m)},addEventListener(){},importScripts(){scope.ps2webFrameClock=()=>({reset(){}})}};scope.self=scope;
  const context=vm.createContext(scope);vm.runInContext(fs.readFileSync(path.join(root,'web/pixel-presenter-worker.js'),'utf8'),context);const port=new Port();await scope.onmessage({data:{type:'connect',port}});
- const initializing=port.onmessage({data:{type:'init',version:1,canvas:{getContext(){return{configure(){++configured;throw Error('Initialization continued after stop')}}}},buffers:Array.from({length:3},()=>new SharedArrayBuffer(4)),slotState:new SharedArrayBuffer(24)}});
+ const initializing=port.onmessage({data:{type:'init',version:VERSION,canvas:{getContext(){return{configure(){++configured;throw Error('Initialization continued after stop')}}}},buffers:Array.from({length:3},()=>new SharedArrayBuffer(4)),slotState:new SharedArrayBuffer(3*8*4)}});
  if(phase==='device'){adapterResolve(adapter);await new Promise(setImmediate);assert.equal(deviceCalls,1)}
  await port.onmessage({data:{type:'stop'}});
  if(phase==='adapter')adapterResolve(adapter);else deviceResolve(device);
@@ -85,6 +125,6 @@ async function exerciseInitializationStop(phase){
 }
 (async()=>{
  for(const phase of ['adapter','device'])await exerciseInitializationStop(phase);
- for(const mode of [false,true,'stop','stop-active'])await exercise(mode);
+ for(const mode of [false,true,'stop','stop-active','metadata'])await exercise(mode);
  console.log('PASS: worker/port transport, pixel ownership, upload order, resource cleanup, initialization cancellation, pause, resize and device loss');
 })().catch(error=>{console.error(error);process.exitCode=1}).finally(()=>fs.rmSync(temp,{recursive:true,force:true}));

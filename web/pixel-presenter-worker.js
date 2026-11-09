@@ -3,7 +3,7 @@
 'use strict';
 importScripts('./frame-clock.js');
 (function(scope) {
-  const VERSION = 1, FREE = 0, READY = 1, READING = 2, COUNT = 3;
+  const VERSION = 2, FREE = 0, READY = 1, READING = 2, COUNT = 3, WORDS = 8;
   let initialized = false, running = false, stopped = false, paused = false, failed = false, primeFrames = 2;
   let transport = scope;
   const send = message => transport.postMessage(message);
@@ -13,7 +13,13 @@ importScripts('./frame-clock.js');
   // next texture between refreshes, retaining the pinned slot until drawn.
   const prepareUploads = /Firefox\//.test(scope.navigator?.userAgent || '');
   let prepared = null, prepareTimer = null, preparedUploads = 0, fallbackUploads = 0;
-  const pending = { get length() { return frames.length + (prepared ? 1 : 0); } };
+  const pending = { get length() {
+    let count = prepared ? 1 : 0;
+    if (state) for (let id = 0; id < COUNT; ++id) if (Atomics.load(state, id * WORDS) === READY) ++count;
+    return count;
+  } };
+  const bufferVersions = new Uint32Array(COUNT);
+  const records = Array.from({ length: COUNT }, (_, id) => ({ id }));
   function cancelPreparation() {
     if (prepareTimer !== null) clearTimeout(prepareTimer);
     prepareTimer = null;
@@ -31,23 +37,55 @@ importScripts('./frame-clock.js');
     } catch (error) { failure(error); }
   }
   function acquireFrame() {
-    while (frames.length) {
-      const candidate = frames.shift(), offset = candidate.id * 2;
-      if ((Atomics.load(state, offset + 1) >>> 0) !== candidate.sequence) continue;
+    // Notifications may arrive after the display callback even when the shared
+    // pixels were ready before it. Discover and pin the oldest READY generation
+    // directly. Resized storage still waits for its matching buffer reference.
+    for (let attempt = 0; attempt < COUNT * 2; ++attempt) {
+      let id = -1, sequence = 0, order = Infinity;
+      for (let slot = 0; slot < COUNT; ++slot) {
+        const offset = slot * WORDS;
+        if (Atomics.load(state, offset) !== READY) continue;
+        const generation = Atomics.load(state, offset + 1) >>> 0;
+        const position = (state[offset + 7] >>> 0) * 0x100000000 + (state[offset + 6] >>> 0);
+        if (Atomics.load(state, offset) !== READY || (Atomics.load(state, offset + 1) >>> 0) !== generation) continue;
+        if (position < order) { id = slot; sequence = generation; order = position; }
+      }
+      if (id < 0) return null;
+      const offset = id * WORDS;
       if (Atomics.compareExchange(state, offset, READY, READING) !== READY) continue;
       // Revalidate after pinning: a producer could replace the ready slot
       // between the first version read and the CAS.
-      if ((Atomics.load(state, offset + 1) >>> 0) !== candidate.sequence) {
+      if ((Atomics.load(state, offset + 1) >>> 0) !== sequence ||
+          (state[offset + 7] >>> 0) * 0x100000000 + (state[offset + 6] >>> 0) !== order) {
         Atomics.store(state, offset, READY); continue;
       }
-      return candidate;
+      // The producer can publish into an already scanned slot, then into a
+      // later slot before we pin it. Recheck the queue after pinning so that
+      // such a publication cannot overtake its older image.
+      let older = false;
+      for (let slot = 0; slot < COUNT; ++slot) {
+        const other = slot * WORDS;
+        if (Atomics.load(state, other) === READY &&
+            (state[other + 7] >>> 0) * 0x100000000 + (state[other + 6] >>> 0) < order) older = true;
+      }
+      if (older) { Atomics.store(state, offset, READY); continue; }
+      if ((state[offset + 5] >>> 0) !== bufferVersions[id]) {
+        Atomics.store(state, offset, READY); return null;
+      }
+      const width = state[offset + 2], height = state[offset + 3], wide = state[offset + 4];
+      if (!Number.isSafeInteger(order) || order < 1 || width < 1 || height < 1 || width > 4096 || height > 4096 ||
+          (wide !== 0 && wide !== 1) || width * height * 4 > buffers[id].byteLength)
+        throw new Error('Invalid shared presenter frame.');
+      const frame = records[id];
+      frame.sequence = sequence; frame.width = width; frame.height = height; frame.wide = !!wide;
+      return frame;
     }
     return null;
   }
   const attachment = { view: null, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] };
   const passDescriptor = { colorAttachments: [attachment] };
   let format, textureWidth = 0, textureHeight = 0, primed = false, shown = 0;
-  const frames = [], uploadViews = new Array(COUNT), commands = [null], bundles = [null];
+  const uploadViews = new Array(COUNT), commands = [null], bundles = [null];
   function failure(error) {
     if (stopped) return;
     stopped = failed = true; running = false; cancelPreparation();
@@ -71,7 +109,7 @@ importScripts('./frame-clock.js');
         if (initialized) throw new Error('Presenter already initialized.');
         initialized = true;
         if (message.version !== VERSION || message.buffers?.length !== COUNT ||
-            !(message.slotState instanceof SharedArrayBuffer) || message.slotState.byteLength !== COUNT * 8)
+            !(message.slotState instanceof SharedArrayBuffer) || message.slotState.byteLength !== COUNT * WORDS * 4)
           throw new Error('Invalid presenter initialization.');
         primeFrames = message.primeFrames === undefined ? 2 : message.primeFrames;
         if (!Number.isInteger(primeFrames) || primeFrames < 2 || primeFrames > COUNT)
@@ -111,20 +149,19 @@ importScripts('./frame-clock.js');
       } else if (message?.type === 'frame' && !stopped) {
         if (!Number.isInteger(message.id) || message.id < 0 || message.id >= COUNT ||
             !Number.isInteger(message.sequence) || message.sequence < 0 || message.sequence > 0xFFFFFFFF ||
+            !Number.isInteger(message.bufferVersion) || message.bufferVersion < 0 || message.bufferVersion > 0xFFFFFFFF ||
             !Number.isInteger(message.width) || !Number.isInteger(message.height) ||
             message.width < 1 || message.height < 1 || message.width > 4096 || message.height > 4096)
           throw new Error('Invalid presenter frame.');
-        if (prepared && message.id === prepared.id) return;
         if (message.buffer !== undefined) {
           if (!(message.buffer instanceof SharedArrayBuffer)) throw new Error('Invalid resized pixel storage.');
-          buffers[message.id] = new Uint8Array(message.buffer); uploadViews[message.id] = undefined;
+          if (message.width * message.height * 4 > message.buffer.byteLength) throw new Error('Frame exceeds its pixel storage.');
+          if (message.bufferVersion > bufferVersions[message.id]) {
+            buffers[message.id] = new Uint8Array(message.buffer); bufferVersions[message.id] = message.bufferVersion;
+            uploadViews[message.id] = undefined;
+          }
         }
-        if (message.width * message.height * 4 > buffers[message.id].byteLength)
-          throw new Error('Frame exceeds its pixel storage.');
-        const old = frames.findIndex(frame => frame.id === message.id);
-        if (old >= 0) frames.splice(old, 1);
-        if (pending.length >= COUNT) throw new Error('Presenter queue exceeded its capacity.');
-        frames.push(message); schedulePreparation();
+        schedulePreparation();
       } else if (message?.type === 'pause') {
         paused = !!message.value; clock?.reset();
         if (paused && primeFrames === COUNT) primed = false;
@@ -137,7 +174,7 @@ importScripts('./frame-clock.js');
         if (canvas.height !== height) canvas.height = height;
       } else if (message?.type === 'stop') {
         stopped = true; running = false; paused = true;
-        cancelPreparation(); prepared = null; frames.length = 0;
+        cancelPreparation(); prepared = null;
         uploadBuffer?.destroy(); texture?.destroy(); device?.destroy(); context?.unconfigure();
         if (transport !== scope) transport.close();
       }
@@ -158,7 +195,7 @@ importScripts('./frame-clock.js');
             if (!uploaded) { upload(frame); if (prepareUploads) ++fallbackUploads; }
             draw(frame);
             ++shown; clock.presented(stamp);
-            Atomics.store(state, frame.id * 2, FREE);
+            Atomics.store(state, frame.id * WORDS, FREE);
             send({ type: 'release', id: frame.id, sequence: frame.sequence,
               shown, refresh: clock.refreshInterval() });
             schedulePreparation();
@@ -218,6 +255,6 @@ importScripts('./frame-clock.js');
     get running() { return running && !stopped; }, get failed() { return failed; },
     get preparedUploads() { return preparedUploads; }, get fallbackUploads() { return fallbackUploads; },
     get pendingFrames() { return pending; }, get shown() { return shown; },
-    get freeSlotCount() { let count = 0; if (state) for (let id = 0; id < COUNT; ++id) if (Atomics.load(state, id * 2) === FREE) ++count; return count; },
+    get freeSlotCount() { let count = 0; if (state) for (let id = 0; id < COUNT; ++id) if (Atomics.load(state, id * WORDS) === FREE) ++count; return count; },
   };
 })(self);

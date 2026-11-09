@@ -6,10 +6,14 @@ remains held after its earlier failed Chromium interval check. Native
 applications and WebGL remain parked. No GitHub CI was run or triggered.
 
 The reported M1 MacBook Pro/Firefox audio and lag issue remains unresolved.
-New local Firefox checks reproduced intermittent audio starvation and stalls
-in both the frozen version 97 runtime and a cache-fix candidate. A VIF state
-lookup prototype failed frame/audio gates and remains outside the source tree;
-its CPU difference was within the control variation. No new version was deployed.
+Local checks reproduce intermittent audio starvation and stalls. A captured
+missed refresh also exposed ready pixels waiting for a late frame notification.
+The local V2 transport publishes frame metadata with the shared pixels and keeps
+three owned slots. Delayed notifications, concurrent publication order, storage
+growth, pause, viewport resize and device-loss checks pass; both browsers match 600 game
+images. Full-game timing still fails the frame/audio gates, so it remains
+unpublished. No CPU gain is established on the shared test host. Earlier VIF and
+audio prototypes also remain held outside the source tree.
 
 Local source fixes missing VU code-cache invalidation after 128-bit guest
 stores. Thirty compiled-VU1 cases and three VU0 flag-cache aliases pass in

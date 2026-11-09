@@ -1,5 +1,5 @@
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),vm=require('node:vm'),assert=require('node:assert/strict'),{execFileSync}=require('node:child_process');
-const {create}=require('../web/pixel-producer.js');
+const {create,VERSION}=require('../web/pixel-producer.js');
 const root=path.join(__dirname,'..'),temp=fs.mkdtempSync(path.join(os.tmpdir(),'ssx3-clock-'));
 execFileSync('python3',[path.join(root,'scripts/export_frame_clock.py'),path.join(root,'web/frame-presentation.js'),temp+'/frame-clock.js']);
 class Worker {
@@ -16,7 +16,7 @@ async function exercise(usePort){
   assert.equal(data[0],before,'A pinned upload changed underneath the consumer');uploads.push({first:data[0],bytes:data.byteLength});
  },writeBuffer(target,offset,data,dataOffset,size){assert.equal(offset,0);assert.equal(dataOffset,0);uploads.push({first:data[0],bytes:size});order.push('write')},submit(){order.push('submit')}}};
  const atomics={load:Atomics.load,store:Atomics.store,add:Atomics.add,compareExchange(array,index,expected,value){
-  if(armed&&index===4&&expected===1&&value===2){armed=false;producer.publish(new Uint8Array(8).fill(99),2,1,true)}
+  if(armed&&index===2*(state.length/3)&&expected===1&&value===2){armed=false;producer.publish(new Uint8Array(8).fill(99),2,1,true)}
   return Atomics.compareExchange(array,index,expected,value);
  }};
  const gpuContext={configure(){},unconfigure(){++unconfigured},getCurrentTexture(){return{createView(){return{}}}}};
@@ -40,7 +40,7 @@ async function exercise(usePort){
  tick();assert.equal(uploads[0]?.first,7,'The old generation must be rejected after acquiring a replaced slot');
  assert.equal(uploads[0].bytes,4);assert.equal(producer.replacements,2);assert.equal(new Uint8Array(init.buffers[1])[0],7);
  await deliver();tick();tick();assert.deepEqual(uploads.map(x=>x.first),[7,99,11]);assert.equal(uploads[1].bytes,8);assert.equal(producer.free.length,3);
- const publish=async(value,sequence)=>{const slot=producer.free.at(-1);Atomics.store(state,slot.id*2+1,sequence);producer.publish(new Uint8Array([value,value,value,255]),1,1,false);await deliver();tick();assert.equal(uploads.at(-1).first,value)};
+ const publish=async(value,sequence)=>{const slot=producer.free.at(-1);Atomics.store(state,slot.id*(state.length/3)+1,sequence);producer.publish(new Uint8Array([value,value,value,255]),1,1,false);await deliver();tick();assert.equal(uploads.at(-1).first,value)};
  await publish(21,-1);await publish(22,0x7FFFFFFF);
  for (const [width,height,value] of [[64,1,41],[64,1,42],[128,2,43]]) {
   const bytes=new Uint8Array(width*height*4).fill(value);producer.publish(bytes,width,height,false);await deliver();tick();
@@ -64,7 +64,7 @@ async function exercise(usePort){
  producer.publish(new Uint8Array(64*4).fill(71),64,1,false);producer.publish(new Uint8Array(64*4).fill(72),64,1,false);await deliver();
  tick();assert.equal(uploads.at(-1).first,71);assert.equal(sandbox.ps2PixelPresenter.shown,heldStart+1);
  runTimers();assert.equal(uploads.at(-1).first,72);assert.equal(sandbox.ps2PixelPresenter.shown,heldStart+1,'Preparation must not present the next image');
- assert.equal(sandbox.ps2PixelPresenter.pendingFrames.length,1);const held=Array.from({length:3},(_,id)=>id).find(id=>Atomics.load(state,id*2)===2);assert.notEqual(held,undefined);assert.equal(producer.free.length,2);
+ assert.equal(sandbox.ps2PixelPresenter.pendingFrames.length,1);const held=Array.from({length:3},(_,id)=>id).find(id=>Atomics.load(state,id*(state.length/3))===2);assert.notEqual(held,undefined);assert.equal(producer.free.length,2);
  producer.publish(new Uint8Array(64*4).fill(73),64,1,false);await deliver();const beforePreparedDraw=uploads.length;tick();assert.equal(uploads.length,beforePreparedDraw,'A prepared frame must not upload again in RAF');assert.equal(sandbox.ps2PixelPresenter.shown,heldStart+2);
  runTimers();assert.equal(uploads.at(-1).first,73);producer.pause(true);await deliver();tick();assert.equal(sandbox.ps2PixelPresenter.shown,heldStart+2);producer.pause(false);await deliver();tick();assert.equal(sandbox.ps2PixelPresenter.shown,heldStart+3);assert.equal(producer.free.length,3);
  if(usePort==='stop-prepared'||usePort==='prepare-failure') {
@@ -74,7 +74,7 @@ async function exercise(usePort){
   if(usePort==='prepare-failure') {
    assert.equal(failures.length,1);assert.match(failures[0],/upload preparation failed/);assert.equal(sandbox.ps2PixelPresenter.failed,true);assert.equal(sandbox.ps2PixelPresenter.shown,shown);
   } else {
-   assert.equal(sandbox.ps2PixelPresenter.pendingFrames.length,1);assert(Array.from({length:3},(_,id)=>Atomics.load(state,id*2)).includes(2));
+   assert.equal(sandbox.ps2PixelPresenter.pendingFrames.length,1);assert(Array.from({length:3},(_,id)=>Atomics.load(state,id*(state.length/3))).includes(2));
    await receive({data:{type:'stop'}});assert.equal(timers.size,0);assert.equal(sandbox.ps2PixelPresenter.pendingFrames.length,0);assert.equal(textureDestroyed,textureCreated);assert.equal(destroyed,1);assert.equal(unconfigured,1);assert.equal(port.closed,true);
   }
   const count=uploads.length;tick();runTimers();assert.equal(uploads.length,count);assert.equal(sandbox.ps2PixelPresenter.running,false);producer.close();return;
@@ -89,7 +89,7 @@ async function exerciseInitializationStop(phase){
  class Port{start(){}close(){++closed}postMessage(m){messages.push(m)}}
  const scope={SharedArrayBuffer,Uint8Array,Int32Array,MessagePort:Port,navigator:{userAgent:'Mozilla/5.0 Firefox/158.0',gpu:{requestAdapter:()=>adapterPromise,getPreferredCanvasFormat:()=> 'bgra8unorm'}},requestAnimationFrame(){++rafs},postMessage(m){messages.push(m)},addEventListener(){},importScripts(){scope.ps2webFrameClock=()=>({reset(){}})}};scope.self=scope;
  const context=vm.createContext(scope);vm.runInContext(fs.readFileSync(path.join(root,'web/pixel-presenter-worker.js'),'utf8'),context);const port=new Port();await scope.onmessage({data:{type:'connect',port}});
- const initializing=port.onmessage({data:{type:'init',version:1,canvas:{getContext(){return{configure(){++configured;throw Error('Initialization continued after stop')}}}},buffers:Array.from({length:3},()=>new SharedArrayBuffer(4)),slotState:new SharedArrayBuffer(24)}});
+ const initializing=port.onmessage({data:{type:'init',version:VERSION,canvas:{getContext(){return{configure(){++configured;throw Error('Initialization continued after stop')}}}},buffers:Array.from({length:3},()=>new SharedArrayBuffer(4)),slotState:new SharedArrayBuffer(3*8*4)}});
  if(phase==='device'){adapterResolve(adapter);await new Promise(setImmediate);assert.equal(deviceCalls,1)}
  await port.onmessage({data:{type:'stop'}});
  if(phase==='adapter')adapterResolve(adapter);else deviceResolve(device);
