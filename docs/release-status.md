@@ -5,6 +5,19 @@ routine with a measured Firefox/Linux CPU reduction. Brotli player activation
 remains held after its earlier failed Chromium interval check. Native
 applications and WebGL remain parked. No GitHub CI was run or triggered.
 
+The reported M1 MacBook Pro/Firefox audio and lag issue remains unresolved.
+New local Firefox checks reproduced intermittent audio starvation and stalls
+in both the frozen version 97 runtime and a cache-fix candidate. A VIF state
+lookup prototype failed frame/audio gates and remains outside the source tree;
+its CPU difference was within the control variation. No new version was deployed.
+
+Local source fixes missing VU code-cache invalidation after 128-bit guest
+stores. Thirty compiled-VU1 cases and three VU0 flag-cache aliases pass in
+native, Wasm and ASan/UBSan builds; both pre-fix failures reproduce. All 29
+native checks, 600 matching game images per browser and 28 keyboard/virtual
+controller checks per browser pass. This correctness fix still awaits
+performance qualification before private publication.
+
 ## Current release
 
 - Runtime source: `7711e041bb1ee63c932492bcded49c14f51f90c0`.

@@ -74,6 +74,35 @@ void check_write(std::uint32_t alias, unsigned width) {
     expect(compiled_calls == before + 4, "VU data write changed the executed code");
 }
 
+void check_vu0_flags(std::uint32_t alias) {
+    const auto nop = program(1);
+    for (unsigned at = 0; at < 4096; at += 8) {
+        const std::uint32_t pair[] = {0x8000033C, 0x000002FF};
+        std::memcpy(ps2::g_vu0_code + at, pair, sizeof pair);
+    }
+    auto arithmetic = nop;
+    arithmetic.w[0] = 0x8000033C;
+    arithmetic.w[1] = 0x40000000 | (8u << 21) | (1u << 6) | 0x28; // ADD.x VF1, VF0, VF0, E
+    std::memcpy(ps2::g_vu0_code, &arithmetic, sizeof arithmetic);
+    ps2::vu::code_changed(0);
+    auto &r = ps2::vu::regs(0);
+    const auto run = [&] {
+        std::memset(&r, 0, sizeof r);
+        r.vf[0].w[3] = 0x3F800000;
+        ps2::vu::run(0, 0);
+    };
+    run();
+    expect(r.mac == 0, "VU0 fixture did not cache a program without flag consumers");
+    // The interpreter's flag policy scans the complete microcode image,
+    // including consumers outside the currently reachable block.
+    auto consumer = nop;
+    consumer.w[0] = 0x14u << 25;
+    ps2::st128(alias + 32, consumer);
+    run();
+    expect(r.mac == 8, "VU0 kept stale flag-use metadata after a quadword code write");
+    expect(r.tpc == 16, "VU0 lost its E-bit delay slot");
+}
+
 }
 
 int main() {
@@ -89,7 +118,9 @@ int main() {
                 }
             }
         }
+        for (const auto alias : {0x11000000u, 0x91000000u, 0xB1000000u}) check_vu0_flags(alias);
         std::printf("PASS: %u guest code-write cases invalidate real compiled VU1 entries\n", cases);
+        std::puts("PASS: 3 VU0 aliases invalidate cached flag-use metadata");
         return 0;
     } catch (const std::exception &error) {
         std::fprintf(stderr, "FAIL: %s\n", error.what());
