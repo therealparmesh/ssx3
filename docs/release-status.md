@@ -1,15 +1,15 @@
 # Release status
 
-The owner-private site is version 91. It hosts the WebGPU/WebAssembly
+The owner-private site is version 92. It hosts the WebGPU/WebAssembly
 worker player and compact game assets. Native applications and WebGL remain
 parked. No GitHub CI was run or triggered for these changes.
 
 ## Current release
 
-- Runtime source: `16645bc553adc2091e4deaebc9689b9287abaea4`.
-- Site source: `528cbf491f6bd688df12e769a5850531056d0ae5`.
-- Runtime release: `2d0921612fd39ca86425692e64abee8a6a2551b3cc3ca0615ffb0e80d3bae220`.
-- Wasm SHA-256: `5143106e448c28b5d466d55e9dda1dfa6fc82f0ad9d282a37a3cee391399c98c`.
+- Runtime source: `841335420eb87690fce304b0863db9d99fe3791b`.
+- Site source: `79642532955131d063be1d8c6094a40b7f3a9b43`.
+- Runtime release: `7724bba2fb269e616a72d8348391cd0bd8b35b9d61c59ff00fc6c18c50688878`.
+- Wasm SHA-256: `bcff3c7c66980cff0a949b4e8aa2be93912fc21a0a803e923b31fb7d408f0444`.
 - Asset-pack SHA-256: `a112508523d071a5bf34d96f90a09c7020379c138706a31d96371bb51a344038`.
 
 ## Measured reductions
@@ -102,8 +102,8 @@ assets before deployment; live document, assets and access were verified afterwa
 
 | Check | Chromium 156 | Firefox 159 |
 | --- | --- | --- |
-| GPU submissions/s | 60.002482 | 59.999835 |
-| Maximum interval | 20.100 ms | 19.140 ms |
+| GPU submissions/s | 60.002462 | 59.999959 |
+| Maximum interval | 19.640 ms | 19.980 ms |
 | Missing stereo PCM frames | 0 | 0 |
 | Terminal fetch failures | 0 | 0 |
 
@@ -141,6 +141,33 @@ rebuilt player. Separate instrumented builds reject forced suspension
 before unwind, detect a disabled-guard negative control, and service 123 Chrome /
 115 Firefox native callbacks inside vertex processing without unexpected
 suspension. This is a modest desktop CPU saving, not a laptop audio fix.
+
+Two remaining hot command-preparation functions, GPU `emit_all` and
+`queue_upload`, now omit Asyncify bookkeeping under the same synchronous
+allocator/proxy contract. GPU submission, readback and renderer queue waits
+remain instrumented. Four planned 90-second Chromium windows against version
+91 reduced worker CPU from 16.345 to 16.001 ms/frame (2.11%, control spread 0.85%)
+and whole-browser CPU from 22.429 to 22.048 ms/frame (1.70%, spread 1.19%). Both
+candidate samples are below both controls and all frame/audio gates pass. This
+is one Linux AMD desktop workload. Wasm is 6,059 raw / 2,267 gzip bytes smaller;
+production SDK and helpers are unchanged. The final production Wasm exactly
+matches the measured candidate.
+
+Separate QA builds enter both real function scopes, catch four forced safe
+suspension attempts and detect two disabled-guard negative controls per browser.
+Native callbacks completed inside both scopes: Chrome 35/37 and Firefox 97/90,
+with no unexpected suspension and 30 seconds of continued play. Positive waits
+outside those scopes remain active. A real Wasm queue fixture also retains
+timer progress while the browser/worker rendering runtime waits for work. This
+instrumentation is excluded from production. Both browsers match 600 exact
+images and pass all 28 keyboard/controller checkpoints on the candidate.
+
+Four further planned 45-second whole-browser single-CPU stress windows all
+fail the unchanged frame/audio gates. Mean displayed FPS is 44.731 control /
+45.041 candidate (+0.69%, control spread 1.58%); missing PCM is 542,944 /
+532,016 (-2.01%, spread 4.69%). These differences do not establish a pressure
+or laptop audio improvement. All failures are retained in
+`qa/renderer-preparation-2026-11-09`.
 
 A pre-vertex private candidate failed its fixed-heap gate: its five-minute
 Chrome window had no missing/clipped PCM and held 60.003 FPS, but its heap grew
