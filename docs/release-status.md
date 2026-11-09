@@ -178,6 +178,19 @@ gates in both browsers: Chrome's maximum gap is 21.815 ms, Firefox's 19.360 ms,
 with zero missing PCM frames. Prior timing/audio failures remain unresolved;
 these bounded passes are not release qualification. The hosted build is unchanged.
 
+A verified queue fix is staged for private HTTPS qualification. A notifier used
+to clear a waiting flag, allowing an old notification to disarm a newer wait.
+The next publication could then leave that waiter asleep despite available work
+or space. Only the waiter now clears its flag; progress counters and predicate
+rechecks remain. Controlled actual-code tests reproduce both consumer and
+producer failures in the old implementation. Four early/late interleavings pass
+in the fix; deliberately clearing flags or dropping counters fails the tests.
+The native/sanitized two-ring pipeline passes 500,000 packets, actual Wasm wake
+and event-loop tests pass, and the final build matches 600 race images and all
+28 input checkpoints in each browser. Extra indexing/padding tuning was removed
+after four CPU windows showed savings within control variation. No CPU/FPS
+speedup is claimed for the retained correctness fix.
+
 Shared runtime file caching still requires measurement and correctness checks. ELF metadata
 stripping preserves loaded bytes and entry but saves only 2,495 gzip bytes
 (66,156 raw); it remains unpublished. The audit goal stays open.

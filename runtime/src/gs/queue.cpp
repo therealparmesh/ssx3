@@ -143,6 +143,7 @@ void Ring::post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *d
         }
         producer_waiting_.store(1);
         if (head + pad + need - tail_.load() > capacity_) wait(freed_, seen);
+        producer_waiting_.store(0);
     }
     std::uint8_t *at = buffer_.get() + head % capacity_;
     const Header h{type, bytes, arg0, arg1};
@@ -150,7 +151,8 @@ void Ring::post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *d
     if (bytes) std::memcpy(at + sizeof h, data, bytes);
     head_.store(head + need, std::memory_order_release);
     posted_.fetch_add(1);
-    if (consumer_waiting_.exchange(0)) {
+    // The waiter owns its flag: an old notification must not disarm a later wait.
+    if (consumer_waiting_.load()) {
         notify(posted_);
 #if defined(__EMSCRIPTEN__) && defined(PS2_RENDER_PROXY_WAKE)
         if (this == &g_render) post_render_wake(&posted_);
@@ -177,12 +179,12 @@ bool Ring::peek(Header &header, const std::uint8_t *&payload) {
 void Ring::pop(const Header &header) {
     tail_.store(tail_.load(std::memory_order_relaxed) + sizeof(Header) + align16(header.bytes), std::memory_order_release);
     freed_.fetch_add(1);
-    if (producer_waiting_.exchange(0)) notify(freed_);
+    if (producer_waiting_.load()) notify(freed_);
 }
 
 void Ring::wake() {
     posted_.fetch_add(1);
-    if (consumer_waiting_.exchange(0)) {
+    if (consumer_waiting_.load()) {
         notify(posted_);
 #if defined(__EMSCRIPTEN__) && defined(PS2_RENDER_PROXY_WAKE)
         if (this == &g_render) post_render_wake(&posted_);
@@ -214,6 +216,7 @@ void Ring::wait_for_work(int timeout_ms) {
     (void)seen;
     std::this_thread::sleep_for(std::chrono::milliseconds(std::min(timeout_ms, 1)));
 #endif
+    consumer_waiting_.store(0);
 }
 
 }
