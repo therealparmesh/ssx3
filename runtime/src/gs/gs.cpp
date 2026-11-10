@@ -305,15 +305,22 @@ void load_clut(std::uint64_t tex0) {
 std::uint8_t *memory() { return g_memory; }
 
 void swizzle_tables(std::vector<std::uint32_t> &out) {
-    out.clear();
-    for (auto &row : g_off32) out.insert(out.end(), std::begin(row), std::end(row));
-    for (auto &row : g_offz32) out.insert(out.end(), std::begin(row), std::end(row));
-    for (auto &row : g_off16) out.insert(out.end(), std::begin(row), std::end(row));
-    for (auto &row : g_off16s) out.insert(out.end(), std::begin(row), std::end(row));
-    for (auto &row : g_offz16) out.insert(out.end(), std::begin(row), std::end(row));
-    for (auto &row : g_offz16s) out.insert(out.end(), std::begin(row), std::end(row));
-    for (auto &row : g_off8) out.insert(out.end(), std::begin(row), std::end(row));
-    for (auto &row : g_off4) out.insert(out.end(), std::begin(row), std::end(row));
+    constexpr std::size_t bytes = sizeof g_off32 + sizeof g_offz32 + sizeof g_off16 + sizeof g_off16s +
+                                  sizeof g_offz16 + sizeof g_offz16s + sizeof g_off8 + sizeof g_off4;
+    out.resize(bytes / sizeof(std::uint32_t));
+    std::uint32_t *next = out.data();
+    const auto append = [&](const auto &table) {
+        std::memcpy(next, table, sizeof table);
+        next += sizeof table / sizeof(std::uint32_t);
+    };
+    append(g_off32);
+    append(g_offz32);
+    append(g_off16);
+    append(g_off16s);
+    append(g_offz16);
+    append(g_offz16s);
+    append(g_off8);
+    append(g_off4);
 }
 
 std::uint32_t address32(std::uint32_t bp, std::uint32_t bw, std::uint32_t x, std::uint32_t y) {

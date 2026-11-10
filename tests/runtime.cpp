@@ -11,6 +11,7 @@
 #include "vif.hpp"
 #include "vu_micro.hpp"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdio>
@@ -25,10 +26,58 @@
 #include <sys/resource.h>
 #endif
 
+namespace ps2::gs { void swizzle_tables(std::vector<std::uint32_t> &out); }
+
 namespace {
 
 void expect(bool ok, const char *message) {
     if (!ok) throw std::runtime_error(message);
+}
+
+void swizzle_tables_match_pixel_addresses() {
+    using namespace ps2::gs;
+    expect(init(), "Could not initialize GS swizzle tables");
+    struct Format { std::uint32_t psm, width, height, bits; };
+    constexpr Format formats[] = {
+        {PSMCT32, 64, 32, 32}, {PSMZ32, 64, 32, 32},
+        {PSMCT16, 64, 64, 16}, {PSMCT16S, 64, 64, 16},
+        {PSMZ16, 64, 64, 16}, {PSMZ16S, 64, 64, 16},
+        {PSMT8, 128, 64, 8}, {PSMT4, 128, 128, 4},
+    };
+    std::vector<std::uint32_t> tables(100000, 0xCCCCCCCC);
+    swizzle_tables(tables);
+    expect(tables.size() == 45056, "GS swizzle table size changed");
+    std::size_t offset = 0;
+    for (const auto &format : formats) {
+        std::vector<std::uint32_t> addresses(format.width * format.height);
+        // Label each physical word/halfword/byte/nibble by its address, then
+        // recover it through the renderer's existing pixel-reading API. Small
+        // pixel formats need several passes to encode all address bits.
+        for (unsigned shift = 0; shift < 16; shift += std::min(format.bits, 16u)) {
+            const unsigned units = 8192 * 8 / format.bits;
+            for (unsigned i = 0; i < units; ++i) {
+                const std::uint32_t value = i >> shift;
+                if (format.bits == 32) std::memcpy(memory() + i * 4, &value, 4);
+                else if (format.bits == 16) {
+                    const std::uint16_t half = static_cast<std::uint16_t>(value);
+                    std::memcpy(memory() + i * 2, &half, 2);
+                } else if (format.bits == 8) memory()[i] = static_cast<std::uint8_t>(value);
+                else if (!(i & 1u)) memory()[i / 2] = static_cast<std::uint8_t>(value & 15u);
+                else memory()[i / 2] |= static_cast<std::uint8_t>((value & 15u) << 4);
+            }
+            for (unsigned y = 0; y < format.height; ++y)
+                for (unsigned x = 0; x < format.width; ++x)
+                    addresses[y * format.width + x] |= read_pixel(format.psm, 0, 1, x, y) << shift;
+        }
+        for (auto address : addresses) {
+            const auto expected = format.bits == 4 ? address : address * (format.bits / 8);
+            expect(tables[offset++] == expected, "GS swizzle words no longer match pixel addresses");
+        }
+    }
+    expect(offset == tables.size(), "GS swizzle table formats lost their boundaries");
+    const auto first = tables;
+    swizzle_tables(tables);
+    expect(tables == first, "Repeated GS swizzle table build changed output");
 }
 
 void state_files_preserve_binary_data() {
@@ -454,6 +503,7 @@ int main(int argc, char **argv) {
         state_files_preserve_binary_data();
         ps2::gs::queue::render().start(65536);
         path_three_streams_append_and_restore(true);
+        swizzle_tables_match_pixel_addresses();
         std::puts("PASS: packed colours, STMOD row updates, VU CLIP latency, PATH3 ordering, snapshot and reset");
         return 0;
     } catch (const std::exception &e) {
