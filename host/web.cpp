@@ -612,7 +612,10 @@ void *emulate(void *data) {
         return nullptr;
     }
     std::uint32_t entry = 0;
+    // Omit the parser from releases without a configured patch file.
+#if defined(PS2_WEB_HAS_PATCHES) || defined(PS2_DEVELOPER_TOOLS)
     ps2::load_patches("/game/patches.txt");
+#endif
     if (!ps2::load_elf("/game/core.elf", entry)) {
         fail("Could not load the game executable. Reload to try again.");
         return nullptr;
@@ -621,7 +624,9 @@ void *emulate(void *data) {
     // Remove every preload view: even boot.txt can retain the ELF's shared buffer.
     std::remove("/game/core.elf");
     std::remove("/game/boot.txt");
+#if defined(PS2_WEB_HAS_PATCHES) || defined(PS2_DEVELOPER_TOOLS)
     std::remove("/game/patches.txt");
+#endif
     ps2::boot(entry, launch.args);
     if (g_state_url) {
         const double size = ps2web_url_size(g_state_url);
