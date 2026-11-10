@@ -94,7 +94,10 @@ async function startWorkerPlayer(runtimeUrl) {
   Module._ps2web_audio_queued_ms = () => {
     if (!audioRing || bridge.phase !== 'ready') return 0;
     const ring = new Int32Array(bridge.heap().buffer, audioRing, 4);
-    return ((Atomics.load(ring, 0) - Atomics.load(ring, 1)) >>> 0) / 48;
+    // Read the consumer first, matching the native observer. A preempted
+    // page must not subtract a new read counter from an old write counter.
+    const read = Atomics.load(ring, 1), write = Atomics.load(ring, 0);
+    return Math.min((write - read) >>> 0, ring[2]) / 48;
   };
   Object.defineProperty(Module, 'HEAPU8', { get: () => bridge.heap() });
   Module.callMain = () => bridge.request('start');

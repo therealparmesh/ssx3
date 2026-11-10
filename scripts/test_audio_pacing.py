@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check actual web pacing and reject both known pause/resume regressions."""
+"""Check web audio pacing and queue snapshots with negative controls."""
 import argparse
 import json
 from pathlib import Path
@@ -50,4 +50,27 @@ with tempfile.TemporaryDirectory(prefix='ps2-audio-pacing-') as temp:
         else:
             assert result.returncode == 0, result.stderr
             print(result.stdout.strip())
+    queue = source[source.index('double audio_queued_ms() {'):source.index('\ndouble g_next_frame')]
+    read_first = "    const std::uint32_t read = g_audio.read.load();\n    const std::uint32_t write = g_audio.write.load();"
+    write_first = "    const std::uint32_t write = g_audio.write.load();\n    const std::uint32_t read = g_audio.read.load();"
+    assert queue.count(read_first) == 1
+    bound = 'std::min(write - read, g_audio.capacity)'
+    assert queue.count(bound) == 1
+    for name, body, failure in [
+            ('current-queue', queue, False),
+            ('write-first-queue', queue.replace(read_first, write_first), True),
+            ('unbounded-queue', queue.replace(bound, 'write - read'), True)]:
+        include = directory / (name + '.inc')
+        include.write_text(body)
+        executable = directory / name
+        subprocess.run(compiler + ['-std=c++20', '-O2',
+                       '-DHOST_AUDIO_QUEUE=' + json.dumps(str(include)),
+                       str(root / 'tests/audio_queue.cpp'), '-o', str(executable)], check=True)
+        result = subprocess.run([str(executable)], capture_output=True, text=True, timeout=15)
+        if failure:
+            assert result.returncode != 0 and 'Preempted audio queue exceeds bound' in result.stderr, (name, result.stderr)
+        else:
+            assert result.returncode == 0, result.stderr
+            print(result.stdout.strip())
 print('Native pacing negative controls: missing split reserve, fixed80ms ceiling, pause escape and skipped resume budget rejected.')
+print('Native queue negative controls: write-first and unbounded snapshots rejected.')

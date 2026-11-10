@@ -557,7 +557,14 @@ void push_audio(const std::int16_t *samples, std::size_t frames) {
     }
 }
 
-double audio_queued_ms() { return static_cast<double>(g_audio.write.load() - g_audio.read.load()) / 48.0; }
+double audio_queued_ms() {
+    // A separate observer can be preempted while both counters advance. Read
+    // the consumer first so it cannot overtake an older producer snapshot.
+    // Bound a stale snapshot if the observer slept through a full ring.
+    const std::uint32_t read = g_audio.read.load();
+    const std::uint32_t write = g_audio.write.load();
+    return static_cast<double>(std::min(write - read, g_audio.capacity)) / 48.0;
+}
 
 double g_next_frame = 0.0;
 std::atomic<double> g_emulation_idle{0.0}, g_render_idle{0.0};

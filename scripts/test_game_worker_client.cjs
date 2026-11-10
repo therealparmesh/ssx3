@@ -2,7 +2,7 @@ const assert = require('node:assert/strict'), fs = require('node:fs'), vm = requ
 const source = fs.readFileSync(path.join(__dirname, '../web/game-runtime-client.js'), 'utf8');
 async function exercise(userAgent, query, expectedSplit, failureMode, assetUrls) {
   const calls = [], status = { pauseSequence: 0, pauseReady: 0 }, heap = new Uint8Array(new SharedArrayBuffer(256));
-  const ring = new Int32Array(heap.buffer, 32, 4); ring[0] = 4800; ring[1] = 2400;
+  const ring = new Int32Array(heap.buffer, 32, 4); ring[0] = 4800; ring[1] = 2400; ring[2] = 16384;
   let resolveReady, rejectReady, transferred = 0, initialized = 0, cardGeneration = 0, onEvent, onFatal, savedEvents = 0, failures = 0;
   const ready = new Promise((resolve, reject) => { resolveReady = resolve; rejectReady = reject; });
   ready.catch(() => {});
@@ -32,7 +32,14 @@ async function exercise(userAgent, query, expectedSplit, failureMode, assetUrls)
   class MessageChannel {
     constructor() { this.port1 = { closed: 0, close() { ++this.closed; } }; this.port2 = { closed: 0, close() { ++this.closed; } }; ports.push(this); }
   }
-  const context = vm.createContext({ Module, canvas, URL, Uint8Array, Int32Array, Atomics, MessageChannel,
+  let afterAudioLoad = null;
+  const clientAtomics = Object.create(Atomics);
+  clientAtomics.load = (array, index) => {
+    const value = Atomics.load(array, index);
+    if (afterAudioLoad) { const advance = afterAudioLoad; afterAudioLoad = null; advance(); }
+    return value;
+  };
+  const context = vm.createContext({ Module, canvas, URL, Uint8Array, Int32Array, Atomics: clientAtomics, MessageChannel,
     SSX3_ASSET_URLS: assetUrls,
     Worker, ps2WorkerRuntime: { createBridge: (worker, options) => { onEvent = options.onEvent; onFatal = options.onFatal; return bridge; } },
     navigator: { userAgent }, document: { baseURI: 'http://localhost/game/' },
@@ -79,6 +86,19 @@ async function exercise(userAgent, query, expectedSplit, failureMode, assetUrls)
   assert.equal(!!Module._ps2web_card_pending(), false);
   assert.equal(savedEvents, 2);
   ring[0] = 32; ring[1] = -16; assert.equal(Module._ps2web_audio_queued_ms(), 1, 'Audio counters retain uint32 wrap semantics');
+  for (const [read, write, nextRead, nextWrite, maxFrames] of [
+    [2900, 3000, 3100, 3200, 300],
+    [0xffffff00, 0xffffff64, 0x9c, 0x100, 512],
+    [100, 200, 49900, 50000, 16384],
+  ]) {
+    ring[0] = write; ring[1] = read;
+    // The producer and worklet both progress while this observer is stopped
+    // between its counter reads. All real queues in this schedule hold 100 frames.
+    afterAudioLoad = () => { Atomics.store(ring, 0, nextWrite); Atomics.store(ring, 1, nextRead); };
+    const ms = Module._ps2web_audio_queued_ms();
+    assert(ms >= 0 && ms <= maxFrames / 48, 'A preempted observer must report a bounded audio queue');
+    assert.equal(afterAudioLoad, null, 'Concurrent advancement actually exercised');
+  }
   Module._ps2web_pause(1); status.pauseSequence = 1; status.pauseReady = 1;
   assert.equal(Module._ps2web_pause_ready(), 1);
   Module._ps2web_pad(0, 0x4000, 128, 0, 128, 128);

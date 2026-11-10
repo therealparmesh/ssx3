@@ -1,5 +1,7 @@
 // Exercise the actual web pacing functions without a game or browser.
+#include <algorithm>
 #include <atomic>
+#include <cstdint>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -7,7 +9,7 @@
 #include <thread>
 
 using useconds_t = unsigned;
-struct Ring { std::atomic<unsigned> write{5000}, read{0}, active{1}; } g_audio;
+struct Ring { std::atomic<unsigned> write{5000}, read{0}, active{1}; unsigned capacity = 1u << 14; } g_audio;
 std::atomic<bool> g_paused{false};
 std::atomic<unsigned> g_pause_request{0}, g_pause_acknowledged{0}, sleeps{0};
 double g_next_frame = 0;
