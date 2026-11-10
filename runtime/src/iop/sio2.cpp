@@ -20,6 +20,13 @@ namespace ps2::iop::sio2 {
 
 namespace {
 
+#if defined(__EMSCRIPTEN__) && !defined(PS2_DEVELOPER_TOOLS)
+constexpr bool kDiagnostics = false;
+#else
+constexpr bool kDiagnostics = true;
+#endif
+
+
 constexpr std::uint8_t kDigital = 0x41, kAnalog = 0x73, kPressure = 0x79, kConfig = 0xF3;
 
 struct Pad {
@@ -199,7 +206,7 @@ void memory_card(std::size_t at, std::uint32_t out_size) {
         if (n >= 1) put(n - 1, c.term);
     };
     const std::uint8_t cmd = in[1];
-    static const bool trace = std::getenv("PS2_TRACE_MC") != nullptr;
+    static const bool trace = kDiagnostics && std::getenv("PS2_TRACE_MC") != nullptr;
     if (trace) std::fprintf(stderr, "[mc] cmd %02X in %zu out %zu page %zu\n", cmd, in.size(), n, c.address / kPageBytes);
     switch (cmd) {
     case 0x21: case 0x22: case 0x23: {

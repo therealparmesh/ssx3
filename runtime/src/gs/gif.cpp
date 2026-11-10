@@ -262,7 +262,7 @@ void set_path3_masked(bool masked) {
             g_masked_path3_begin = 0;
         }
     }
-    static const bool trace = std::getenv("PS2_TRACE_PATH3") != nullptr;
+    static const bool trace = kDiagnostics && std::getenv("PS2_TRACE_PATH3") != nullptr;
     if (trace) std::fprintf(stderr, "[gif] path3 %s\n", masked ? "masked" : "unmasked");
 }
 

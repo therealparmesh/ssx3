@@ -20,6 +20,13 @@ namespace ps2::ipu {
 
 namespace {
 
+#if defined(__EMSCRIPTEN__) && !defined(PS2_DEVELOPER_TOOLS)
+constexpr bool kDiagnostics = false;
+#else
+constexpr bool kDiagnostics = true;
+#endif
+
+
 using namespace tables;
 
 struct NeedData {};
@@ -667,7 +674,7 @@ void write32(std::uint32_t a, std::uint32_t v) {
         g_first = true;
         g_count = v & 0x7FFu;
         step();
-        {
+        if constexpr (kDiagnostics) {
             static const char *trace = std::getenv("PS2_TRACE_IPU");
             static std::uint64_t traced = 0, from = trace ? std::strtoull(trace, nullptr, 10) : 0;
             if (trace && ++traced >= from && traced < from + 200000)

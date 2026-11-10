@@ -21,6 +21,13 @@ namespace ps2::kernel {
 
 namespace {
 
+#if defined(__EMSCRIPTEN__) && !defined(PS2_DEVELOPER_TOOLS)
+constexpr bool kDiagnostics = false;
+#else
+constexpr bool kDiagnostics = true;
+#endif
+
+
 enum Status { kRun = 1, kReady = 2, kWait = 4, kSuspend = 8, kWaitSuspend = 12, kDormant = 16 };
 enum WaitType { kWaitNone, kWaitSleep, kWaitSema };
 
@@ -212,7 +219,7 @@ void run_intc(Cpu &c, unsigned cause) {
 
 void run_dmac(Cpu &c, unsigned channel) {
     hw::dmac_ack(channel);
-    static const bool trace = std::getenv("PS2_TRACE_DMA") != nullptr;
+    static const bool trace = kDiagnostics && std::getenv("PS2_TRACE_DMA") != nullptr;
     if (trace) std::fprintf(stderr, "[dmac] interrupt ch%u thread %d\n", channel, g_current);
     const std::vector<Handler> handlers = g_dmac_handlers;
     for (const Handler &h : handlers) {

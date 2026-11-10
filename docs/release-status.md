@@ -50,6 +50,10 @@ non-affiliation notice; that notice does not grant rights to game assets.
 - Production Web builds omit machine-snapshot loading/saving. Native and
   developer builds retain it; career memory-card saves remain. The verified cut
   is 316,275 raw Wasm bytes and 38,516 gzip bytes, without an established FPS gain.
+- Production Web builds also omit the remaining PATH3, DMA-interrupt,
+  memory-card and IPU trace switches. Native/developer object code is identical;
+  the verified cut is 1,231 raw Wasm bytes and 272 gzip bytes. This is code cleanup,
+  not an established playback or M1 improvement.
 - Normalized SIMD VU arithmetic, guarded register-only VU0 compilation and
   synchronous Asyncify exemptions are retained. GPU submission/readback and
   renderer waits still suspend. Exempt preparation paths must reject attempted
