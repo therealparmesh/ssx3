@@ -86,7 +86,40 @@ void upper_arithmetic() {
     assert(cases==106496);std::printf("UPPER %u interpreted/scalar arithmetic outcomes\n",cases);
 }
 
+// Upper decoding must track upper-word changes while lower execution reads
+// fresh immediates and branches, including at the microcode wrap boundary.
+void cache_word_changes(){
+    unsigned cases=0;
+    for(unsigned unit:{0u,1u}){
+        auto&r=ps2::vu::regs(unit);auto*code=unit?ps2::g_vu1_code:ps2::g_vu0_code;
+        const unsigned size=unit?16384u:4096u,mask=size-1;
+        for(unsigned pc:{0u,size-8}){
+            std::memset(code,0,size);std::memset(&r,0,sizeof r);r.vf[0].w[3]=0x3f800000;
+            put(unit,pc,0,0xc0000000u|upper_nop);put(unit,(pc+8)&mask,nop);ps2::vu::code_changed(unit);
+            for(auto value:{0u,0xa5a55a5au}){
+                put(unit,pc,value,0xc0000000u|upper_nop);ps2::vu::run_fast(unit,pc);
+                assert(r.i==value&&r.tpc==((pc+16)&mask));++cases;
+            }
+            for(unsigned lane=0;lane<4;++lane){r.vf[1].w[lane]=0x3f800000;r.vf[2].w[lane]=0x40000000;}
+            put(unit,pc,0,0xc0000000u|(0xfu<<21)|(2u<<16)|(1u<<11)|(3u<<6)|0x28u);
+            ps2::vu::run_fast(unit,pc);
+            for(auto value:r.vf[3].w)assert(value==0x40400000);
+            ++cases;
+        }
+        std::memset(code,0,size);
+        put(unit,8,(8u<<25)|(2u<<16)|(2u<<11)|1u);put(unit,16,(0x29u<<25)|(1u<<11)|0x7fdu);
+        put(unit,24,nop);put(unit,32,nop,upper_nop|end);put(unit,40,nop);ps2::vu::code_changed(unit);
+        for(unsigned step:{1u,4u}){
+            put(unit,0,(9u<<25)|(1u<<16)|(1u<<11)|step);
+            std::memset(&r,0,sizeof r);r.vf[0].w[3]=0x3f800000;r.vi[1]=64;
+            ps2::vu::run_fast(unit,0);assert(r.vi[1]==0&&r.vi[2]==64/step&&r.tpc==48);++cases;
+        }
+    }
+    assert(cases==16);std::printf("CACHE_WORD %u upper/lower mutation and wrap outcomes\n",cases);
+}
+
 void fixtures(){
+    cache_word_changes();
     upper_arithmetic();
     setenv("PS2_VU_EXACT","1",1);
     for(unsigned unit:{0u,1u})for(unsigned test=0;test<4;++test){

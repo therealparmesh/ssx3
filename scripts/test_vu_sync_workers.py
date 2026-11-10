@@ -45,6 +45,7 @@ with tempfile.TemporaryDirectory(prefix='ps2-vu-sync-') as directory:
         result = subprocess.run(['node', str(target)], capture_output=True, text=True, timeout=30)
         assert result.returncode == 0 and not result.stderr, result.stdout + result.stderr
         assert 'UPPER 106496 interpreted/scalar arithmetic outcomes' in result.stdout, result.stdout
+        assert 'CACHE_WORD 16 upper/lower mutation and wrap outcomes' in result.stdout, result.stdout
         assert result.stdout.count('STATE ') == 8 and 'PASS: synchronous VU0/VU1' in result.stdout, result.stdout
         if reference is None:
             reference = result.stdout

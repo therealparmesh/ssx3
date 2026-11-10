@@ -234,7 +234,7 @@ enum UpperKind : std::uint8_t { kNop, kAdd, kSub, kMadd, kMsub, kMax, kMin, kMul
 enum UpperSource : std::uint8_t { kVec, kBc, kQ, kI };
 
 struct Decoded {
-    std::uint32_t lo = 0, hi = 0;
+    std::uint32_t hi = 0;
     bool valid = false;
     UpperKind kind = kNop;
     UpperSource source = kVec;
@@ -246,9 +246,8 @@ Decoded g_decoded[2][2048];
 bool g_flags_used[2] = {true, true};
 bool g_scan[2] = {true, true};
 
-Decoded decode_upper(std::uint32_t lo, std::uint32_t hi) {
+Decoded decode_upper(std::uint32_t hi) {
     Decoded d;
-    d.lo = lo;
     d.hi = hi;
     d.valid = true;
     d.dest = static_cast<std::uint8_t>((hi >> 21) & 15u);
@@ -1051,8 +1050,8 @@ void run_fast(int n, std::uint32_t address) {
         std::memcpy(&lo, u.code + pc, 4);
         std::memcpy(&hi, u.code + pc + 4, 4);
         Decoded &d = cache[pc >> 3];
-        if (!d.valid || d.lo != lo || d.hi != hi) {
-            d = decode_upper(lo, hi);
+        if (!d.valid || d.hi != hi) {
+            d = decode_upper(hi);
             if (g_scan[n]) scan_flags(n, u.code, u.code_mask + 1);
         }
         const std::uint32_t current = pc;

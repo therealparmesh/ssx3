@@ -57,6 +57,9 @@ non-affiliation notice; that notice does not grant rights to game assets.
 - Production Web builds omit IPU statistics counters and their printer; native
   and developer objects remain identical. This removes 2,159 raw Wasm bytes
   and 269 gzip bytes without an established playback improvement.
+- Upper-instruction decode caches omit an unused lower-word key, freeing 16 KiB
+  within the existing Wasm memory reservation. Lower words still execute afresh;
+  full-code compiled-program validation remains. No FPS gain is established.
 - Normalized SIMD VU arithmetic, guarded register-only VU0 compilation and
   synchronous Asyncify exemptions are retained. GPU submission/readback and
   renderer waits still suspend. Exempt preparation paths must reject attempted
