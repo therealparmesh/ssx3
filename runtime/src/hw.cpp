@@ -31,12 +31,17 @@ constexpr std::uint32_t kDmacStat = 0x1000E010u;
 std::uint32_t g_intc_stat = 0, g_intc_mask = 0, g_intc_latched = 0;
 std::uint32_t g_dmac_stat = 0;
 std::map<std::uint32_t, std::uint64_t> g_regs;
+#if !defined(__EMSCRIPTEN__) || defined(PS2_DEVELOPER_TOOLS)
 std::set<std::uint32_t> g_reported;
+#endif
 std::uint32_t g_crt[3] = {};
 
 void report(const char *what, std::uint32_t a, std::uint64_t v) {
+    // Keep porting traces and their per-address allocations out of browser play.
+#if !defined(__EMSCRIPTEN__) || defined(PS2_DEVELOPER_TOOLS)
     if (g_options.trace_io || g_reported.insert(a).second)
         std::fprintf(stderr, "[io] %s 0x%08X = 0x%llX (pc 0x%08X)\n", what, a, static_cast<unsigned long long>(v), g_cpu.pc);
+#endif
 }
 
 struct Timer {
