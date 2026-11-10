@@ -22,6 +22,14 @@ namespace ps2::dmac {
 
 namespace {
 
+// DMA traces and launch counters are porting diagnostics. Keep their checks
+// out of the production browser transfer and register-read paths.
+#if !defined(__EMSCRIPTEN__) || defined(PS2_DEVELOPER_TOOLS)
+constexpr bool kDiagnostics = true;
+#else
+constexpr bool kDiagnostics = false;
+#endif
+
 struct Channel {
     std::uint32_t chcr = 0, madr = 0, qwc = 0, tadr = 0, asr[2] = {}, sadr = 0;
     bool paused = false, pause_end = false, tag_end = false;
@@ -103,7 +111,7 @@ void run_chain(int ch);
 
 void finish(int ch) {
     Channel &c = g_ch[ch];
-    static const bool trace = std::getenv("PS2_TRACE_DMA") != nullptr;
+    static const bool trace = kDiagnostics && std::getenv("PS2_TRACE_DMA") != nullptr;
     if (trace && ch <= 4) std::fprintf(stderr, "[dma] ch%d done chcr 0x%08X tadr 0x%08X madr 0x%08X\n", ch, c.chcr, c.tadr, c.madr);
     c.chcr &= ~0x100u;
     hw::dmac_raise(static_cast<unsigned>(ch));
@@ -262,8 +270,8 @@ void run_chain(int ch) {
             c.tadr = ring(c.tadr);
         }
         c.madr = data;
-        if (ch == 2 && g_starts[2] <= 2) std::fprintf(stderr, "[dma] gif tag id %u qwc %u addr 0x%08X data 0x%08X\n", id, qwc, addr_full, data);
-        static const bool trace_tags = std::getenv("PS2_TRACE_DMA1") != nullptr;
+        if (kDiagnostics && ch == 2 && g_starts[2] <= 2) std::fprintf(stderr, "[dma] gif tag id %u qwc %u addr 0x%08X data 0x%08X\n", id, qwc, addr_full, data);
+        static const bool trace_tags = kDiagnostics && std::getenv("PS2_TRACE_DMA1") != nullptr;
         if (trace_tags && ch == 1) std::fprintf(stderr, "[dma] ch1 tag at 0x%08X id %u qwc %u irq %d addr 0x%08X next 0x%08X\n", tag_at, id, qwc, irq ? 1 : 0, addr_full, c.tadr);
         if (mfifo && (id == 1 || id == 7)) {
             deliver_ring(ch, data, qwc);
@@ -286,8 +294,8 @@ void start(int ch) {
     Channel &c = g_ch[ch];
     c.paused = false;
     c.tag_end = c.qwc && chain_ends_after_current(c);
-    ++g_starts[ch];
-    static const bool trace = std::getenv("PS2_TRACE_DMA") != nullptr;
+    if constexpr (kDiagnostics) ++g_starts[ch];
+    static const bool trace = kDiagnostics && std::getenv("PS2_TRACE_DMA") != nullptr;
     if (trace) std::fprintf(stderr, "[dma] ch%d chcr 0x%08X madr 0x%08X qwc %u tadr 0x%08X thread %d%s\n", ch, c.chcr, c.madr, c.qwc, c.tadr,
                             kernel::current_thread(), kernel::in_handler() ? " (handler)" : "");
     if (ch == 5 || ch == 6 || ch == 7) {
@@ -344,7 +352,7 @@ bool ipu_pull(std::uint8_t *qword) {
         default: c.tag_end = true; break;
         }
         if (tie && irq) c.tag_end = true;
-        static const bool trace = std::getenv("PS2_TRACE_DMA") != nullptr;
+        static const bool trace = kDiagnostics && std::getenv("PS2_TRACE_DMA") != nullptr;
         if (trace) std::fprintf(stderr, "[dma] ch4 tag id %u qwc %u addr 0x%08X data 0x%08X next 0x%08X end %d\n", id, qwc, addr, data, c.tadr, c.tag_end);
         c.madr = data;
         c.qwc = qwc;
@@ -376,6 +384,7 @@ void reset() {
 }
 
 void stats() {
+    if constexpr (!kDiagnostics) return;
     std::fprintf(stderr, "[dma] starts:");
     for (int ch = 0; ch < 10; ++ch) std::fprintf(stderr, " ch%d=%llu", ch, static_cast<unsigned long long>(g_starts[ch]));
     std::fprintf(stderr, "\n");
@@ -396,7 +405,7 @@ std::uint32_t read(std::uint32_t a) {
     for (int ch = 0; ch < 10; ++ch) {
         if (a < kBase[ch] || a >= kBase[ch] + 0x100u) continue;
         const Channel &c = g_ch[ch];
-        static const bool trace = std::getenv("PS2_TRACE_DMA") != nullptr;
+        static const bool trace = kDiagnostics && std::getenv("PS2_TRACE_DMA") != nullptr;
         if (trace && ch == 4)
             std::fprintf(stderr, "[dma] ch4 read 0x%02X chcr 0x%08X madr 0x%08X qwc %u tadr 0x%08X\n", a - kBase[ch], c.chcr, c.madr, c.qwc, c.tadr);
         switch (a - kBase[ch]) {
