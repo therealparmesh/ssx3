@@ -44,6 +44,13 @@ namespace {
 
 constexpr std::int64_t kMaxSlice = 20000;
 
+// Whole-machine snapshots are porting tools. Browser career saves use SIO2.
+#if !defined(__EMSCRIPTEN__) || defined(PS2_DEVELOPER_TOOLS)
+constexpr bool kMachineSnapshots = true;
+#else
+constexpr bool kMachineSnapshots = false;
+#endif
+
 struct Event {
     int id;
     std::uint64_t at;
@@ -185,7 +192,7 @@ void vblank() {
     schedule(hw::kEventVblankEnd + 100, now() + hblank_cycles() * 22u, [] { iop::vblank(false); });
     kernel::on_vblank_start();
     if (g_options.max_frames && g_frames >= g_options.max_frames) halt("frame limit reached");
-    if (g_options.save_state_frame && g_frames == g_options.save_state_frame) g_state_request = true;
+    if (kMachineSnapshots && g_options.save_state_frame && g_frames == g_options.save_state_frame) g_state_request = true;
     schedule(hw::kEventVblank, now() + frame_cycles(), vblank);
 }
 
@@ -250,7 +257,7 @@ std::uint64_t scheduled_at(int event) {
 bool preempt(Cpu &c) {
     run_due_events();
     refill(c);
-    return g_halted || g_state_request || kernel::must_unwind();
+    return g_halted || (kMachineSnapshots && g_state_request) || kernel::must_unwind();
 }
 
 void halt(const std::string &reason) {
@@ -451,7 +458,7 @@ int run() {
     Cpu &c = g_cpu;
     if (!g_resumed) set_budget(c, kMaxSlice);
     while (!g_halted) {
-        if (g_state_request) {
+        if (kMachineSnapshots && g_state_request) {
             g_state_request = false;
             save_state(g_options.save_state_path);
         }

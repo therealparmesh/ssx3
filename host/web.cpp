@@ -119,7 +119,9 @@ EM_JS(int, ps2web_save_program, (const char *name, const std::uint8_t *code, int
 #endif
 
 EM_JS(double, ps2web_disc_size, (), { return Module.discSize || 0; });
+#ifdef PS2_DEVELOPER_TOOLS
 EM_JS(char *, ps2web_state_url, (), { return Module.stateUrl ? stringToNewUTF8(new URL(Module.stateUrl, location.href).href) : 0; });
+#endif
 EM_JS(double, ps2web_url_size, (const char *url), {
     try {
         const xhr = new XMLHttpRequest();
@@ -334,7 +336,9 @@ std::atomic<std::uint32_t> g_disc_wait_active{0};
 std::atomic<double> g_disc_wait_started{0.0}, g_disc_wait_ended{0.0};
 std::uint64_t g_disc_size = 0, g_use_clock = 0, g_last_chunk = ~0ull, g_run = 0;
 char *g_disc_url = nullptr;
+#ifdef PS2_DEVELOPER_TOOLS
 char *g_state_url = nullptr;
+#endif
 
 void dispatch_fetch(Slot &slot) {
     std::uint32_t expected = kWanted;
@@ -635,6 +639,7 @@ void *emulate(void *data) {
     std::remove("/game/patches.txt");
 #endif
     ps2::boot(entry, launch.args);
+#ifdef PS2_DEVELOPER_TOOLS
     if (g_state_url) {
         const double size = ps2web_url_size(g_state_url);
         std::vector<std::uint8_t> data(static_cast<std::size_t>(size));
@@ -643,6 +648,7 @@ void *emulate(void *data) {
             return nullptr;
         }
     }
+#endif
     ps2::run();
     MAIN_THREAD_ASYNC_EM_ASM({
         if (typeof Module.onHalt === 'function')
@@ -757,7 +763,9 @@ int main(int argc, char **argv) {
     }
     g_disc_size = static_cast<std::uint64_t>(ps2web_disc_size());
     g_disc_url = ps2web_disc_url();
+#ifdef PS2_DEVELOPER_TOOLS
     g_state_url = ps2web_state_url();
+#endif
     ps2::g_options.fast_boot = EM_ASM_INT({ return Module.fastBoot ? 1 : 0; }) != 0;
     ps2::g_options.full_visual_effects = EM_ASM_INT({ return Module.fullEffects ? 1 : 0; }) != 0;
     ps2::g_options.on_vblank = on_vblank;

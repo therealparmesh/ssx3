@@ -47,6 +47,9 @@ non-affiliation notice; that notice does not grant rights to game assets.
   diagnostics remove temporary storage or code while retaining developer tools.
 - Swizzle upload tables are built in one allocation with identical pixel-address
   words. This startup cleanup does not establish a sustained FPS gain.
+- Production Web builds omit machine-snapshot loading/saving. Native and
+  developer builds retain it; career memory-card saves remain. The verified cut
+  is 316,275 raw Wasm bytes and 38,516 gzip bytes, without an established FPS gain.
 - Normalized SIMD VU arithmetic, guarded register-only VU0 compilation and
   synchronous Asyncify exemptions are retained. GPU submission/readback and
   renderer waits still suspend. Exempt preparation paths must reject attempted
