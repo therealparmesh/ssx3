@@ -392,7 +392,7 @@ bool atomic(F &&body) {
         body();
         return true;
     } catch (const NeedData &) {
-        ++g_stalls;
+        if constexpr (kDiagnostics) ++g_stalls;
         g_bit = bit;
         std::memcpy(g_dc, dc, sizeof dc);
         g_out.resize(out);
@@ -492,7 +492,7 @@ bool run_command() {
     }
     case kVdec: {
         const auto skipped = cmd & 0x3Fu;
-        if (!have(skipped)) { ++g_stalls; return false; }
+        if (!have(skipped)) { if constexpr (kDiagnostics) ++g_stalls; return false; }
         const Lookup *table = nullptr;
         switch ((cmd >> 26) & 3u) {
         case 0: table = &tables().mbai; break;
@@ -512,14 +512,14 @@ bool run_command() {
         // This avoids an exception-catching lambda for every VDEC command.
         have(skipped + table->bits);
         const auto avail = available();
-        if (avail < skipped) { ++g_stalls; return false; }
+        if (avail < skipped) { if constexpr (kDiagnostics) ++g_stalls; return false; }
         const Entry &entry = table->entries[bits_at(g_bit + skipped, table->bits)];
         if (!entry.length) {
-            if (avail - skipped < table->bits) { ++g_stalls; return false; }
+            if (avail - skipped < table->bits) { if constexpr (kDiagnostics) ++g_stalls; return false; }
             g_bit += skipped;
             throw BadCode{};
         }
-        if (entry.length > avail - skipped) { ++g_stalls; return false; }
+        if (entry.length > avail - skipped) { if constexpr (kDiagnostics) ++g_stalls; return false; }
         g_bit += skipped + entry.length;
         g_result = entry.value;
         commit();
@@ -527,7 +527,7 @@ bool run_command() {
     }
     case kFdec: {
         const auto skipped = cmd & 0x3Fu;
-        if (!have(skipped + 32)) { ++g_stalls; return false; }
+        if (!have(skipped + 32)) { if constexpr (kDiagnostics) ++g_stalls; return false; }
         g_bit += skipped;
         g_result = bits_at(g_bit, 32);
         commit();
@@ -581,7 +581,7 @@ bool run_command() {
 void drain() {
     while (g_out_pos + 16 <= g_out.size() && dmac::ipu_push(g_out.data() + g_out_pos)) {
         g_out_pos += 16;
-        ++g_out_qwords;
+        if constexpr (kDiagnostics) ++g_out_qwords;
     }
     if (g_out_pos == g_out.size()) {
         g_out.clear();
@@ -665,7 +665,7 @@ void write32(std::uint32_t a, std::uint32_t v) {
         g_macroblock.valid = false;
         g_ctrl &= ~(kEcd | kScd);
         g_starved = false;
-        ++g_commands[v >> 28];
+        if constexpr (kDiagnostics) ++g_commands[v >> 28];
         g_command = v;
         g_last = static_cast<int>(v >> 28);
         g_busy = g_decoding = g_interrupt = true;
@@ -722,6 +722,7 @@ void read_fifo(std::uint8_t *qword) {
 void dma_started(int) { step(); }
 
 void stats() {
+    if constexpr (!kDiagnostics) return;
     std::fprintf(stderr, "[ipu] commands:");
     for (int i = 0; i < 16; ++i)
         if (g_commands[i]) std::fprintf(stderr, " %X:%llu", i, static_cast<unsigned long long>(g_commands[i]));

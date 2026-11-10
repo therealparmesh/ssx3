@@ -54,6 +54,9 @@ non-affiliation notice; that notice does not grant rights to game assets.
   memory-card and IPU trace switches. Native/developer object code is identical;
   the verified cut is 1,231 raw Wasm bytes and 272 gzip bytes. This is code cleanup,
   not an established playback or M1 improvement.
+- Production Web builds omit IPU statistics counters and their printer; native
+  and developer objects remain identical. This removes 2,159 raw Wasm bytes
+  and 269 gzip bytes without an established playback improvement.
 - Normalized SIMD VU arithmetic, guarded register-only VU0 compilation and
   synchronous Asyncify exemptions are retained. GPU submission/readback and
   renderer waits still suspend. Exempt preparation paths must reject attempted
