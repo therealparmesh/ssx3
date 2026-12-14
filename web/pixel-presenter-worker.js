@@ -147,7 +147,7 @@ importScripts('./frame-clock.js');
           fragment: { module: shader, entryPoint: 'fs', targets: [{ format }] }, primitive: { topology: 'triangle-list' } });
         sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
         running = true; requestAnimationFrame(present);
-        send({ type: 'ready', version: VERSION, notifyFrames: prepareUploads });
+        send({ type: 'ready', version: VERSION, notifyFrames: prepareUploads, wakeOnEmpty: true });
       } else if (message?.type === 'frame' && !stopped) {
         if (!Number.isInteger(message.id) || message.id < 0 || message.id >= COUNT ||
             !Number.isInteger(message.sequence) || message.sequence < 0 || message.sequence > 0xFFFFFFFF ||

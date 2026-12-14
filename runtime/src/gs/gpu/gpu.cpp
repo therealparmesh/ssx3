@@ -75,7 +75,12 @@ EM_JS(void, ps2_webgpu_queue_frame,
         const context = canvas.getContext('webgpu');
         const layout = pipeline.getBindGroupLayout(0);
         Module.surfaceFrames = [];
-        Module.surfaceFree = Array.from({ length: 3 }, () => {
+        Module.surfaceFree = [{}, {}, {}];
+        // Four field addresses rotate through the scratch buffer. Keep the
+        // display bindings on that cycle, independent of the three queued
+        // frames. Check all inputs even after a dropped frame or resize.
+        let slot = 0;
+        const fields = Array.from({ length: 4 }, () => {
             const uniform = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
             const group = device.createBindGroup({ layout, entries: [
                 { binding: 0, resource: { buffer: pixels } },
@@ -83,6 +88,9 @@ EM_JS(void, ps2_webgpu_queue_frame,
             ] });
             return { uniform, group, params: new Uint32Array(8) };
         });
+        const attachment = { view: null, loadOp: 'clear', storeOp: 'store',
+            clearValue: { r: 0, g: 0, b: 0, a: 1 } };
+        const descriptor = { colorAttachments: [attachment] };
         Module.surfacePrimed = false;
         const clock = Module.surfaceClock = ps2webFrameClock();
         const present = (now) => {
@@ -95,23 +103,30 @@ EM_JS(void, ps2_webgpu_queue_frame,
                         const across = frame.wide ? 16 : 4, down = frame.wide ? 9 : 3;
                         const scale = Math.min(canvas.width / across, canvas.height / down);
                         const w = scale * across, h = scale * down;
-                        frame.params[0] = frame.width;
-                        frame.params[1] = frame.height;
-                        frame.params[2] = frame.current;
-                        frame.params[3] = frame.previous;
-                        frame.params[4] = frame.blend;
-                        frame.params[5] = Math.floor(w);
-                        frame.params[6] = Math.floor(h);
-                        queue.writeBuffer(frame.uniform, 0, frame.params);
+                        const field = fields[slot];
+                        slot = (slot + 1) & 3;
+                        const p = field.params, vw = Math.floor(w), vh = Math.floor(h);
+                        if (p[0] !== frame.width || p[1] !== frame.height || p[2] !== frame.current ||
+                            p[3] !== frame.previous || p[4] !== frame.blend || p[5] !== vw || p[6] !== vh) {
+                            p[0] = frame.width; p[1] = frame.height;
+                            p[2] = frame.current; p[3] = frame.previous; p[4] = frame.blend;
+                            p[5] = vw; p[6] = vh;
+                            queue.writeBuffer(field.uniform, 0, p);
+                        }
+                        const target = context.getCurrentTexture();
+                        if (!field.bundles) {
+                            const bundle = device.createRenderBundleEncoder({ colorFormats: [target.format] });
+                            bundle.setPipeline(pipeline);
+                            bundle.setBindGroup(0, field.group);
+                            bundle.draw(3);
+                            field.bundles = [bundle.finish()];
+                        }
                         const encoder = device.createCommandEncoder();
-                        const pass = encoder.beginRenderPass({ colorAttachments: [{
-                            view: context.getCurrentTexture().createView(),
-                            loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 },
-                        }] });
-                        pass.setPipeline(pipeline);
-                        pass.setBindGroup(0, frame.group);
+                        attachment.view = target.createView();
+                        let pass;
+                        try { pass = encoder.beginRenderPass(descriptor); } finally { attachment.view = null; }
                         pass.setViewport((canvas.width - w) / 2, (canvas.height - h) / 2, w, h, 0, 1);
-                        pass.draw(3);
+                        pass.executeBundles(field.bundles);
                         pass.end();
                         ps2webSubmitCommand(queue, encoder.finish());
                         Module.surfacePresentedAt = performance.now();

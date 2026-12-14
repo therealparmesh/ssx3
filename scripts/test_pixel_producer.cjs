@@ -19,6 +19,27 @@ class Worker {
     assert.equal(nativeWorker.messages.at(-1).buffer, undefined, 'Native frames must not grow a slot');
   }
   native.close();
+  {
+    const pool = create({ Worker, url: 'presenter.js', canvas: {}, slotBytes: 4 });
+    const w = Worker.last, state = new Int32Array(w.messages.shift().slotState);
+    w.emit({ type: 'ready', version: VERSION, notifyFrames: true, wakeOnEmpty: true });
+    await pool.ready;
+    const publish = () => pool.publish(new Uint8Array(4), 1, 1, false);
+    publish(); publish();
+    assert.equal(w.messages.length, 1, 'The first ready slot wakes the presenter');
+    const first = pool.frames[0], second = pool.frames[1], stride = state.length / 3;
+    Atomics.store(state, first.id * stride, 2);
+    Atomics.store(state, second.id * stride, 0);
+    publish();
+    assert.equal(w.messages.length, 1, 'A pinned upload schedules the next scan');
+    pool.publish(new Uint8Array(8), 2, 1, false);
+    assert.equal(w.messages.length, 2);
+    assert.equal(w.messages.at(-1).buffer.byteLength, 8, 'Resizes always notify');
+    for (const slot of pool.frames) Atomics.store(state, slot.id * stride, 0);
+    publish();
+    assert.equal(w.messages.length, 3, 'A drained queue wakes again before release events arrive');
+    pool.close();
+  }
   const mixed = create({ Worker, url: 'old-presenter.js', canvas: {} });
   Worker.last.emit({ type: 'ready', version: VERSION - 1 });
   await assert.rejects(mixed.ready, /version mismatch/);

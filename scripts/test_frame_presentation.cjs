@@ -21,7 +21,7 @@ function makePresenter(kind) {
   assert(start > declaration);
   const body = source.slice(start, source.indexOf('\n});', start));
   const presented = [], callbacks = [], canvases = [];
-  let now = -1, wallNow = -1, notified = 0, uniforms = 0, params;
+  let now = -1, wallNow = -1, notified = 0, uniforms = 0, writes = 0, bundles = 0, params;
   const record = (value, width, height) => presented.push({ value, width, height, time: now });
   class ImageData {
     constructor(width, height) { this.width = width; this.height = height; this.data = new Uint8ClampedArray(width * height * 4); }
@@ -35,13 +35,29 @@ function makePresenter(kind) {
     getContext() { return this.context; }
   }
   const copy = { fillRect() {}, drawImage(source) { record(source.pixel, source.width, source.height); } };
-  const surface = { getCurrentTexture: () => ({ createView: () => ({}) }) };
-  const pass = { setPipeline() {}, setBindGroup() {}, setViewport() {}, draw() {}, end() {} };
+  const surface = { getCurrentTexture: () => ({ format: 'bgra8unorm', createView: () => ({}) }) };
+  const pass = {
+    setViewport() {}, end() {},
+    executeBundles(list) { assert.equal(list.length, 1); params = list[0].data; },
+  };
   const device = {
-    createBuffer: () => (++uniforms, {}), createBindGroup: () => ({}),
+    createBuffer: () => (++uniforms, {}),
+    createBindGroup: ({ entries }) => entries[1].resource.buffer,
+    createRenderBundleEncoder({ colorFormats }) {
+      assert.equal(colorFormats[0], 'bgra8unorm');
+      let group;
+      return {
+        setPipeline() {}, setBindGroup(index, value) { group = value; },
+        draw(count) { assert.equal(count, 3); },
+        finish() { ++bundles; return group; },
+      };
+    },
     createCommandEncoder: () => ({ beginRenderPass: () => pass, finish: () => ({}) }),
   };
-  const queue = { writeBuffer: (buffer, offset, data) => { params = [...data]; }, submit: () => record(params[2], params[0], params[1]) };
+  const queue = {
+    writeBuffer(buffer, offset, data) { ++writes; buffer.data = [...data]; },
+    submit() { record(params[2], params[0], params[1]); },
+  };
   const objects = [device, queue, { getBindGroupLayout: () => ({}) }, {}];
   const Module = { canvas: { width: 8, height: 6, getContext: name => name === 'webgpu' ? surface : copy },
     paused: false, failed: false, onPresent: () => ++notified };
@@ -69,10 +85,34 @@ function makePresenter(kind) {
       assert.equal(callbacks.length, 1, 'Exactly one presentation callback is scheduled');
       assert.equal(notified, presented.length, 'Only real image submissions notify onPresent');
       assert.equal(ready().length + free().length, 3, 'The presentation pool never grows');
-      if (gpu) assert.equal(uniforms, 3, 'GPU uniform buffers are allocated only once');
+      if (gpu) assert.equal(uniforms, 4, 'GPU uniform buffers are allocated only once');
     },
     sourceCanvases: () => canvases.length,
+    resources: () => ({ writes, bundles, params }),
+    resize(w, h) { Module.canvas.width = w; Module.canvas.height = h; },
   };
+}
+
+// The fourth field reuses the first binding on the next cycle. The
+// queue length and presentation count need not stay in phase with it.
+{
+  const p = makePresenter('surface');
+  p.produce(1);
+  for (let i = 0; i < 20; ++i) {
+    p.produce((i + 1) % 4 + 1);
+    p.refresh(i * 1000 / 60);
+    assert.equal(p.presented.at(-1).value, i % 4 + 1);
+  }
+  assert.equal(p.resources().writes, 4);
+  assert.equal(p.resources().bundles, 4);
+  p.resize(16, 12);
+  p.produce(99);
+  p.refresh(20 * 1000 / 60);
+  assert.deepEqual(p.resources().params.slice(5, 7), [16, 12]);
+  p.refresh(21 * 1000 / 60);
+  assert.equal(p.presented.at(-1).value, 99);
+  assert.equal(p.resources().writes, 6);
+  assert.equal(p.resources().bundles, 4);
 }
 
 for (const kind of ['copy', 'surface', 'worker-clock']) {

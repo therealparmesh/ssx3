@@ -15,7 +15,7 @@
       bytes: new Uint8Array(new SharedArrayBuffer(options.slotBytes || 1024 * 1024)), sequence: 0, bufferVersion: 0 }));
     const frames = [], free = slots.slice();
     let closed = false, failed = false, initialized = false, lastShown = 0, refresh = 1000 / 60, resolveReady, rejectReady;
-    let replacements = 0, publicationOrder = 0, notifyFrames = true;
+    let replacements = 0, publicationOrder = 0, notifyFrames = true, wakeOnEmpty = false;
     const ready = new Promise((resolve, reject) => { resolveReady = resolve; rejectReady = reject; });
     ready.catch(() => {});
     function failure(error) {
@@ -32,6 +32,7 @@
         if (message.version !== VERSION) { failure(new Error('Presenter version mismatch.')); return; }
         if (initialized) return;
         notifyFrames = message.notifyFrames !== false;
+        wakeOnEmpty = message.wakeOnEmpty === true;
         initialized = true; resolveReady();
       } else if (message.type === 'failure') {
         failure(new Error(message.error || 'The presenter could not continue.'));
@@ -115,6 +116,17 @@
         // The presenter reads READY slots at refresh. Only early uploads
         // need a wake for every frame. Older workers keep their notifications.
         if (!buffer && !notifyFrames) return;
+        // The presenter prepares the next upload after every draw. Once a
+        // slot is published, any older queued or pinned slot guarantees
+        // another scan. Check after READY so the last release cannot race
+        // past us and leave an empty presenter asleep.
+        if (!buffer && wakeOnEmpty) {
+          for (let i = 0; i < COUNT; ++i) {
+            if (i === frame.id) continue;
+            const status = Atomics.load(state, i * WORDS);
+            if (status === READY || status === READING) return;
+          }
+        }
         // A larger backing store travels with its generation. The consumer
         // cannot pin that generation before receiving the matching metadata.
         worker.postMessage({ type: 'frame', id: frame.id, sequence: frame.sequence,

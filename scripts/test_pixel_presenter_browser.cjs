@@ -139,10 +139,15 @@ async function verify(page, label, frame, width = 129, height = 97) {
   await publish(first);await waitShown(7);await verify(page,'height-only-resize',first,160,91);
   await page.evaluate(() => {producer.resize(161,91);canvas.style.width='161px';});
   await publish(first);await waitShown(8);await verify(page,'width-only-resize',first,161,91);
+  // Hold consumption while publishing so a refresh cannot split the burst
+  // into separate empty-to-ready transitions.
+  await page.evaluate(() => producer.pause(true));
+  await sleep(60);
   await page.evaluate(() => {
     holdFrames=true;
     for(const color of [[255,0,0],[0,255,0],[0,0,255]])send(1,1,false,color);
   });
+  await page.evaluate(() => producer.pause(false));
   await waitShown(11);
   const notifications = await page.evaluate(() => heldFrames.length);
   const blue={width:1,height:1,wide:false,solid:[0,0,255]};
@@ -166,8 +171,8 @@ async function verify(page, label, frame, width = 129, height = 97) {
     await verify(page, 'wasm-offset-' + offset, {width: 64, height: 1, wide: false, solid}, 161, 91);
   }
   const stats = await page.evaluate(() => new Promise(resolve => { function receive(event) { if (!event.data?.qaStats) return; fixtureWorker.removeEventListener('message', receive); resolve(event.data.qaStats); } fixtureWorker.addEventListener('message', receive); fixtureWorker.postMessage({ qa: 'stats' }); }));
-  assert.equal(notifications, kind === 'firefox' || stats.priority ? 3 : 0,
-    'The preparation path sends one notification per same-size image');
+  assert.equal(notifications, kind === 'firefox' || stats.priority ? 1 : 0,
+    'One wake covers the whole queue of same-size images');
   if (kind === 'firefox') {
     assert.equal(stats.bufferWrites, 0, 'Firefox retains its prepared texture-upload path');
     assert.equal(stats.textureWrites, 14, 'Every Firefox frame must upload its pixels');

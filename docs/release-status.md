@@ -70,6 +70,35 @@ non-affiliation notice; that notice does not grant rights to game assets.
   layouts and cache-collision behavior. Smaller code alone cannot justify losing
   acceleration or changing these rules.
 
+## WebGPU presentation on December 14
+
+Local Wasm SHA-256 `95a4fd21d70fb23de6c824e9f0a3a60a0d065b799ca14c9f851f5b8f16122dde`.
+The split presenter now wakes on the first pending image and on storage changes.
+A queued or pinned image already guarantees another scan. The 90-second runs
+below counted messages about new frames, excluding releases and control events.
+
+| Browser and course | CPUs | Messages | Submissions/s | p99 gap | Max gap | Over 25 ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Chromium Happiness | 0,1,8,9 | 0 | 59.997 | 17.88 ms | 22.20 ms | 0 |
+| Firefox Metro-City | 0,1,8,9 | 0 | 60.000 | 17.72 ms | 24.04 ms | 0 |
+| Chromium Snow Jam | 0,1 | 8 | 59.976 | 19.55 ms | 36.16 ms | 2 |
+| Firefox Snow Jam | 0,1 | 8 | 59.978 | 20.42 ms | 51.02 ms | 3 |
+
+All 182 sync checks passed with a fixed 256 MiB heap, zero replacements,
+no missing or clipped PCM and no disc failures. Firefox loopback matched
+8,640,000 stereo frames exactly. Chromium measurements stop at the worklet.
+The renderer still mapped 5,399–5,402 full images per run, about 55 MB/s.
+Fewer messages did not consistently improve the worst frame gap.
+
+The optional direct path caches four display bindings and render bundles.
+In 30-second Snow Jam checks on four hardware threads, neither browser made
+display uniform writes or GPU read mappings during measurement. Chromium still
+missed one deadline (37.22 ms), Firefox three (30.38 ms maximum). A VideoFrame
+transfer prototype stalled in Firefox and reached 55.03 ms in Chromium.
+A separate scheduling experiment avoided display readbacks but missed deadlines
+and showed a 512-frame Firefox output shift. Its scheduling and audio changes
+were discarded. The default remains the split presenter.
+
 ## WebGPU and command queues at 72b045a
 
 Local Wasm SHA-256 `4ec060a8d7fb56bfd1368958a2db23a6794e92a67955a0c775c50e5ac770b69a`.
