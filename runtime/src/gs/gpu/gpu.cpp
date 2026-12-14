@@ -1534,9 +1534,6 @@ void draw(const State &st, const Vertex *v, int count) {
     const int scay0 = static_cast<int>(setup[11] & 0xFFFFu), scay1 = static_cast<int>(setup[11] >> 16);
     const auto sx = [&](const Vertex &p) { return (static_cast<float>(p.x) - static_cast<float>(ofx)) / 16.0f; };
     const auto sy = [&](const Vertex &p) { return (static_cast<float>(p.y) - static_cast<float>(ofy)) / 16.0f; };
-    const float samples = static_cast<float>(g_scale);
-    const auto first = [&](float lo) { return static_cast<int>(std::floor(std::ceil(lo * samples) / samples)); };
-
     std::uint32_t rec[kPrimWords] = {};
     int minx, miny, maxx, maxy;
     switch (prim) {
@@ -1545,10 +1542,20 @@ void draw(const State &st, const Vertex *v, int count) {
         const float x0 = sx(v[0]), y0 = sy(v[0]), x1 = sx(v[1]), y1 = sy(v[1]), x2 = sx(v[2]), y2 = sy(v[2]);
         const float area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
         if (area == 0.0f) return;
-        minx = std::max(scax0, first(std::min({x0, x1, x2})));
-        maxx = std::min(scax1, static_cast<int>(std::ceil(std::max({x0, x1, x2}))) - 1);
-        miny = std::max(scay0, first(std::min({y0, y1, y2})));
-        maxy = std::min(scay1, static_cast<int>(std::ceil(std::max({y0, y1, y2}))) - 1);
+        // GS positions and offsets are unsigned 12.4 fixed point. For a
+        // signed difference d, floor(ceil(d * scale / 16) / scale) equals
+        // (d + floor(15 / scale)) >> 4. The upper bound is exclusive.
+        const int bias = 15 / static_cast<int>(g_scale);
+        const auto low = [bias](unsigned a, unsigned b, unsigned c, int offset) {
+            return (static_cast<int>(std::min({a, b, c})) - offset + bias) >> 4;
+        };
+        const auto high = [](unsigned a, unsigned b, unsigned c, int offset) {
+            return (static_cast<int>(std::max({a, b, c})) - offset - 1) >> 4;
+        };
+        minx = std::max(scax0, low(v[0].x, v[1].x, v[2].x, ofx));
+        maxx = std::min(scax1, high(v[0].x, v[1].x, v[2].x, ofx));
+        miny = std::max(scay0, low(v[0].y, v[1].y, v[2].y, ofy));
+        maxy = std::min(scay1, high(v[0].y, v[1].y, v[2].y, ofy));
         rec[1] = 0;
         const float xy[6] = {x0, y0, x1, y1, x2, y2};
         for (int i = 0; i < 6; ++i) rec[4 + i] = f2u(xy[i]);
