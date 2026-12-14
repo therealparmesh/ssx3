@@ -1,6 +1,7 @@
 """Verify the real HTTP server against an independently constructed asset pack."""
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
+import http.client
 import json
 from pathlib import Path
 import re
@@ -112,6 +113,20 @@ class HTTPTests(unittest.TestCase):
             response = error
         with response:
             return response.status, response.headers, response.read()
+
+    def test_persistent_range_requests(self):
+        connection = http.client.HTTPConnection(self.origin.split('://')[1], timeout=5)
+        self.addCleanup(connection.close)
+        connection.request('HEAD', '/game-data')
+        sock = connection.sock
+        response = connection.getresponse()
+        self.assertEqual(response.read(), b'')
+        for start in [0, CHUNK, len(self.logical), 2 * CHUNK]:
+            connection.request('GET', '/game-data', headers={'Range': f'bytes={start}-{start+31}'})
+            response = connection.getresponse()
+            self.assertEqual(response.status, 416 if start == len(self.logical) else 206)
+            self.assertEqual(response.read(), self.logical[start:start + 32])
+            self.assertIs(connection.sock, sock)
 
     def test_head_exposes_logical_size_and_isolation(self):
         status, headers, body = self.request(method='HEAD')

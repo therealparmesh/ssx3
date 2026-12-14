@@ -29,6 +29,12 @@ TYPES = {'.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/w
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
+    # Each load requests hundreds of bounded ranges from the same origin.
+    # Reuse sockets and handler threads, but retire idle clients promptly.
+    protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True
+    timeout = 15
+
     def target(self):
         path = self.path.split('?', 1)[0]
         if path in ('/', '/index.html'):
@@ -136,6 +142,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return True
 
     def do_PUT(self):
+        self.close_connection = True
         match = re.match(r'^/vu1/([0-9A-F]{16}_[0-9A-F]{4}\.bin)$', self.path.split('?', 1)[0])
         length = int(self.headers.get('Content-Length', '0'))
         if not RECORD or not match or length != 16384:
@@ -150,6 +157,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             print('recorded', match.group(1), flush=True)
         self.send_response(201)
         self.send_header('Content-Length', '0')
+        self.send_header('Connection', 'close')
         self.end_headers()
 
     def log_message(self, fmt, *args):
