@@ -140,7 +140,7 @@ void check_varying_line_color(std::uint32_t scale) {
         check(actual == expected, "Varying line red and constant green/blue remain exact");
     }
 }
-void check_triangle_coverage(std::uint32_t scale) {
+void check_triangle_coverage(std::uint32_t scale, bool fractional) {
     fill_color(0x80123456u);
     ps2::gs::State state{};
     state.prim = 3u | 8u;
@@ -149,9 +149,14 @@ void check_triangle_coverage(std::uint32_t scale) {
     state.ctx[0].zbuf = 1ull << 32;
     state.ctx[0].scissor = (31ull << 16) | (15ull << 48);
     ps2::gs::Vertex vertices[3]{};
-    const unsigned xy[][2] = {{1, 1}, {29, 1}, {1, 15}};
+    // Start just before a tile boundary and above the scissor in the
+    // fractional case. A 2x or 3x grid has samples in column 7, unlike 1x.
+    const int left = fractional ? 7 * 16 + 5 : 16;
+    const int top = fractional ? -3 : 16;
+    state.ctx[0].xyoffset = 32ull | (32ull << 32);
     for (unsigned i = 0; i < 3; ++i) {
-        vertices[i].x = xy[i][0] * 16; vertices[i].y = xy[i][1] * 16;
+        vertices[i].x = 32 + left + (i == 1 ? 28 * 16 : 0);
+        vertices[i].y = 32 + top + (i == 2 ? 14 * 16 : 0);
         vertices[i].r = 17; vertices[i].g = 90; vertices[i].b = 165; vertices[i].a = 128; vertices[i].q = 1;
     }
     ps2::gs::gpu::draw(state, vertices, 3);
@@ -161,8 +166,9 @@ void check_triangle_coverage(std::uint32_t scale) {
     check(width == 32 * scale && height == 16 * scale, "Triangle coverage dimensions");
     // Integer-coordinate oracle: left/top edges included, diagonal excluded.
     for (unsigned y = 0; y < height; ++y) for (unsigned x = 0; x < width; ++x) {
-        const bool inside = x >= scale && y >= scale &&
-            14 * (x - scale) + 28 * (y - scale) < 392 * scale;
+        const int dx = static_cast<int>(16 * x) - left * static_cast<int>(scale);
+        const int dy = static_cast<int>(16 * y) - top * static_cast<int>(scale);
+        const bool inside = dx >= 0 && dy >= 0 && dx + 2 * dy < 28 * 16 * static_cast<int>(scale);
         const unsigned expected = inside ? 0xa55a11u : 0x123456u;
         check((output[y * width + x] & 0xffffffu) == expected, "Exact triangle coverage and untouched pixels");
     }
@@ -364,11 +370,12 @@ int main() {
     check_constant_alpha(scale);
     check_varying_color(scale);
     check_varying_line_color(scale);
-    check_triangle_coverage(scale);
+    check_triangle_coverage(scale, false);
+    check_triangle_coverage(scale, true);
     check_fade_and_modulation(scale);
     check_disjoint_setups(scale);
     check_decoded_textures(scale);
     ps2::gs::gpu::wait_idle();
-    EM_ASM({window.qaProbe.result=({passed:true,frames:$0,pixels:$1,hash:$2>>>0,scale:$3,synchronous:true,nonzeroSourceOffset:$4,modulationCases:4,fadeCases:3,constantAlphaCases:1,varyingColorCases:3,varyingLineCases:3,failedReadbackCases:$5,disjointSetupSamples:6,coveragePixels:512*$3*$3,combinedFadeTint:true,decodedTextureCases:4});},received,pixels,hash,scale,offset,failed_readback_cases);
+    EM_ASM({window.qaProbe.result=({passed:true,frames:$0,pixels:$1,hash:$2>>>0,scale:$3,synchronous:true,nonzeroSourceOffset:$4,modulationCases:4,fadeCases:3,constantAlphaCases:1,varyingColorCases:3,varyingLineCases:3,failedReadbackCases:$5,disjointSetupSamples:6,coveragePixels:1024*$3*$3,combinedFadeTint:true,decodedTextureCases:4});},received,pixels,hash,scale,offset,failed_readback_cases);
     return 0;
 }

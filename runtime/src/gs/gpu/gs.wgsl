@@ -961,16 +961,21 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
     var at: Attr;
     switch kind {
         case 0u {
-            let x0 = fat(p + 4u);
-            let y0 = fat(p + 5u);
-            let x1 = fat(p + 6u);
-            let y1 = fat(p + 7u);
-            let x2 = fat(p + 8u);
-            let y2 = fat(p + 9u);
-            let inv = fat(p + 10u);
-            let w0 = ((x1 - px) * (y2 - py) - (x2 - px) * (y1 - py)) * inv;
-            let w1 = ((x2 - px) * (y0 - py) - (x0 - px) * (y2 - py)) * inv;
-            let c2 = ((x0 - px) * (y1 - py) - (x1 - px) * (y0 - py)) * inv;
+            let vx = vec3<f32>(fat(p + 4u), fat(p + 6u), fat(p + 8u));
+            let vy = vec3<f32>(fat(p + 5u), fat(p + 7u), fat(p + 9u));
+            var dx = vx - vec3<f32>(px);
+            var dy = vy - vec3<f32>(py);
+            var inv = fat(p + 10u);
+            if (SCALE == 3u) {
+                // Thirds cannot be represented exactly. Evaluate the edges on
+                // the integer sample grid so a shared diagonal retains its tie.
+                dx = vx * 3.0 - vec3<f32>(f32(x * 3 + i32(k % 3u)));
+                dy = vy * 3.0 - vec3<f32>(f32(y * 3 + i32(k / 3u)));
+                inv /= 9.0;
+            }
+            let w0 = (dx.y * dy.z - dx.z * dy.y) * inv;
+            let w1 = (dx.z * dy.x - dx.x * dy.z) * inv;
+            let c2 = (dx.x * dy.y - dx.y * dy.x) * inv;
             let inclusive = data[p + 27u];
             if (!edge_in(w0, inclusive & 1u) || !edge_in(w1, inclusive & 2u) || !edge_in(c2, inclusive & 4u)) {
                 return;

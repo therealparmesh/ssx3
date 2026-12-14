@@ -15,7 +15,7 @@ let browser;
       headless: false, extraPrefsFirefox: { 'dom.webgpu.enabled': true } }
     : { browser: 'chrome', executablePath: process.env.CHROMIUM_EXECUTABLE || '/usr/bin/chromium',
       headless: false, args: ['--enable-unsafe-webgpu', '--enable-features=Vulkan'] });
-  const results = [], modes = ['normal', 'staged', 'scale2', 'negative-constant', 'negative-varying', 'negative-setup', 'negative-coverage', 'negative-decode', 'negative-decode-capacity', 'read-failure'];
+  const results = [], modes = ['normal', 'staged', 'scale2', 'scale3', 'negative-constant', 'negative-varying', 'negative-setup', 'negative-coverage', 'negative-decode', 'negative-decode-capacity', 'read-failure'];
   if (process.env.SSX3_GPU_TEST_PROFILE === '1') modes.push('profile');
   for (const mode of modes) {
     const page = await browser.newPage(), errors = [];
@@ -96,7 +96,8 @@ let browser;
       }
     }, mode);
     const url = new URL(base);
-    url.search = mode === 'staged' ? '?staged' : mode === 'scale2' ? '?scale=2' : mode === 'profile' ? '?profile' : '';
+    const scale = mode === 'scale3' ? 3 : mode === 'scale2' ? 2 : 1;
+    url.search = mode === 'staged' ? '?staged' : scale > 1 ? '?scale=' + scale : mode === 'profile' ? '?profile' : '';
     await page.goto(url.href, { waitUntil: 'domcontentloaded', timeout: 30000 });
     await page.waitForFunction(() => qaProbe.result || qaProbe.errors.length, { timeout: 60000 });
     const result = await page.evaluate(async () => ({ native: qaProbe.result, errors: qaProbe.errors,
@@ -122,7 +123,7 @@ let browser;
     assert.deepEqual(errors, []);
     assert.equal(result.native?.passed, true);
     assert.equal(result.native.frames, 64);
-    assert.equal(result.native.scale, mode === 'scale2' ? 2 : 1);
+    assert.equal(result.native.scale, scale);
     assert.equal(result.native.synchronous, true);
     assert.equal(result.native.modulationCases, 4);
     assert.equal(result.native.fadeCases, 3);
@@ -130,7 +131,7 @@ let browser;
     assert.equal(result.native.varyingColorCases, 3);
     assert.equal(result.native.varyingLineCases, 3);
     assert.equal(result.native.disjointSetupSamples, 6);
-    assert.equal(result.native.coveragePixels, 512 * (mode === 'scale2' ? 4 : 1));
+    assert.equal(result.native.coveragePixels, 1024 * scale * scale);
     assert.equal(result.native.combinedFadeTint, true);
     assert.equal(result.native.decodedTextureCases, 4);
     assert.equal(result.native.failedReadbackCases, mode === 'read-failure' ? 2 : 0);
