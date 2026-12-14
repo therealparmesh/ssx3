@@ -70,6 +70,27 @@ non-affiliation notice; that notice does not grant rights to game assets.
   layouts and cache-collision behavior. Smaller code alone cannot justify losing
   acceleration or changing these rules.
 
+## Single Event coverage at 0e0dea3
+
+Across all three peaks, 19 events beyond Snow Jam each passed at least one
+three-core run. The 21 timed windows included loading and automated play
+for 90 seconds in Race mode or 45 seconds in Freestyle. Most covered only
+part of the course. Peaks 2 and 3 used temporary profiles with progress
+flags set in guest memory. Career unlocks remain untested.
+
+| Peak | Firefox 162 | Chromium 158 |
+| --- | --- | --- |
+| 1 | Metro-City, Happiness, Crow’s Nest, Happiness Jam | Metro-City, Happiness (video failure), R&B, The Junction |
+| 2 | Intimidator, Ruthless, Launch Time, Ruthless Jam | Ruthless Ridge, Style Mile, Schizophrenia |
+| 3 | Gravitude, Kick Doubt, Perpendiculous | The Throne, Much-2-Much, Throne Jam |
+
+20 of 21 runs passed. Happiness in Chromium recorded a 26.65 ms submission
+gap at 26.54 seconds. All 685 sync checks passed. No worklet underruns,
+clipping, replacements or read failures occurred. Firefox loopback matched
+all 34,561,536 stereo frames. One instrumented Firefox launch timed out
+before Play. Ten subsequent fresh launches without probes reached Play
+in 0.866–1.040 seconds. The startup timeout remains unexplained.
+
 ## Local race tests with priority scheduling
 
 Workers with scheduler.postTask prepare uploads between refreshes and post one
