@@ -89,12 +89,12 @@ self.addEventListener('message', async function initialize(event) {
     },
   }, { onNotifyError: failure });
   self.addEventListener('unhandledrejection', event => { event.preventDefault(); failure(event.reason); });
+  const chromium = /(?:Chrom(?:e|ium)|Edg)\//.test(self.navigator?.userAgent || '');
   if (config.splitPresenter) {
     try {
       importScripts('./pixel-producer.js', './readback-progress.js');
       // Chromium progresses READ mappings without extra empty submissions.
       // Keep the polling workaround for engines that need it, including Firefox.
-      const chromium = /(?:Chrom(?:e|ium)|Edg)\//.test(self.navigator?.userAgent || '');
       if (!chromium) readbackProgress = ps2ReadbackProgress.install(self, failure);
       producer = ps2PixelProducer.create({ canvas: config.canvas, port: config.presenterPort,
         primeFrames: 3,
@@ -159,6 +159,25 @@ self.addEventListener('message', async function initialize(event) {
     Module.transferFrame = (pointer, width, height, wide) => {
       if (!Module.paused && !Module.failed && !Module.stoppedForReload)
         producer.publish(new Uint8Array(wasmMemory.buffer, pointer, width * height * 4), width, height, wide);
+    };
+  }
+  if (chromium) {
+    // A URL-backed stream lets Chromium repeatedly serialize the large
+    // optimized module during play. Pass through the original byte stream
+    // without the cache URL so download and compilation still overlap.
+    Module.instantiateWasm = (imports, receive) => {
+      (async () => {
+        const response = await fetch(assetUrl('ps2web.wasm'), { credentials: 'same-origin' });
+        if (!response.ok) throw new Error('Player download failed (' + response.status + ').');
+        const type = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+        const result = type === 'application/wasm' && typeof WebAssembly.instantiateStreaming === 'function'
+          ? await WebAssembly.instantiateStreaming(new Response(response.body, {
+              headers: { 'Content-Type': 'application/wasm' },
+            }), imports)
+          : await WebAssembly.instantiate(await response.arrayBuffer(), imports);
+        receive(result.instance, result.module);
+      })().catch(failure);
+      return {};
     };
   }
   try { importScripts(config.runtimeUrl); } catch (error) { failure(error); }

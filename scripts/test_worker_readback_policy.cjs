@@ -5,15 +5,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../web/game-runtime-worker.js'), 'utf8');
-const end = source.indexOf('  self.Module = {\n    canvas:');
-assert(end > 0);
-const boot = source.slice(0, end) + '\n});';
-
 async function exercise(userAgent, splitPresenter, expected, failProducer = false, assetUrls) {
   let initialize, methods, producerUrl, installs = 0, closes = 0, fatals = 0, terminated = 0;
   const scope = {
     navigator: userAgent === undefined ? undefined : { userAgent },
-    URL, Float64Array, clearInterval,
+    URL, Float64Array, clearInterval, Response, WebAssembly, OffscreenCanvas: class {},
     importScripts() {},
     addEventListener(name, listener) { if (name === 'message') initialize = listener; },
     ps2WorkerRuntime: {
@@ -37,7 +33,7 @@ async function exercise(userAgent, splitPresenter, expected, failProducer = fals
     PThread: { terminateAllThreads() { ++terminated; } },
   };
   scope.self = scope;
-  vm.runInContext(boot, vm.createContext(scope));
+  vm.runInContext(source, vm.createContext(scope));
   await initialize({ data: { type: 'init', session: 'fixture', config: {
     splitPresenter, runtimeUrl: 'https://example.test/releases/player/ps2web.js',
     assetBase: 'https://example.test/releases/player/', assetUrls,
@@ -49,6 +45,42 @@ async function exercise(userAgent, splitPresenter, expected, failProducer = fals
     assert.equal(closes, expected, 'A partial startup closes only an installed workaround');
   } else {
     if (splitPresenter) assert.equal(producerUrl, new URL(assetUrls?.['pixel-presenter-worker.js'] || 'pixel-presenter-worker.js', 'https://example.test/releases/player/').href);
+    const load = scope.Module.instantiateWasm;
+    if (/Chrom(?:e|ium)\//.test(userAgent)) {
+      const bytes = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0);
+      for (const type of ['application/wasm', 'application/octet-stream']) {
+        const url = new URL(assetUrls?.['ps2web.wasm'] || 'ps2web.wasm', 'https://example.test/releases/player/').href;
+        const original = new Response(bytes, { headers: { 'Content-Type': type } });
+        Object.defineProperty(original, 'url', { value: url });
+        scope.fetch = async (requested, options) => {
+          assert.equal(requested, url);
+          assert.equal(options.credentials, 'same-origin');
+          return original;
+        };
+        let streamed = false;
+        scope.WebAssembly = {
+          instantiate: WebAssembly.instantiate,
+          instantiateStreaming(response, imports) {
+            streamed = true;
+            assert.equal(response.url, '');
+            assert.equal(response.body, original.body);
+            return WebAssembly.instantiateStreaming(response, imports);
+          },
+        };
+        const [instance, module] = await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(Error('Wasm load timeout')), 2000);
+          load({}, (...result) => { clearTimeout(timer); resolve(result); });
+        });
+        assert.equal(streamed, type === 'application/wasm');
+        assert(instance instanceof WebAssembly.Instance && module instanceof WebAssembly.Module);
+      }
+      scope.fetch = async () => new Response(null, { status: 403 });
+      load({}, assert.fail);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(fatals, 1);
+    } else {
+      assert.equal(load, undefined);
+    }
     methods.stop();
     assert.equal(closes, expected);
     assert.equal(terminated, 1);
@@ -73,8 +105,8 @@ async function exercise(userAgent, splitPresenter, expected, failProducer = fals
   }
   await exercise('Chrome/156.0', true, 0, true);
   await exercise('Firefox/159.0', true, 1, true);
-  const mapped = { 'pixel-presenter-worker.js': '/releases/presentation/pixel-presenter-worker.js' };
+  const mapped = { 'ps2web.wasm': '/release/hash.wasm', 'pixel-presenter-worker.js': '/releases/presentation/pixel-presenter-worker.js' };
   await exercise('Chrome/156.0', true, 0, false, mapped);
   await exercise('Firefox/159.0', true, 1, false, mapped);
-  console.log('PASS: 22 worker readback-policy cases; mapped/legacy presenter URLs, Chromium bypass, Firefox/WebKit preservation, direct path and partial-startup cleanup');
+  console.log('PASS: 22 worker readback-policy cases; mapped/legacy presenter URLs, Chromium uncached Wasm streaming, MIME fallback and HTTP failures, Firefox/WebKit preservation, direct path and partial-startup cleanup');
 })().catch(error => { console.error(error); process.exitCode = 1; });
