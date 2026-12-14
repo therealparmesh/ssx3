@@ -106,6 +106,7 @@ self.addEventListener('message', async function initialize(event) {
   self.Module = {
     canvas: producer ? new OffscreenCanvas(1, 1) : config.canvas, noInitialRun: true,
     mainScriptUrlOrBlob: config.runtimeUrl,
+    deferPthreads: /Firefox\//.test(self.navigator?.userAgent || ''),
     locateFile: assetUrl,
     arguments: config.arguments, discUrl: config.discUrl, discSize: config.discSize,
     stateUrl: config.stateUrl, fastBoot: config.fastBoot, fullEffects: config.fullEffects,
@@ -180,5 +181,13 @@ self.addEventListener('message', async function initialize(event) {
       return {};
     };
   }
-  try { importScripts(config.runtimeUrl); } catch (error) { failure(error); }
+  try {
+    importScripts(config.runtimeUrl);
+    // Firefox can stall when nested workers are created inside importScripts.
+    // Allocate them after it returns, still before Emscripten's asynchronous
+    // preRun hook loads the compiled module into the pool.
+    if (Module.deferPthreads) {
+      for (let i = PThread.unusedWorkers.length; i < 2; ++i) PThread.allocateUnusedWorker();
+    }
+  } catch (error) { failure(error); }
 });

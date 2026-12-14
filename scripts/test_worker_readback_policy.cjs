@@ -7,10 +7,15 @@ const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../web/game-runtime-worker.js'), 'utf8');
 async function exercise(userAgent, splitPresenter, expected, failProducer = false, assetUrls) {
   let initialize, methods, producerUrl, installs = 0, closes = 0, fatals = 0, terminated = 0;
+  let imported = false;
   const scope = {
     navigator: userAgent === undefined ? undefined : { userAgent },
     URL, Float64Array, clearInterval, Response, WebAssembly, OffscreenCanvas: class {},
-    importScripts() {},
+    importScripts(url) {
+      if (!url.endsWith('/ps2web.js')) return;
+      assert.equal(scope.PThread.unusedWorkers.length, 0);
+      imported = true;
+    },
     addEventListener(name, listener) { if (name === 'message') initialize = listener; },
     ps2WorkerRuntime: {
       fields: Array(14),
@@ -30,7 +35,14 @@ async function exercise(userAgent, splitPresenter, expected, failProducer = fals
         return { close() {}, pause() {} };
       },
     },
-    PThread: { terminateAllThreads() { ++terminated; } },
+    PThread: {
+      unusedWorkers: [],
+      allocateUnusedWorker() {
+        assert(imported, 'Nested workers must wait for importScripts to return');
+        this.unusedWorkers.push({});
+      },
+      terminateAllThreads() { ++terminated; },
+    },
   };
   scope.self = scope;
   vm.runInContext(source, vm.createContext(scope));
@@ -45,6 +57,9 @@ async function exercise(userAgent, splitPresenter, expected, failProducer = fals
     assert.equal(closes, expected, 'A partial startup closes only an installed workaround');
   } else {
     if (splitPresenter) assert.equal(producerUrl, new URL(assetUrls?.['pixel-presenter-worker.js'] || 'pixel-presenter-worker.js', 'https://example.test/releases/player/').href);
+    assert(imported);
+    assert.equal(fatals, 0);
+    assert.equal(scope.PThread.unusedWorkers.length, /Firefox\//.test(userAgent) ? 2 : 0);
     const load = scope.Module.instantiateWasm;
     if (/Chrom(?:e|ium)\//.test(userAgent)) {
       const bytes = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0);
