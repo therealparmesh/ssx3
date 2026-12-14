@@ -193,13 +193,17 @@ importScripts('./frame-clock.js');
     backup = null;
   }
   function armBackup() {
-    if (!nextStamp || coveredUntil || !prepared || backup !== null ||
+    if (!nextStamp || coveredUntil || backup !== null || (!prepared && (firefox || pending.length < 2)) ||
         Math.abs(clock.refreshInterval() - interval) > 0.3) return;
-    const deadline = Math.max(nextStamp + 0.5, lastSubmit + 12);
+    // Firefox prepares texture writes outside display callbacks. Its
+    // refresh usually arrives within half a millisecond of the timestamp.
+    // Allow more delivery time on the buffered upload path.
+    const deadline = firefox ? Math.max(nextStamp + 0.5, lastSubmit + 12)
+                             : Math.max(nextStamp + 2, lastSubmit + 14);
     const delay = Math.max(0, Math.ceil(deadline - performance.now()));
     const cover = () => {
       backup = null;
-      if (!prepared || stopped || paused || pending.length < 2) return;
+      if (stopped || paused || pending.length < 2) return;
       try {
         coveredUntil = nextStamp + interval / 2;
         submitFrame(nextStamp);
@@ -227,6 +231,9 @@ importScripts('./frame-clock.js');
     Atomics.store(state, frame.id * WORDS, FREE);
     send({ type: 'release', id: frame.id, sequence: frame.sequence,
       shown, refresh: clock.refreshInterval() });
+    // Start the deadline before the upload task can be delayed. The backup
+    // can still use the synchronous upload path when both tasks run late.
+    if (prepareUploads && !firefox) armBackup();
     schedulePreparation();
   }
   function present(stamp) {
@@ -238,7 +245,9 @@ importScripts('./frame-clock.js');
         if (primed && clock.due(stamp)) {
           // A late callback for an already submitted image still supplies
           // the display timestamp. Never release a second slot for it.
-          const covered = coveredUntil && (stamp < coveredUntil || performance.now() < lastSubmit + 9);
+          const covered = (coveredUntil && stamp < coveredUntil) ||
+            (nextStamp && performance.now() < lastSubmit + 9 &&
+              (coveredUntil || Math.abs(clock.refreshInterval() - interval) <= 0.3));
           coveredUntil = 0;
           if (covered) armBackup();
           else {

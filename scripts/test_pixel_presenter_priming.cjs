@@ -10,13 +10,13 @@ async function exercise(firefox, prioritized=false){
  const queue={writeTexture(_destination,data){pixels.push(data[0])},submit(){}};
  const device={queue,lost:new Promise(()=>{}),addEventListener(){},createShaderModule(){return{}},createRenderPipeline(){return{getBindGroupLayout(){return{}}}},createSampler(){return{}},createTexture(){return{createView(){return{}},destroy(){}}},createBindGroup(){return{}},createRenderBundleEncoder(){return{setPipeline(){},setBindGroup(){},draw(){},finish(){return{}}}},createCommandEncoder(){return{beginRenderPass(){return{setViewport(){},executeBundles(){},end(){}}},finish(){return{}}}}};
  const canvas={width:4,height:3,getContext(){return{configure(){},getCurrentTexture(){return{createView(){return{}}}}}}};
- const scope={performance:{now:()=>stamp},Uint8Array,Int32Array,SharedArrayBuffer,Atomics,MessagePort:class{},navigator:{userAgent:firefox?'Firefox/158.0':'Chromium/156.0',gpu:{requestAdapter:async()=>({requestDevice:async()=>device}),getPreferredCanvasFormat:()=> 'bgra8unorm'}},GPUTextureUsage:{COPY_DST:1,TEXTURE_BINDING:2},setTimeout(fn){const id=++timerId;timers.set(id,fn);return id},clearTimeout(id){timers.delete(id)},requestAnimationFrame(fn){raf=fn},addEventListener(){},postMessage(m){listener({data:structuredClone(m)})}};
+ const scope={performance:{now:()=>stamp},Uint8Array,Int32Array,SharedArrayBuffer,Atomics,MessagePort:class{},navigator:{userAgent:firefox?'Firefox/158.0':'Chromium/156.0',gpu:{requestAdapter:async()=>({requestDevice:async()=>device}),getPreferredCanvasFormat:()=> 'bgra8unorm'}},GPUTextureUsage:{COPY_DST:1,TEXTURE_BINDING:2},setTimeout(fn,delay){const id=++timerId;timers.set(id,{fn,due:stamp+delay});return id},clearTimeout(id){timers.delete(id)},requestAnimationFrame(fn){raf=fn},addEventListener(){},postMessage(m){listener({data:structuredClone(m)})}};
  // Keep posted tasks alive across cancellation so stale callbacks really run.
  const jobs=[];
  if(prioritized)scope.scheduler={postTask(fn,options){
   assert.equal(options.priority,'user-blocking');
   assert(Number.isInteger(options.delay)&&options.delay>=0);
-  jobs.push(fn);
+  jobs.push({fn,due:stamp+options.delay});
   return Promise.resolve();
  }};
  scope.self=scope;const context=vm.createContext(scope);scope.importScripts=()=>vm.runInContext(fs.readFileSync(temp+'/frame-clock.js','utf8'),context);
@@ -28,8 +28,8 @@ async function exercise(firefox, prioritized=false){
  const publish=async value=>{producer.publish(new Uint8Array([value,0,0,255]),1,1,false);await deliver()};
  const prepare=()=>{
   const posted=jobs.splice(0);
-  for(const [id,fn] of [...timers]){timers.delete(id);fn()}
-  for(const fn of posted)fn();
+  for(const [id,task] of [...timers])if(task.due<=stamp){timers.delete(id);task.fn()}
+  for(const task of posted)if(task.due<=stamp)task.fn();else jobs.push(task);
  };
  await publish(1);await publish(2);tick();assert.equal(shown,0,'Two images cannot satisfy full-depth startup');
  await publish(3);tick();assert.equal(shown,1);prepare();
@@ -44,8 +44,12 @@ async function exercise(firefox, prioritized=false){
  if(firefox||prioritized){
   await publish(7);await publish(8);await publish(9);tick();prepare();
   assert.equal(shown,7);
-  if(prioritized)assert.equal(jobs.length,1);
+  if(prioritized)assert.equal(jobs.filter(job=>job.due>stamp+10).length,1);
   const delayedStamp=stamp+1000/60;
+  if(!firefox){
+   stamp=delayedStamp+1.5;prepare();
+   assert.equal(shown,7,'Normal refresh delivery gets priority over the backup');
+  }
   stamp=delayedStamp+3;prepare();
   assert.equal(shown,8,'One overdue refresh should use the prepared upload');
   await publish(10);prepare();prepare();
@@ -61,7 +65,7 @@ async function exercise(firefox, prioritized=false){
   producer.pause(true);await deliver();assert.equal(timers.size,0);
   producer.pause(false);await deliver();await publish(13);await publish(14);
   tick();prepare();assert.equal(shown,12);
-  if(prioritized)assert.equal(jobs.length,1);
+  if(prioritized)assert.equal(jobs.filter(job=>job.due>stamp+10).length,1);
   producer.pause(true);await deliver();assert.equal(timers.size,0,'Pause cancels a live backup');
   producer.pause(false);await deliver();await publish(15);
   // A faster display should remain on its own refresh multiple.
@@ -73,6 +77,30 @@ async function exercise(firefox, prioritized=false){
   fast();prepare();fast();prepare();
   assert.equal(shown,14);assert.equal(timers.size,0);
   fast();fast();assert.equal(shown,15);
+
+  producer.pause(true);await deliver();producer.pause(false);await deliver();
+  await publish(16);await publish(17);await publish(18);tick();
+  assert.equal(shown,16);
+  // Hold the upload task and deliver the deadline first. The two queued
+  // frames permit one synchronous upload, never a second immediate submit.
+  if(firefox)prepare(); // Texture writes stay outside the timer callback.
+  const refresh=stamp+1000/60;
+  stamp=refresh+14;
+  if(prioritized) {
+   const due=jobs.splice(0);
+   for(const task of due)if(task.due<=stamp)task.fn();
+  } else {
+   for(const [id,task] of [...timers])if(task.due>refresh-1&&task.due<=stamp){
+    timers.delete(id);task.fn();
+   }
+  }
+  assert.equal(shown,17,'A delayed upload task must not prevent deadline coverage');
+  raf(refresh);
+  stamp=refresh+1000/60;raf(stamp);
+  assert.equal(shown,17,'Two close refreshes must not drain queued frames in a burst');
+  prepare();tick();
+  assert.equal(shown,18);
+  assert.deepEqual(pixels.slice(-3),[16,17,18]);
  }
  assert.equal(producer.replacements,0);assert.deepEqual(failures,[]);producer.close();
 }

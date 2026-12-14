@@ -3,8 +3,9 @@
 ## Readiness and known failures
 
 Firefox and Chromium passed local 90-second race checks on two cores with
-four hardware threads. Both missed the 25 ms frame deadline with only two
-threads. Publication remains on hold. Mac-specific qualification is out of scope.
+four hardware threads. With only two threads Chromium passed and Firefox
+missed four 25 ms deadlines. Publication remains on hold. Mac-specific
+qualification is out of scope.
 
 The iPhone 14 Firefox report of slow play and tab restarts with touch controls is
 unverified. Physical phone testing was waived. Keyboard and virtual-controller
@@ -30,6 +31,32 @@ The compact pack is 2,107,113,488 bytes. Opening movies and padding were removed
 all 157 retained files matched their input checksums. Game data and generated
 game binaries stay private. The site retains authentication and its
 non-affiliation notice; that notice does not grant rights to game assets.
+
+## Presentation deadlines on December 14
+
+Presenter SHA-256 `ca2e9164c816eeebb5eb6a5efeb5e916b217d1de68dffa29a8b0cae6b5cd3c9b`.
+The Wasm build and 90-second Linux race protocol match the next section.
+The buffered upload path arms its backup before preparing the texture and
+allows 2 ms for a refresh callback. Firefox retains its prepared texture path
+and 0.5 ms allowance. Both suppress closely spaced callbacks at 60 Hz.
+
+| Browser and course | CPUs | Submissions/s | p99 gap | Max gap | Over 25 ms | Sync |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Firefox Snow Jam | 0,1 | 59.978 | 18.90 ms | 31.00 ms | 4 | 45/45 |
+| Chromium Snow Jam | 0,1 | 59.997 | 19.32 ms | 22.95 ms | 0 | 46/46 |
+| Chromium Happiness | 0,1,8,9 | 59.998 | 17.88 ms | 20.46 ms | 0 | 46/46 |
+| Firefox Metro-City | 0,1,8,9 | 59.999 | 18.74 ms | 21.52 ms | 0 | 45/45 |
+
+No submissions were less than 9 ms apart. All four runs had zero audio
+underruns, clipping, replacements or read failures. Firefox loopback matched
+8,640,512 stereo frames exactly. Chromium measurements end at the worklet.
+The two-thread Firefox run had more late frames than the previous sample
+despite its lower p99. All four occurred in the first 17 seconds with three
+images queued. The longest included 13.6 ms inside the submit call.
+
+The separate upload message channel, frame-driven status polling and Firefox
+buffer uploads were discarded. The status experiment missed four Chromium
+deadlines and shifted Firefox loopback by 512 frames.
 
 ## Queue, playback and disc transfers on December 14
 
