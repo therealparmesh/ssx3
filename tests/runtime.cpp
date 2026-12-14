@@ -34,6 +34,36 @@ void expect(bool ok, const char *message) {
     if (!ok) throw std::runtime_error(message);
 }
 
+void packed_vertices_match_scalar() {
+    using namespace ps2::gs;
+    const State saved = g_state;
+    const auto generation = g_setup_generation;
+    unsigned seed = 342636;
+    for (unsigned n = 1; n <= 128; ++n) {
+        std::array<ps2::Reg128, 3 * 128> stream{};
+        for (auto &q : stream)
+            for (auto &w : q.w) w = seed = seed * 1664525u + 1013904223u;
+        // Alternate strips and fans, with no raster target. Also exercise
+        // a drawing vertex before the first complete triangle.
+        for (unsigned i = 1; i < n; ++i) stream[3*i+2].w[3] |= 0x8000u;
+        State initial{};
+        initial.prim = 4 + (n & 1);
+        initial.uv = 0x12345678;
+        g_state = initial;
+        for (unsigned i = 0; i < n; ++i) {
+            write_packed(2, stream[3*i]);
+            write_packed(1, stream[3*i+1]);
+            write_packed(4, stream[3*i+2]);
+        }
+        const State expected = g_state;
+        g_state = initial;
+        write_textured_vertices(reinterpret_cast<const std::uint8_t *>(stream.data()), n);
+        expect(!std::memcmp(&expected, &g_state, sizeof(State)) && generation == g_setup_generation,
+               "Packed textured vertices changed GS state");
+    }
+    g_state = saved;
+}
+
 void swizzle_tables_match_pixel_addresses() {
     using namespace ps2::gs;
     expect(init(), "Could not initialize GS swizzle tables");
@@ -518,6 +548,7 @@ int main(int argc, char **argv) {
         }
         readback_cache_tracks_gpu_writes();
         upload_history_survives_capacity_pressure();
+        packed_vertices_match_scalar();
         packed_colours_bypass_stmod();
         packed_colour_cycles();
         mode_three_updates_row();

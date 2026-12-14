@@ -604,6 +604,26 @@ void signal(std::uint32_t reg, std::uint64_t value) {
     }
 }
 
+// PACKED STQ, RGBA, XYZF2 is the dominant geometry stream. These
+// registers never invalidate setup or initiate a transfer. Decode directly
+// into the same live state, including Q and the no-draw ADC bit.
+void write_textured_vertices(const std::uint8_t *data, std::uint32_t count) {
+    State &s = g_state;
+    for (; count; --count, data += 48) {
+        std::uint32_t q, colour[4], xyzf[4];
+        std::memcpy(&s.st, data, 8);
+        std::memcpy(&q, data + 8, 4);
+        std::memcpy(&s.q, &q, 4);
+        std::memcpy(colour, data + 16, 16);
+        std::memcpy(xyzf, data + 32, 16);
+        s.rgbaq = (colour[0] & 255u) | ((colour[1] & 255u) << 8) |
+                  ((colour[2] & 255u) << 16) | (colour[3] << 24) |
+                  (static_cast<std::uint64_t>(q) << 32);
+        vertex(xyzf[0] & 65535u, xyzf[1] & 65535u, (xyzf[2] >> 4) & 0xffffffu,
+               static_cast<std::uint8_t>(xyzf[3] >> 4), !(xyzf[3] & 0x8000u));
+    }
+}
+
 void write_packed(std::uint32_t reg, const Reg128 &q) {
     State &s = g_state;
     if constexpr (kDiagnostics) {

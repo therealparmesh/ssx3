@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <vector>
+#include <type_traits>
 
 namespace ps2::gif {
 
@@ -41,6 +42,8 @@ void compact_masked_path3() {
     g_masked_path3_begin = 0;
 }
 
+struct GsSink;
+
 template <typename Sink>
 void walk(Path &p, const std::uint8_t *data, std::uint32_t qwc, Sink &sink) {
     for (std::uint32_t i = 0; i < qwc; ++i) {
@@ -61,6 +64,16 @@ void walk(Path &p, const std::uint8_t *data, std::uint32_t qwc, Sink &sink) {
         }
         switch (p.flg) {
         case 0:
+            if constexpr (!kDiagnostics && std::is_same_v<Sink, GsSink>) {
+                if (p.reg == 0 && p.nreg == 3 && (p.regs & 0xfffu) == 0x412 && qwc - i >= 3) {
+                    const auto run = std::min(p.nloop - p.loop, (qwc - i) / 3);
+                    gs::write_textured_vertices(data + static_cast<std::size_t>(i) * 16, run);
+                    i += 3 * run - 1;
+                    p.loop += run;
+                    p.active = p.loop < p.nloop;
+                    break;
+                }
+            }
             sink.packed(static_cast<std::uint32_t>(p.regs >> (p.reg * 4)) & 0xFu, q);
             if (++p.reg >= p.nreg) {
                 p.reg = 0;

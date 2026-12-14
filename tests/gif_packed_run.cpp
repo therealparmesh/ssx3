@@ -24,6 +24,18 @@ void write_packed(std::uint32_t reg, const Reg128 &value) {
     emitted.push_back({2, reg, value});
     if (reg == 0xe) write(value.d[1] & 255, value.d[0]);
 }
+unsigned runs = 0;
+void write_textured_vertices(const std::uint8_t *data, std::uint32_t count) {
+    ++runs;
+    for (unsigned i = 0; i < count; ++i) {
+        for (unsigned reg : {2u, 1u, 4u}) {
+            Reg128 q;
+            std::memcpy(&q, data, 16);
+            write_packed(reg, q);
+            data += 16;
+        }
+    }
+}
 void write_image(const std::uint8_t *data, std::uint32_t count) {
     for (unsigned i = 0; i < count; ++i) {
         Event event{}; event.kind = 3; std::memcpy(&event.value, data + i * 16, 16); emitted.push_back(event);
@@ -74,6 +86,23 @@ int main() {
         ps2::gif::walk(probe_path, reinterpret_cast<const std::uint8_t *>(stream.data()), stream.size(), probe);
         assert(emitted.empty()); // A non-graphics sink must never take the GS shortcut.
         for (unsigned fragment : {1u, 2u, 3u, 7u, 16u, 1000u}) { check(stream, expected, fragment); ++cases; }
+    }
+    {
+        std::vector<ps2::Reg128> batch{tag(0, 3, 17, 0xfff412)};
+        std::vector<Event> expected;
+        for (unsigned i = 0; i < 17; ++i) for (unsigned reg : {2u, 1u, 4u}) {
+            ps2::Reg128 q{};
+            q.w[0] = i;
+            q.w[3] = reg;
+            batch.push_back(q);
+            expected.push_back({2, reg, q});
+        }
+        ps2::gif::Path probe_path{};
+        ps2::gif::ProbeSink probe;
+        ps2::gif::walk(probe_path, reinterpret_cast<const std::uint8_t *>(batch.data()), batch.size(), probe);
+        assert(!ps2::gs::runs);
+        for (unsigned fragment = 1; fragment <= batch.size(); ++fragment) check(batch, expected, fragment);
+        assert(bool(ps2::gs::runs) == !ps2::gif::kDiagnostics);
     }
     allow_download = true;
     std::vector<ps2::Reg128> stream{tag(0, 3, 2, 0x5e1), {}, {}, {}, {}, {}, {}};
