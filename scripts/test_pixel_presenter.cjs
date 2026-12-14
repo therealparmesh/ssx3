@@ -46,10 +46,13 @@ async function exercise(usePort){
   assert.equal(init.version,2);assert.equal(state.length,24);
   const publish=(value,width=1,wide=false)=>producer.publish(new Uint8Array(width*4).fill(value),width,1,wide);
   publish(1);publish(2);publish(3);
+  assert.equal(worker.messages.length,0,'Shared slots need no per-frame wake for refresh-driven uploads');
   tick();tick();tick();
-  assert.deepEqual(uploads.map(x=>x.first),[1,2,3],'Shared pixels must be presentable before their notifications arrive');
-  await deliver();tick();assert.equal(uploads.length,3,'Late notifications must not replay consumed generations');
+  assert.deepEqual(uploads.map(x=>x.first),[1,2,3],'Shared pixels must be presentable without notifications');
+  await receive({data:{type:'frame',id:0,sequence:1,width:1,height:1,wide:false,bufferVersion:0}});
+  tick();assert.equal(uploads.length,3,'Late notifications must not replay consumed generations');
   publish(4,2,true);publish(5);publish(6);
+  assert.equal(worker.messages.length,1,'Only resized storage requires a message');
   const resized=worker.messages.shift();
   tick();assert.equal(uploads.length,3,'Unknown resized storage must block newer frames rather than use stale pixels or reorder them');
   await receive({data:resized});tick();

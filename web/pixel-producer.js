@@ -15,7 +15,7 @@
       bytes: new Uint8Array(new SharedArrayBuffer(options.slotBytes || 1024 * 1024)), sequence: 0, bufferVersion: 0 }));
     const frames = [], free = slots.slice();
     let closed = false, failed = false, initialized = false, lastShown = 0, refresh = 1000 / 60, resolveReady, rejectReady;
-    let replacements = 0, publicationOrder = 0;
+    let replacements = 0, publicationOrder = 0, notifyFrames = true;
     const ready = new Promise((resolve, reject) => { resolveReady = resolve; rejectReady = reject; });
     ready.catch(() => {});
     function failure(error) {
@@ -31,6 +31,7 @@
       if (message.type === 'ready') {
         if (message.version !== VERSION) { failure(new Error('Presenter version mismatch.')); return; }
         if (initialized) return;
+        notifyFrames = message.notifyFrames !== false;
         initialized = true; resolveReady();
       } else if (message.type === 'failure') {
         failure(new Error(message.error || 'The presenter could not continue.'));
@@ -98,6 +99,9 @@
         state[offset + 5] = frame.bufferVersion;
         state[offset + 6] = order >>> 0; state[offset + 7] = Math.floor(order / 0x100000000);
         Atomics.store(state, offset, READY);
+        // The presenter reads READY slots at refresh. Only early uploads
+        // need a wake for every frame. Older workers keep their notifications.
+        if (!buffer && !notifyFrames) return;
         // A larger backing store travels with its generation. The consumer
         // cannot pin that generation before receiving the matching metadata.
         worker.postMessage({ type: 'frame', id: frame.id, sequence: frame.sequence,
