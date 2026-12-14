@@ -70,6 +70,43 @@ non-affiliation notice; that notice does not grant rights to game assets.
   layouts and cache-collision behavior. Smaller code alone cannot justify losing
   acceleration or changing these rules.
 
+## Firefox startup and low-CPU checks at 55e619f
+
+Firefox now starts both Wasm helper workers from the window. Private message
+ports connect them directly to the runtime. A startup probe previously hung
+once in 24 launches near nested worker creation. Serial startup still hung
+twice in 32 launches. With the window owning the helpers, 36 of 36 instrumented
+launches reached Play in 766–960 ms and 10 of 10 uninstrumented launches in
+879–1,021 ms. Ten more fresh launches passed on the byte-verified local server.
+Both browsers passed the GPU rejection and card recovery tests
+and 28 controller checks each. Chromium passed 14 layout and touch checks.
+All 32 native checks passed.
+
+The following 90-second windows used the unchanged presenter and the same
+Linux host and browser settings as the priority scheduling tests below.
+
+| Browser and course | CPU affinity | Submissions/s | Max gap | Over 25 ms | Sync passed |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Firefox Snow Jam | 0,1 | 59.955 | 35.80 ms | 5 | 45/45 |
+| Firefox Metro-City | 0,1,8,9 | 60.000 | 20.50 ms | 0 | 45/45 |
+| Chromium Happiness | 0,1,8,9 | 59.997 | 20.22 ms | 0 | 46/46 |
+| Chromium Snow Jam | 0,1 | 59.975 | 41.71 ms | 2 | 46/46 |
+| Chromium Snow Jam, fresh profile | 0,1 | 59.998 | 41.24 ms | 1 | 46/46 |
+| Chromium Snow Jam, returning profile | 0,1 | 59.998 | 23.48 ms | 0 | 46/46 |
+
+All six runs had zero worklet shortages, clipping, replacements or failed
+reads. Both Firefox captures matched all 4,320,256 stereo frames each.
+Chromium output after the worklet was unmeasured. The last refresh before the fresh-profile
+stall saw three queued frames. GPU submission took 16.94 ms. A separate
+scheduler trace showed a Chromium browser thread using 40 ms of CPU in a
+42 ms interval. That trace cannot establish the cause of other runs' gaps.
+
+Moving uploads to microtasks still left a 28.32 ms gap on Happiness. Submitting
+3.5 ms before predicted refresh improved some windows but left a 57.32 ms
+Chromium gap on two threads. In Firefox the early submission experiment had
+two gaps over 25 ms and the captured stream shifted by 512 samples. Neither
+experiment was adopted. Two-thread qualification remains open.
+
 ## Single Event coverage at 0e0dea3
 
 Across all three peaks, 19 events beyond Snow Jam each passed at least one
