@@ -556,7 +556,7 @@ Rendered render_pending(bool surface, const std::function<void(const std::uint32
     static std::vector<std::uint32_t> frame;
     if (displayed) *displayed = false;
     std::uint32_t width = 0, height = 0;
-    bool copy_ready = false;
+    const std::uint32_t *pixels = nullptr;
     const Rendered rendered = gs::render_pending([&](const gs::DisplayRegs &regs) {
         if (surface) {
             if (before_present) before_present();
@@ -567,14 +567,14 @@ Rendered render_pending(bool surface, const std::function<void(const std::uint32
         // Prepare the CPU image and submit the following GPU readback while
         // this refresh is still pending, rather than starting that work at
         // its deadline. Only the final canvas copy must wait for presentation.
-        copy_ready = copy && gs::copy_frame(regs, frame, width, height);
+        if (copy) gs::copy_frame(regs, frame, width, height, &pixels);
     }, budget_ms);
     if (!surface && rendered == Rendered::presented) {
         // The image is owned by this renderer. Acknowledge its GS work before
         // the display wait, so the EE worker can replenish audio independently.
         if (before_present) before_present();
-        if (copy_ready) {
-            copy(frame.data(), width, height);
+        if (pixels) {
+            copy(pixels, width, height);
             if (displayed) *displayed = true;
         }
     }

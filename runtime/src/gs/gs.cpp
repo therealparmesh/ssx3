@@ -870,7 +870,8 @@ bool display(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uint32
 
 bool copy_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) { return copy_frame(display_regs(), rgba, width, height); }
 
-bool copy_frame(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) {
+bool copy_frame(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height,
+                const std::uint32_t **borrowed) {
     static std::vector<std::uint32_t> previous;
     bool got = false;
 #ifdef PS2_GPU
@@ -888,17 +889,23 @@ bool copy_frame(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uin
 #endif
         got = display(r, rgba, width, height);
     if (!got) return false;
-    if (previous.size() != rgba.size()) {
-        previous = rgba;
+    static const bool weave_off = std::getenv("PS2_NO_DEINTERLACE") != nullptr;
+    const bool blend = (r.smode2 & 3u) == 3u && !weave_off && previous.size() == rgba.size();
+    if (!blend) {
+        // Reuse the previous allocation for the next readback. Keep the raw
+        // image as history in case the next field needs deinterlacing.
+        if (borrowed) {
+            previous.swap(rgba);
+            *borrowed = previous.data();
+        } else previous = rgba;
         return true;
     }
-    static const bool weave_off = std::getenv("PS2_NO_DEINTERLACE") != nullptr;
-    const bool blend = (r.smode2 & 3u) == 3u && !weave_off;
     for (std::size_t i = 0; i < rgba.size(); ++i) {
         const std::uint32_t c = rgba[i];
-        if (blend) rgba[i] = (c & previous[i]) + (((c ^ previous[i]) & 0xFEFEFEFEu) >> 1);
+        rgba[i] = (c & previous[i]) + (((c ^ previous[i]) & 0xFEFEFEFEu) >> 1);
         previous[i] = c;
     }
+    if (borrowed) *borrowed = rgba.data();
     return true;
 }
 

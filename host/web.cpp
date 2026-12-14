@@ -198,7 +198,13 @@ EM_ASYNC_JS(void, ps2web_wait_shown, (int capacity_only), {
     if (Module.paused || Module.failed || Module.stoppedForReload) return;
     const frames = Module.bufferedSurface || !Module.prepareCopyFrames ? Module.surfaceFrames : Module.blitFrames;
     const refresh = !Module.bufferedSurface && Module.prepareCopyFrames ? Module.blitClock?.refreshInterval() : 0;
-    const copy_capacity = frames?.length === 3 && Number.isFinite(refresh) && refresh > 0 && refresh <= 1000 / 60 + 0.25;
+    // A late refresh can move the clock estimate just outside its 60 Hz
+    // tolerance. Keep the queued image while the split worker has a full
+    // refresh of audio in reserve. A sustained slowdown still falls back to
+    // the low-audio path instead of tying audio playback to a slow display.
+    const copy_capacity = frames?.length === 3 && Number.isFinite(refresh) && refresh > 0 &&
+        (refresh <= 1000 / 60 + 0.25 ||
+         (Module.pixelProducer && !capacity_only && refresh < 20 && Module.audioQueuedMs() >= 40));
     const surface_refresh = Module.bufferedSurface ? Module.surfaceClock?.refreshInterval() : 0;
     const controlled_surface = Module.bufferedSurface && frames?.length === 3 &&
         typeof Module._ps2web_audio_rate_stats === 'function' &&
@@ -524,7 +530,13 @@ void push_audio(const std::int16_t *samples, std::size_t frames) {
             read = g_audio.read.load(std::memory_order_acquire);
         }
         const double target = g_audio_target_frames;
-        const double error = std::clamp((target - (write - read)) / target, -1.0, 1.0);
+        // Normal field-to-field variation keeps the gentle clock correction.
+        // Once more than a field is missing, recover the reserve faster so
+        // another scheduling delay doesn't exhaust it. Keep the same slew
+        // filter and +/-0.5% rate bound, including during a full underrun.
+        const double deficit = target - (write - read);
+        const double recovery = target > 1920.0 ? 3.0 * std::max(0.0, deficit - 800.0) : 0.0;
+        const double error = std::clamp((deficit + recovery) / target, -1.0, 1.0);
         const double desired = 1.0 + 0.005 * error;
         g_audio_ratio += (desired - g_audio_ratio) * (0.02 * count / 32.0);
         g_audio_peak_deviation = std::max(g_audio_peak_deviation, std::abs(g_audio_ratio - 1.0));

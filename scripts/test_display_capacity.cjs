@@ -143,6 +143,16 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
     f.Module.blitFrames.pop(); f.wake(); await task;
     assert.equal(f.Module.surfaceFrames.length, 3, 'A stale surface queue must not govern copy capacity');
   }
+  for (const [refresh, audio, shouldWait] of [[17.1, 64, true], [18, 40, true], [18, 39, false], [20, 64, false]]) {
+    const f = fixture();
+    Object.assign(f.Module, { bufferedSurface: false, prepareCopyFrames: true, pixelProducer: {},
+      blitFrames: [{}, {}, {}], blitClock: { refreshInterval: () => refresh }, audioQueuedMs: () => audio });
+    assert.equal(f.safe(audio), 0, 'A slow clock must allow immediate low-audio recovery');
+    const task = f.wait(0);
+    assert.equal(typeof f.Module.surfaceYield === 'function', shouldWait);
+    if (shouldWait) { f.Module.blitFrames.shift(); f.wake(); }
+    await task;
+  }
   for (const refresh of [20, 1000 / 30, 0, -1, NaN]) {
     const f = fixture();
     Object.assign(f.Module, { bufferedSurface: false, prepareCopyFrames: true, blitFrames: [{}, {}, {}],
