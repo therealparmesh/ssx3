@@ -210,8 +210,11 @@ void Ring::post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *d
 
 bool Ring::peek(Header &header, const std::uint8_t *&payload) {
     std::uint64_t tail = tail_.load(std::memory_order_relaxed);
-    const std::uint64_t head = head_.load(std::memory_order_acquire);
-    while (tail != head) {
+    for (;;) {
+        if (tail == acquired_head_) {
+            acquired_head_ = head_.load(std::memory_order_acquire);
+            if (tail == acquired_head_) return false;
+        }
         const std::uint64_t capacity = capacity_.load(std::memory_order_relaxed);
         const std::uint64_t pos = tail % capacity;
         std::memcpy(&header, buffer_.get() + pos, sizeof header);
@@ -222,7 +225,6 @@ bool Ring::peek(Header &header, const std::uint8_t *&payload) {
         tail += capacity - pos;
         release_tail(tail);
     }
-    return false;
 }
 
 void Ring::pop(const Header &header) {

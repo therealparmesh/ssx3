@@ -42,9 +42,12 @@ private:
     std::uint64_t maximum_ = 0;
     alignas(64) std::atomic<std::uint64_t> head_{0};
     alignas(64) std::atomic<std::uint64_t> tail_{0};
+    // Only the consumer reads this boundary. Refresh it after consuming the
+    // entire batch whose publication we already acquired.
+    std::uint64_t acquired_head_ = 0;
     alignas(64) std::atomic<std::uint32_t> posted_{0};
     alignas(64) std::atomic<std::uint32_t> freed_{0};
-    std::atomic<std::uint32_t> consumer_waiting_{0}, producer_waiting_{0};
+    alignas(64) std::atomic<std::uint32_t> consumer_waiting_{0}, producer_waiting_{0};
 };
 
 Ring &render();
