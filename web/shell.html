@@ -710,9 +710,12 @@ function fitCanvas() {
   // Stay just below WebGPU's default 8192-pixel 2D texture limit. Firefox
   // can produce a blank canvas at the exact width boundary despite valid GPU
   // pixels. Uniform scaling preserves the CSS size and displayed aspect.
-  // Native-size game pixels do not benefit from a 2x output surface on a
-  // small touch display. Avoid quadrupling its final-pass pixel cost.
-  const outputRatio = document.body.classList.contains('touch') ? 1 : 2;
+  // Native frames contain 448 lines. On a Retina desktop, keep those
+  // lines in small windows without quadrupling the final pass in large ones.
+  // Account for letterboxing before deciding how many lines will be visible.
+  const visibleHeight = Math.min(canvas.clientHeight, canvas.clientWidth * (aspect === '16:9' ? 9 / 16 : 3 / 4));
+  const outputRatio = document.body.classList.contains('touch') ? 1 :
+    scale === '1' ? Math.min(2, Math.max(1, 448 / Math.max(1, visibleHeight))) : 2;
   const ratio = Math.min(window.devicePixelRatio || 1, outputRatio,
     8191 / Math.max(1, canvas.clientWidth), 8191 / Math.max(1, canvas.clientHeight));
   const width = Math.max(1, Math.round(canvas.clientWidth * ratio));

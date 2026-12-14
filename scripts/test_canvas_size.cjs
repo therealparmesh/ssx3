@@ -32,11 +32,28 @@ for (const touch of [false, true]) for (const worker of [false, true]) for (cons
     get height() { return height; }, set height(value) { assert(!worker, 'Transferred canvas must not be resized in the page'); assert.notEqual(value, height, 'Unchanged height must not reset the drawing buffer'); height = value; },
   };
   const Module = { running, offscreenTransferred: worker, _ps2web_resize: (...args) => resizes.push(args) };
-  const context = vm.createContext({ canvas, Module, window: {}, document: {
+  const context = vm.createContext({ canvas, Module, scale: "2", aspect: "4:3", window: {}, document: {
     getElementById(id) { assert.equal(id, 'bar'); return { getBoundingClientRect: () => ({ height: 47 }) }; },
     body: { classList: {contains: name => name === 'touch' && touch}, style: { getPropertyValue: name => properties.findLast(p => p[0] === name)?.[1] || '', setProperty: (...args) => properties.push(args) } },
   } });
   vm.runInContext(source, context);
+  for (const [scale, aspect, w, h, expected] of [
+    ['1', '4:3', 960, 599, [960, 599]],
+    ['1', '16:9', 960, 599, [960, 599]],
+    ['1', '4:3', 640, 480, [640, 480]],
+    ['1', '16:9', 640, 480, [796, 597]],
+    ['1', '4:3', 400, 600, [597, 896]],
+    ['1', '4:3', 320, 180, [640, 360]],
+    ['3', '4:3', 960, 599, [1920, 1198]],
+  ]) {
+    Object.assign(context, { scale, aspect });
+    canvas.clientWidth = w; canvas.clientHeight = h; context.window.devicePixelRatio = 2;
+    context.fitCanvas();
+    assert.deepEqual(worker ? [Module.workerCanvasWidth, Module.workerCanvasHeight] : [canvas.width, canvas.height],
+      touch ? [w, h] : expected);
+    ++checked;
+  }
+  context.scale = '2';
   for (const [cssWidth, cssHeight, dpr, expectedWidth, expectedHeight] of cases) {
     canvas.clientWidth = cssWidth; canvas.clientHeight = cssHeight; context.window.devicePixelRatio = dpr;
     context.fitCanvas();
