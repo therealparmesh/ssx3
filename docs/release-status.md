@@ -2,10 +2,8 @@
 
 ## Readiness and known failures
 
-Production readiness remains unqualified. The reported M1 MacBook Pro lag and
-broken audio in current Firefox/macOS remain unresolved. Local Linux tests have
-also recorded intermittent frame gaps and missing PCM. Passing bounded windows
-does not establish a fix for that Mac, universal 60 fps, or bug-free play.
+Production readiness remains unqualified. The two-core Linux race opening still
+exhausts the Firefox audio buffer. Mac-specific qualification is out of scope.
 
 The iPhone 14 Firefox report of slow play and tab restarts with touch controls is
 unverified. Physical phone testing was waived. Keyboard and virtual-controller
@@ -71,7 +69,7 @@ non-affiliation notice; that notice does not grant rights to game assets.
   layouts and cache-collision behavior. Smaller code alone cannot justify losing
   acceleration or changing these rules.
 
-## Local WebGPU playback at 325b149
+## Local WebGPU playback at f8b9b4f
 
 The worker streams Wasm without a compiled-code cache URL on Chromium. The split
 presenter targets 96 ms of audio, adding up to 32 ms of latency. Native resolution
@@ -80,29 +78,44 @@ Explicit 2× and 3× resolution settings retain their output sizing. Firefox can
 submit one prepared frame when a 60 Hz refresh arrives late. The next real
 refresh must arrive before another timer can submit.
 
-Snow Jam with steering, jump and boost on Linux with a Radeon 780M and CPU
-affinity limits produced the following results. All listed windows held a
-256 MiB Wasm heap and recorded zero missing or clipped PCM frames, replacements
-and failed reads. The two-core results fail the 25 ms limit.
+Firefox now creates its two game threads after the runtime script import
+returns. The rebuilt player reached Play in 0.77–1.10 s on 12/12 fresh local
+Firefox launches. An earlier build timed out on two of ten launches. The
+local server now reuses HTTP connections across asset ranges.
 
-| Browser | Cores | Seconds | Submissions/s | Max gap | Over 25 ms | Sync passed |
+The presenter now reads shared Wasm vectors directly. At 512 × 448 this
+removes a 917,504-byte copy per submission (55 MB/s at 60 Hz). In instrumented
+two-core runs, mean time inside the handoff fell from 56 to 4 µs in Chromium
+and 155 to 77 µs in Firefox. These measurements cover the handoff only.
+
+The 90-second Snow Jam runs below include steering, jump and boost. The menu
+script used one fewer confirm press than the earlier audit, exposing a busier
+race opening. All runs used a Linux Radeon 780M with CPU affinity limits,
+held a 256 MiB Wasm heap and reported no clipped PCM, replacements or read
+failures. Wasm SHA-256 was `1f92a302f00d17d373748b5fffb9b7258b80bd65b0fe758860aaa702fce5fc9a`.
+
+| Browser | Cores | Submissions/s | Max gap | Over 25 ms | Missing PCM frames | Sync passed |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Firefox 162, loopback | 2 | 90 | 59.99 | 34.18 ms | 3 | 45/45 |
-| Firefox 162, loopback | 3 | 90 | 60.00 | 21.74 ms | 0 | 45/45 |
-| Chromium 158, already open for 110 s | 2 | 150 | 60.00 | 34.05 ms | 2 | 76/76 |
-| Chromium 158, fresh session | 3 | 90 | 60.00 | 24.74 ms | 0 | 46/46 |
+| Firefox 162 | 2 | 59.82 | 38.66 ms | 16 | 12,416 | 2/45 |
+| Firefox 162 | 3 | 60.00 | 21.44 ms | 0 | 0 | 45/45 |
+| Chromium 158 | 3 | 60.01 | 24.65 ms | 0 | 0 | 46/46 |
 
-The two Firefox PipeWire stream captures matched all 8,640,000 stereo frames
-emitted by the worklet after aligning the stream offset. This measures Linux
-audio delivery only. It cannot detect distortion already in the source mix.
+The three-core Firefox PipeWire capture matched all 4,319,744 stereo frames
+from the worklet after aligning the stream offset. Two-core Firefox exhausted
+its audio queue in the first three seconds. The two-core loopback offset also
+shifted by 512 samples, so a fixed-offset audio comparison failed.
+During that opening, the browser used nearly all available CPU time. Serializing VU execution and increasing
+the GPU batch limit to 256 each failed to prevent audio shortages.
 
-Immediately before the empty-queue deadline reset, a two-core 150 s Firefox
-run passed with a 22.78 ms maximum gap and 75/75 sync checks. A fresh Chromium
-run hit 47.48 ms with three images ready. In a separate scheduler capture the
-presenter waited 30.1 ms for CPU during a 46.04 ms gap. A heavier Chromium
-trace showed component installation overlapping a 58.30 ms gap and recorded
-6,912 missing audio frames during the run. A timer experiment on Chromium
-still had a 46.63 ms gap and was discarded.
+Two-core Chromium also missed the gap limit on the progressive-frame prototype
+(56.30 ms, three images ready). Earlier scheduler traces recorded the presenter
+waiting 30.1 ms for CPU during a 46.04 ms gap. A timer fallback still reached
+46.63 ms and was discarded.
+
+After these measurements, the worker was changed to neutralize both pads
+after the guest stops and before announcing a pause. Two Chromium runs passed
+all 14 touch and layout checks. Both browsers passed 28 controller checks
+including immediate neutral input while hidden and held input on resume.
 
 ## Validation and interpretation
 
