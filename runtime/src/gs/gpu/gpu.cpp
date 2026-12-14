@@ -513,22 +513,31 @@ float u2f(std::uint32_t u) {
     return f;
 }
 
+// A batch holds at most 65536 primitives. Preserve their order directly
+// in the spans, including primitives with no covered tile rows.
 struct Span {
-    std::int16_t ty, tx0, tx1;
+    std::uint32_t first;
+    std::uint16_t length, primitive;
 };
 std::vector<Span> g_spans;
-std::vector<std::uint32_t> g_span_start;
 
-void add_spans(const std::uint32_t *rec, std::uint32_t lo, std::uint32_t hi) {
+unsigned add_spans(const std::uint32_t *rec, std::uint32_t lo, std::uint32_t hi, std::uint16_t primitive) {
+    unsigned total = 0;
+    const auto append = [&](int y, int left, int right) {
+        const auto first = static_cast<std::uint32_t>(y * g_tiles_per_row + left);
+        const auto length = static_cast<std::uint16_t>(right - left + 1);
+        g_spans.push_back({first, length, primitive});
+        total += length;
+    };
     const int sc = static_cast<int>(g_scale);
     const int tx0 = static_cast<int>(lo & 0xFFFFu) * sc / 16, ty0 = static_cast<int>(lo >> 16) * sc / 16;
     const int tx1 = (static_cast<int>(hi & 0xFFFFu) * sc + sc - 1) / 16, ty1 = (static_cast<int>(hi >> 16) * sc + sc - 1) / 16;
     const auto whole = [&] {
-        for (int ty = ty0; ty <= ty1; ++ty) g_spans.push_back({static_cast<std::int16_t>(ty), static_cast<std::int16_t>(tx0), static_cast<std::int16_t>(tx1)});
+        for (int ty = ty0; ty <= ty1; ++ty) append(ty, tx0, tx1);
     };
     if (rec[1] != 0 || tx1 - tx0 < 2) {
         whole();
-        return;
+        return total;
     }
     const double x[3] = {u2f(rec[4]), u2f(rec[6]), u2f(rec[8])}, y[3] = {u2f(rec[5]), u2f(rec[7]), u2f(rec[9])};
     const double inv = u2f(rec[10]);
@@ -540,7 +549,7 @@ void add_spans(const std::uint32_t *rec, std::uint32_t lo, std::uint32_t hi) {
         const double ca = (y[a] - y[b]) * inv, cb = (x[b] - x[a]) * inv, cc = (x[a] * y[b] - x[b] * y[a]) * inv;
         if (!std::isfinite(ca) || !std::isfinite(cb) || !std::isfinite(cc)) {
             whole();
-            return;
+            return total;
         }
         kind[e] = ca > 0.0 ? 1 : ca < 0.0 ? -1 : 0;
         m[e] = kind[e] ? -cb / ca : cb;
@@ -562,8 +571,9 @@ void add_spans(const std::uint32_t *rec, std::uint32_t lo, std::uint32_t hi) {
         if (empty || left > right) continue;
         const int rx0 = std::max(tx0, static_cast<int>(std::floor(std::max(left, -1.0) / span)));
         const int rx1 = std::min(tx1, static_cast<int>(std::floor(std::min(right, 4096.0) / span)));
-        if (rx0 <= rx1) g_spans.push_back({static_cast<std::int16_t>(ty), static_cast<std::int16_t>(rx0), static_cast<std::int16_t>(rx1)});
+        if (rx0 <= rx1) append(ty, rx0, rx1);
     }
+    return total;
 }
 
 bool reads_own_word(const std::uint32_t *rec, const std::uint32_t *setup) {
@@ -709,24 +719,20 @@ void flush_batch() {
     const std::uint32_t prims = static_cast<std::uint32_t>(b.prims.size() / kPrimWords);
     g_touched.clear();
     g_spans.clear();
-    g_span_start.resize(prims + 1);
-    for (std::uint32_t i = 0; i < prims; ++i) {
-        g_span_start[i] = static_cast<std::uint32_t>(g_spans.size());
-        add_spans(b.prims.data() + i * kPrimWords, b.boxes[i * 2], b.boxes[i * 2 + 1]);
-        for (std::size_t k = g_span_start[i]; k < g_spans.size(); ++k) {
-            const Span &sp = g_spans[k];
-            std::uint32_t t = static_cast<std::uint32_t>(sp.ty * g_tiles_per_row + sp.tx0);
-            for (int tx = sp.tx0; tx <= sp.tx1; ++tx, ++t)
-                if (!g_tile_count[t]++) g_touched.push_back(t);
-        }
+    std::uint32_t total = 0;
+    for (std::uint32_t i = 0; i < prims; ++i)
+        total += add_spans(b.prims.data() + i * kPrimWords, b.boxes[i * 2], b.boxes[i * 2 + 1], static_cast<std::uint16_t>(i));
+    // Count in a linear scan. Keeping the scattered tile writes out of
+    // span construction lets the compiler keep its inner loops compact.
+    for (const Span &span : g_spans) {
+        const auto end = span.first + span.length;
+        for (auto t = span.first; t < end; ++t)
+            if (!g_tile_count[t]++) g_touched.push_back(t);
     }
-    g_span_start[prims] = static_cast<std::uint32_t>(g_spans.size());
     plan_decodes(prims);
     const std::uint32_t prim_offset = arena_append(b.prims.data(), b.prims.size() * 4);
     const std::uint32_t setup_offset = arena_append(b.setups.data(), b.setups.size() * 4);
     for (const Decode &d : g_decodes) dispatch_linear(kDecode, d.words, push_params({setup_offset + d.setup * kSetupWords, d.offset, d.words}));
-    std::uint32_t total = 0;
-    for (std::uint32_t t : g_touched) total += g_tile_count[t];
     const std::uint32_t tiles = static_cast<std::uint32_t>(g_touched.size());
     const std::uint32_t tile_offset = static_cast<std::uint32_t>(g_arena.size());
     const std::uint32_t list_offset = tile_offset + tiles * 2 + 2;
@@ -740,19 +746,14 @@ void flush_batch() {
         grown[i * 2 + 1] = cursor;
         g_tile_fill[t] = cursor;
         cursor += g_tile_count[t];
+        g_tile_count[t] = 0;
     }
     grown[tiles * 2] = 0;
     grown[tiles * 2 + 1] = cursor;
     auto *halves = reinterpret_cast<unsigned char *>(grown + tiles * 2 + 2);
-    for (std::uint32_t i = 0; i < prims; ++i) {
-        const auto index = static_cast<std::uint16_t>(i);
-        for (std::uint32_t k = g_span_start[i]; k < g_span_start[i + 1]; ++k) {
-            const Span &sp = g_spans[k];
-            std::uint32_t t = static_cast<std::uint32_t>(sp.ty * g_tiles_per_row + sp.tx0);
-            for (int tx = sp.tx0; tx <= sp.tx1; ++tx, ++t) std::memcpy(halves + 2u * g_tile_fill[t]++, &index, 2);
-        }
-    }
-    for (std::uint32_t t : g_touched) g_tile_count[t] = 0;
+    for (const Span &span : g_spans)
+        for (auto t = span.first; t < span.first + span.length; ++t)
+            std::memcpy(halves + 2u * g_tile_fill[t]++, &span.primitive, 2);
     std::uint32_t snapshot_lo, snapshot_hi;
     const std::uint32_t snapshot = snapshot_batch(prims, snapshot_lo, snapshot_hi);
     const std::uint32_t param = push_params({tile_offset, prim_offset, setup_offset, tiles, list_offset, snapshot_lo, snapshot_hi});
@@ -1575,12 +1576,13 @@ void draw(const State &st, const Vertex *v, int count) {
         const float xy[6] = {x0, y0, x1, y1, x2, y2};
         for (int i = 0; i < 6; ++i) rec[4 + i] = f2u(xy[i]);
         rec[10] = f2u(1.0f / area);
-        const float sg = area > 0.0f ? 1.0f : -1.0f;
-        const auto inclusive = [&](float ax, float ay, float bx, float by) {
-            const float gx = (ay - by) * sg, gy = (bx - ax) * sg;
-            return gx > 0.0f || (gx == 0.0f && gy > 0.0f);
-        };
-        rec[27] = (inclusive(x1, y1, x2, y2) ? 1u : 0u) | (inclusive(x2, y2, x0, y0) ? 2u : 0u) | (inclusive(x0, y0, x1, y1) ? 4u : 0u);
+        // Translation and positive scaling preserve the edge order. Pack
+        // the 12.4 coordinates by increasing Y, breaking ties by decreasing X.
+        // A nonzero area excludes ties between complete vertex positions.
+        const auto edge_key = [](const Vertex &p) { return (p.y << 16) | (p.x ^ 0xffffu); };
+        const auto a = edge_key(v[0]), b = edge_key(v[1]), c = edge_key(v[2]);
+        const unsigned edges = (b > c ? 1u : 0u) | (c > a ? 2u : 0u) | (a > b ? 4u : 0u);
+        rec[27] = area > 0.0f ? edges : edges ^ 7u;
         for (int i = 0; i < 3; ++i) attrs(rec, i, v[i], fst, iip ? nullptr : &v[2]);
         rec[24] = v[0].z;
         rec[25] = f2u(static_cast<float>(static_cast<std::int64_t>(v[1].z) - static_cast<std::int64_t>(v[0].z)));

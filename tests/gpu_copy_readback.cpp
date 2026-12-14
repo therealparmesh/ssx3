@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -140,7 +141,7 @@ void check_varying_line_color(std::uint32_t scale) {
         check(actual == expected, "Varying line red and constant green/blue remain exact");
     }
 }
-void check_triangle_coverage(std::uint32_t scale, bool fractional) {
+void check_triangle_coverage(std::uint32_t scale, bool fractional, bool reversed) {
     fill_color(0x80123456u);
     ps2::gs::State state{};
     state.prim = 3u | 8u;
@@ -159,6 +160,7 @@ void check_triangle_coverage(std::uint32_t scale, bool fractional) {
         vertices[i].y = 32 + top + (i == 2 ? 14 * 16 : 0);
         vertices[i].r = 17; vertices[i].g = 90; vertices[i].b = 165; vertices[i].a = 128; vertices[i].q = 1;
     }
+    if (reversed) std::swap(vertices[1], vertices[2]);
     ps2::gs::gpu::draw(state, vertices, 3);
     std::vector<std::uint32_t> output;
     std::uint32_t width = 0, height = 0;
@@ -370,12 +372,14 @@ int main() {
     check_constant_alpha(scale);
     check_varying_color(scale);
     check_varying_line_color(scale);
-    check_triangle_coverage(scale, false);
-    check_triangle_coverage(scale, true);
+    for (bool reversed : {false, true}) {
+        check_triangle_coverage(scale, false, reversed);
+        check_triangle_coverage(scale, true, reversed);
+    }
     check_fade_and_modulation(scale);
     check_disjoint_setups(scale);
     check_decoded_textures(scale);
     ps2::gs::gpu::wait_idle();
-    EM_ASM({window.qaProbe.result=({passed:true,frames:$0,pixels:$1,hash:$2>>>0,scale:$3,synchronous:true,nonzeroSourceOffset:$4,modulationCases:4,fadeCases:3,constantAlphaCases:1,varyingColorCases:3,varyingLineCases:3,failedReadbackCases:$5,disjointSetupSamples:6,coveragePixels:1024*$3*$3,combinedFadeTint:true,decodedTextureCases:4});},received,pixels,hash,scale,offset,failed_readback_cases);
+    EM_ASM({window.qaProbe.result=({passed:true,frames:$0,pixels:$1,hash:$2>>>0,scale:$3,synchronous:true,nonzeroSourceOffset:$4,modulationCases:4,fadeCases:3,constantAlphaCases:1,varyingColorCases:3,varyingLineCases:3,failedReadbackCases:$5,disjointSetupSamples:6,coveragePixels:2048*$3*$3,combinedFadeTint:true,decodedTextureCases:4});},received,pixels,hash,scale,offset,failed_readback_cases);
     return 0;
 }

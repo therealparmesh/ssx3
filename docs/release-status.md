@@ -70,6 +70,23 @@ non-affiliation notice; that notice does not grant rights to game assets.
   layouts and cache-collision behavior. Smaller code alone cannot justify losing
   acceleration or changing these rules.
 
+## Tile construction on December 14
+
+Local Wasm SHA-256 `0addbca03ec21f12bc28e8b1a979a20a3a99e275288037280874ebc45ef77bfd`.
+Tile spans carry the first tile and primitive index. A linear pass counts
+references, then the prefix sum resets counters. Packed fixed-point edge
+comparisons preserve the top-left rule in both winding directions.
+The old and new tile lists matched byte for byte at scales 1–3 through
+65,536 primitives per batch. Across two sets of five synthetic Wasm runs
+with 1,024 primitives, median tile construction time fell 17–28%.
+This measures tile construction in isolation.
+
+In 90 seconds on Snow Jam with CPU affinity 0,1, Chromium averaged 59.986
+submissions/s with two gaps above 25 ms (maximum 34.84 ms). Firefox averaged
+60.000 with five such gaps (maximum 28.20 ms). Both passed every sync check
+with no worklet shortages or clipping. Firefox loopback matched 4,320,256
+stereo frames. The two-thread timing gate still fails.
+
 ## WebGPU presentation on December 14
 
 Local Wasm SHA-256 `95a4fd21d70fb23de6c824e9f0a3a60a0d065b799ca14c9f851f5b8f16122dde`.

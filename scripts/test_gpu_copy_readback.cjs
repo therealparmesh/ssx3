@@ -131,7 +131,7 @@ let browser;
     assert.equal(result.native.varyingColorCases, 3);
     assert.equal(result.native.varyingLineCases, 3);
     assert.equal(result.native.disjointSetupSamples, 6);
-    assert.equal(result.native.coveragePixels, 1024 * scale * scale);
+    assert.equal(result.native.coveragePixels, 2048 * scale * scale);
     assert.equal(result.native.combinedFadeTint, true);
     assert.equal(result.native.decodedTextureCases, 4);
     assert.equal(result.native.failedReadbackCases, mode === 'read-failure' ? 2 : 0);
