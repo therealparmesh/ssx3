@@ -25,6 +25,11 @@ namespace {
 
 constexpr std::uint64_t align16(std::uint64_t n) { return (n + 15) & ~15ull; }
 
+// Zero means no waiter. The low 31 bits identify the progress value the
+// waiter observed. Aliasing after 2^31 publications can only add a wake.
+// The full counter remains the futex predicate, including across wrap.
+constexpr std::uint32_t wait_token(std::uint32_t seen) { return seen | 0x80000000u; }
+
 Ring g_render, g_vu;
 thread_local Role g_role = Role::Emulation;
 #if defined(__EMSCRIPTEN__) && defined(PS2_RENDER_PROXY_WAKE)
@@ -142,7 +147,7 @@ std::uint64_t Ring::grow_for(std::uint64_t need, std::uint64_t head) {
     for (;;) {
         const std::uint32_t seen = freed_.load(std::memory_order_acquire);
         if (tail_.load(std::memory_order_acquire) == head) break;
-        producer_waiting_.store(1);
+        producer_waiting_.store(wait_token(seen));
         if (tail_.load() != head) wait(freed_, seen);
         producer_waiting_.store(0);
     }
@@ -181,7 +186,7 @@ void Ring::post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *d
             }
             break;
         }
-        producer_waiting_.store(1);
+        producer_waiting_.store(wait_token(seen));
         if (head + reservation - tail_.load() > capacity) wait(freed_, seen);
         producer_waiting_.store(0);
     }
@@ -198,9 +203,10 @@ void Ring::post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *d
 #endif
     if (bytes) std::memcpy(at + sizeof h, data, bytes);
     head_.store(head + need, std::memory_order_release);
-    posted_.fetch_add(1);
-    // The waiter owns its flag: an old notification must not disarm a later wait.
-    if (consumer_waiting_.load()) {
+    const auto previous = posted_.fetch_add(1);
+    // Only the first publication after the observed counter needs to wake
+    // this wait. A late publisher must never disarm a subsequent wait.
+    if (consumer_waiting_.load() == wait_token(previous)) {
         notify(posted_);
 #if defined(__EMSCRIPTEN__) && defined(PS2_RENDER_PROXY_WAKE)
         if (this == &g_render) post_render_wake(&posted_);
@@ -233,13 +239,13 @@ void Ring::pop(const Header &header) {
 
 void Ring::release_tail(std::uint64_t tail) {
     tail_.store(tail, std::memory_order_release);
-    freed_.fetch_add(1);
-    if (producer_waiting_.load()) notify(freed_);
+    const auto previous = freed_.fetch_add(1);
+    if (producer_waiting_.load() == wait_token(previous)) notify(freed_);
 }
 
 void Ring::wake() {
-    posted_.fetch_add(1);
-    if (consumer_waiting_.load()) {
+    const auto previous = posted_.fetch_add(1);
+    if (consumer_waiting_.load() == wait_token(previous)) {
         notify(posted_);
 #if defined(__EMSCRIPTEN__) && defined(PS2_RENDER_PROXY_WAKE)
         if (this == &g_render) post_render_wake(&posted_);
@@ -249,7 +255,7 @@ void Ring::wake() {
 
 void Ring::wait_for_work(int timeout_ms) {
     const std::uint32_t seen = posted_.load();
-    consumer_waiting_.store(1);
+    consumer_waiting_.store(wait_token(seen));
     if (head_.load() != tail_.load()) {
         consumer_waiting_.store(0);
         return;

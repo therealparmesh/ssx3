@@ -19,7 +19,7 @@ parser.add_argument('--cxx', default=os.environ.get('CXX', 'c++'))
 args = parser.parse_args()
 source = args.source.read_text()
 begin = source.index('constexpr std::size_t kChunk =')
-end = source.index('\nvoid service_disc()', begin)
+end = source.index('\nvoid wait_while_paused()', begin)
 code = source[begin:end]
 # Audio state is adjacent to the cache, but is not part of this fixture.
 audio_begin = code.index('struct AudioRing {')

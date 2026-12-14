@@ -13,12 +13,12 @@ if(process.env.SSX3_AUDIO_METRIC_BASELINE_DRIVER){
   instrument=source=>vm.runInNewContext(driver.slice(a,b)+';source',{source});
 }
 function fixture({read=0,queued=0,refill=false}={}){
-  const buffer=new SharedArrayBuffer(16+4096*4),ring=new Uint32Array(buffer,0,4),samples=new Int16Array(buffer,16);
+  const buffer=new SharedArrayBuffer(20+4096*4),ring=new Uint32Array(buffer,0,4),samples=new Int16Array(buffer,16);
   const qaBuffer=new SharedArrayBuffer(256),qa=new Int32Array(qaBuffer,0,16),stats=new Float64Array(qaBuffer,128,8);
   ring[0]=(read+queued)>>>0;ring[1]=read;ring[2]=4096;qa[0]=1;qa[8]=0x7fffffff;
   for(let i=0;i<4096;i++){samples[i*2]=4096;samples[i*2+1]=-8192;}
   let Output,writesRead=0;
-  const atomics={store(view,index,value){
+  const atomics={notify:Atomics.notify,store(view,index,value){
     if(view.buffer===buffer&&index===1&&refill==='late')Atomics.store(ring,0,(read+128)>>>0);
     return Atomics.store(view,index,value);
   },load(view,index){

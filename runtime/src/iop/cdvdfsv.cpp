@@ -1,3 +1,4 @@
+#include "disc_transfer.hpp"
 #include "kernel.hpp"
 #include "sif.hpp"
 
@@ -24,14 +25,6 @@ std::uint32_t g_stream_pos = 0;
 
 std::uint64_t delay(std::uint32_t sectors) { return usec_to_cycles(400) + static_cast<std::uint64_t>(sectors) * usec_to_cycles(200); }
 
-void read_to_ee(std::uint32_t sector, std::uint32_t count, std::uint32_t dst) {
-    std::vector<std::uint8_t> data(static_cast<std::size_t>(count) * disc::kSector);
-    disc::read(sector, count, data.data());
-    const std::uint32_t at = dst & (ps2::kRamSize - 1);
-    std::memcpy(ps2::g_ram + at, data.data(), std::min<std::size_t>(data.size(), ps2::kRamSize - at));
-    ps2::watch_span(at, static_cast<std::uint32_t>(std::min<std::size_t>(data.size(), ps2::kRamSize - at)), "cdvd:read");
-}
-
 }
 
 void install_cdvdfsv() {
@@ -52,9 +45,7 @@ void install_cdvdfsv() {
             schedule(now() + usec_to_cycles(1000), j);
             return;
         }
-        std::vector<std::uint8_t> data(static_cast<std::size_t>(j.b) * disc::kSector);
-        disc::read(j.a, j.b, data.data());
-        for (std::size_t i = 0; i < data.size(); ++i) write8(j.c + static_cast<std::uint32_t>(i), data[i]);
+        read_to_iop(j.a, j.b, j.c);
         sif::complete_call(0x80000595u);
     });
     sif::register_hle_server(0x80000592u, [](std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t ret, std::uint32_t ret_size) {

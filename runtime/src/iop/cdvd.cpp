@@ -1,3 +1,4 @@
+#include "disc_transfer.hpp"
 #include "kernel.hpp"
 
 #include "ps2/disc.hpp"
@@ -80,9 +81,7 @@ void install_cdvd() {
             schedule(now() + usec_to_cycles(1000), j);
             return;
         }
-        std::vector<std::uint8_t> data(static_cast<std::size_t>(j.b) * disc::kSector);
-        disc::read(j.a, j.b, data.data());
-        for (std::size_t i = 0; i < data.size(); ++i) write8(j.c + static_cast<std::uint32_t>(i), data[i]);
+        read_to_iop(j.a, j.b, j.c);
         finish_read();
     });
     register_hle_library("cdvdman", 0x0101);

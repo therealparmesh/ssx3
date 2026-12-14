@@ -12,10 +12,10 @@ parser.add_argument('--cxx', default='c++')
 args = parser.parse_args()
 root = Path(__file__).resolve().parent.parent
 source = (root / 'host/web.cpp').read_text()
-fixed = '''        while (g_paused.load() || audio_queued_ms() > g_audio_target_frames / 48.0) {
-            if (g_paused.load()) wait_while_paused();
-            else usleep(1000);
-        }'''
+pace_start = source.index('void pace() {')
+begin = source.index('        const auto write = g_audio.write.load();', pace_start)
+end = source.index('\n        g_next_frame = 0.0;\n        return;', begin)
+fixed = source[begin:end]
 old = '        while (audio_queued_ms() > g_audio_target_frames / 48.0 && !g_paused.load()) usleep(1000);'
 assert source.count(fixed) == 1
 
@@ -29,7 +29,7 @@ def fragment(text):
 variants = [('current', source, None),
             ('missing-split-reserve', source.replace('split_presenter ? 4608.0 : ', ''),
              'Wrong presentation-path reserve'),
-            ('fixed-80ms-ceiling', source.replace(fixed, fixed.replace('g_audio_target_frames / 48.0', '80.0')),
+            ('fixed-80ms-ceiling', source.replace(fixed, fixed.replace('write - read <= target', 'write - read <= 3840')),
              'Configured audio reserve bypassed'),
             ('old-pause-escape', source.replace(fixed, old), 'Pause escaped without acknowledgement'),
             ('missing-budget-recheck', source.replace(fixed, old + '\n        if (g_paused.load()) wait_while_paused();'),

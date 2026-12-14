@@ -31,6 +31,8 @@ extern Cpu g_cpu;
 
 inline std::uint32_t phys(std::uint32_t a) { return a & 0x1FFFFFFFu; }
 
+inline bool is_ram(std::uint32_t p) { return p < 0x00800000u; }
+
 inline std::uint8_t *ram_ptr(std::uint32_t a) { return g_ram + (phys(a) & (kRamSize - 1)); }
 
 inline std::uint32_t ram32(std::uint32_t a) {

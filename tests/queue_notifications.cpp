@@ -59,6 +59,12 @@ int main() {
 #endif
         if (!q.peek(header, bytes) || header.arg0 != 0) std::abort();
         q.pop(header); // Delayed after publishing the first freed counter.
+#if TEST_BURST
+        for (unsigned i = 1; i < 4; ++i) {
+            if (!q.peek(header, bytes) || header.arg0 != i) std::abort();
+            q.pop(header);
+        }
+#endif
         firstReturned.store(true);
 #if !TEST_EARLY
         while (!waitArmed.load()) std::this_thread::yield();
@@ -75,8 +81,8 @@ int main() {
 #endif
     consumer.join();
     bool valid = true;
-    const unsigned first = TEST_EARLY ? 1 : 2;
-    for (unsigned i = first; i < first + 4; ++i) {
+    const unsigned first = TEST_BURST ? 4 : TEST_EARLY ? 1 : 2;
+    for (unsigned i = first; i < (TEST_BURST ? 5 : first + 4); ++i) {
         valid = valid && q.peek(h, data) && h.arg0 == i;
         if (valid) q.pop(h);
     }
@@ -86,6 +92,10 @@ int main() {
         while (!waiterReady.load()) std::this_thread::yield();
 #endif
         q.post(kGif, 1, 0, nullptr, 0); // Delayed after publishing the counter.
+#if TEST_BURST
+        for (unsigned i = 2; i <= 12; ++i) q.post(kGif, i, 0, nullptr, 0);
+        q.wake();
+#endif
         firstReturned.store(true);
 #if !TEST_EARLY
         while (!waitArmed.load()) std::this_thread::yield();
@@ -99,7 +109,14 @@ int main() {
 #endif
     q.wait_for_work(200);
     producer.join();
-    const bool valid = q.peek(h, data) && h.arg0 == (TEST_EARLY ? 1u : 2u);
+    bool valid = q.peek(h, data) && h.arg0 == (TEST_EARLY ? 1u : 2u);
+#if TEST_BURST
+    for (unsigned i = 1; i <= 12; ++i) {
+        if (!q.peek(h, data) || h.arg0 != i) std::abort();
+        q.pop(h);
+    }
+    valid = valid && !q.peek(h, data);
+#endif
 #endif
     std::printf("{\"timedOut\":%s,\"contentsCorrect\":%s,\"notifications\":%u}\n",
         timedOut ? "true" : "false", valid ? "true" : "false", notificationGeneration);

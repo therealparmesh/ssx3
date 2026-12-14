@@ -9,7 +9,7 @@
 #include <thread>
 
 using useconds_t = unsigned;
-struct Ring { std::atomic<unsigned> write{5000}, read{0}, active{1}; unsigned capacity = 1u << 14; } g_audio;
+struct Ring { std::atomic<unsigned> write{5000}, read{0}, active{1}, wake_at{0}; unsigned capacity = 1u << 14; } g_audio;
 std::atomic<bool> g_paused{false};
 std::atomic<unsigned> g_pause_request{0}, g_pause_acknowledged{0}, sleeps{0};
 double g_next_frame = 0;
@@ -23,17 +23,23 @@ void audio_test_sleep(unsigned microseconds) {
     ++sleeps;
     std::this_thread::sleep_for(std::chrono::microseconds(microseconds));
 }
+void emscripten_futex_wait(std::atomic<unsigned> *word, unsigned expected, double timeout) {
+    if (word != &g_audio.read || timeout <= 0 || timeout > 16 ||
+        g_audio.wake_at.load() != g_audio.write.load() - static_cast<unsigned>(g_audio_target_frames))
+        std::abort();
+    if (word->load() == expected) audio_test_sleep(static_cast<unsigned>(timeout * 1000));
+}
 #include HOST_AUDIO_PACING
 
 void expect(bool condition, const char *message) {
     if (!condition) { std::fprintf(stderr, "%s\n", message); std::exit(1); }
 }
-void test_budget(bool surface, bool split) {
+void test_budget(bool surface, bool split, unsigned start = 0) {
     using namespace std::chrono_literals;
     configure_audio_reserve(surface, split);
     const unsigned target = split ? 4608 : surface ? 3072 : 1920;
     expect(g_audio_target_frames == target, "Wrong presentation-path reserve");
-    g_audio.write = target + 48; g_audio.read = 0; g_audio.active = 1;
+    g_audio.write = start + target + 48; g_audio.read = start; g_audio.active = 1;
     g_paused = false; sleeps = 0;
     auto work = std::async(std::launch::async, [] { pace(); });
     const auto deadline = std::chrono::steady_clock::now() + 3s;
@@ -42,7 +48,7 @@ void test_budget(bool surface, bool split) {
         std::this_thread::sleep_for(1ms);
     }
     expect(work.wait_for(20ms) == std::future_status::timeout, "Configured audio reserve bypassed");
-    g_audio.read = 48; // Exactly the path's reserve remains.
+    g_audio.read = start + 48; // Exactly the path's reserve remains.
     expect(work.wait_for(3s) == std::future_status::ready, "Reserve boundary did not release pacing");
     work.get();
 }
@@ -79,6 +85,7 @@ void test_pause(bool drain_while_paused, bool surface, bool split) {
 int main() {
     for (bool surface : {false, true}) for (bool split : {false, true}) {
         test_budget(surface, split);
+        test_budget(surface, split, 0xffffffe0u);
         test_pause(false, surface, split);
         test_pause(true, surface, split);
     }

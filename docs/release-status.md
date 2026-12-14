@@ -31,6 +31,36 @@ all 157 retained files matched their input checksums. Game data and generated
 game binaries stay private. The site retains authentication and its
 non-affiliation notice; that notice does not grant rights to game assets.
 
+## Queue, playback and disc transfers on December 14
+
+Local Wasm SHA-256 `fcfd8729dfeac7db777d9796dda03b02f2f21a4f01e1d0422203551c14c7ce6e`.
+Each run includes 90 seconds of loading and automated play on Linux with
+Radeon 780M graphics. CPU affinity limits apply to the browser process tree.
+
+| Browser and course | CPUs | Submissions/s | p99 gap | Max gap | Over 25 ms | Sync |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Firefox Snow Jam | 0,1 | 60.000 | 20.06 ms | 27.36 ms | 1 | 45/45 |
+| Chromium Snow Jam | 0,1 | 59.983 | 19.32 ms | 41.87 ms | 1 | 46/46 |
+| Chromium Happiness | 0,1,8,9 | 59.999 | 17.94 ms | 20.04 ms | 0 | 46/46 |
+| Firefox Metro-City | 0,1,8,9 | 60.000 | 18.40 ms | 23.22 ms | 0 | 45/45 |
+
+All four runs kept a 256 MiB heap and recorded zero missing or clipped PCM
+frames, image replacements, read failures or application errors. Firefox
+PipeWire loopback matched 8,640,512 stereo frames exactly. Chromium audio
+coverage ends at the worklet. Each two-thread run missed one deadline with
+three images queued. Firefox spent 10.28 ms inside the submit call. Chromium
+entered submission late and returned in 0.01 ms. Neither observation identifies
+how much wall time the OS spent running other threads.
+
+The first publication for a waiting graphics thread now triggers its wake.
+In separate 44-second Chromium Snow Jam samples, instrumented proxy callback
+counts fell from 2,774,217 to 19,657. The audio worklet wakes the producer
+when playback reaches its reserve instead of polling every millisecond.
+Range fetches skip staging for up to 16 fragments. The renderer no longer
+scans 256 cache slots every iteration. Contiguous disc transfers write
+directly into guest RAM, preserving the fallback for boundary and device
+writes. These changes reduce measured work without guaranteeing frame timing.
+
 ## Retained optimizations and constraints
 
 - Upload caching uses 4 MiB each on CPU/GPU instead of 16 MiB each. Exact payload
@@ -321,7 +351,7 @@ including immediate neutral input while hidden and held input on resume.
 ## Validation and interpretation
 
 Use [building](building.md) and [validation](validation.md) for reproducible local
-commands. Current native coverage has 32 checks. The current renderer checks exercise
+commands. Current native coverage has 33 checks. The current renderer checks exercise
 11 fixture modes per browser, including negative shader/decode and failed-readback
 cases. The 600-image native comparisons apply to earlier builds. Controller checks cover 28
 keyboard/virtual-controller checkpoints per browser; they are separate from

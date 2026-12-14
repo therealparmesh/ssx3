@@ -788,6 +788,8 @@ class Output extends AudioWorkletProcessor {
     this.ring = new Uint32Array(buffer, base, 4);
     this.capacity = this.ring[2];
     this.samples = new Int16Array(buffer, base + 16, this.capacity * 2);
+    // notify requires a signed view. The wake counter follows the PCM.
+    this.pacing = new Int32Array(buffer, base, this.capacity + 5);
     this.left = 0;
     this.right = 0;
   }
@@ -796,6 +798,7 @@ class Output extends AudioWorkletProcessor {
     let write = Atomics.load(this.ring, 0);
     const mask = this.capacity - 1;
     let read = Atomics.load(this.ring, 1);
+    const before = read;
     for (let i = 0; i < left.length; ++i) {
       // A producer may publish another batch while this callback is playing.
       // Recheck only at exhaustion; buffered playback keeps its single load.
@@ -814,6 +817,10 @@ class Output extends AudioWorkletProcessor {
     }
     Atomics.store(this.ring, 1, read);
     Atomics.store(this.ring, 3, 1);
+    // Unsigned distances handle wrap. Only the quantum crossing the
+    // requested read position wakes the producer, never a silent tail.
+    const distance = (Atomics.load(this.pacing, this.capacity + 4) - before) >>> 0;
+    if (distance && distance <= ((read - before) >>> 0)) Atomics.notify(this.pacing, 1, 1);
     return true;
   }
 }

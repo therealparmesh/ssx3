@@ -17,7 +17,6 @@ namespace {
 
 alignas(16) std::uint8_t g_scratchpad[1024];
 
-bool is_ram(std::uint32_t p) { return p < 0x00800000u; }
 bool is_scratchpad(std::uint32_t p) { return (p & ~0x3FFu) == 0x1F800000u; }
 
 }

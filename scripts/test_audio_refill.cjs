@@ -10,7 +10,7 @@ assert(source, 'Missing production audio worklet');
 const sample = (position, channel) => ((position >>> 0) % 1024 + 1) * (channel ? -8 : 16);
 function fixture({ read = 0, queued = 0, duringSample, duringOutput, afterPlayback = false, refillFrames = 128 } = {}) {
   const capacity = 4096;
-  const buffer = new SharedArrayBuffer(16 + capacity * 4);
+  const buffer = new SharedArrayBuffer(20 + capacity * 4);
   const ring = new Uint32Array(buffer, 0, 4);
   const samples = new Int16Array(buffer, 16);
   ring[0] = ring[1] = read;
@@ -36,7 +36,14 @@ function fixture({ read = 0, queued = 0, duringSample, duringOutput, afterPlayba
       },
     });
   };
+  const wakes = [];
   const atomics = {
+    notify(view, index, count) {
+      assert.equal(view.buffer, buffer);
+      assert.equal(view.byteOffset + index * 4, 4);
+      assert.equal(count, 1);
+      wakes.push(ring[1]);
+    },
     load(view, index) { if (view.buffer === buffer && index === 0) ++writeLoads; return Atomics.load(view, index); },
     store(view, index, value) {
       // Publication after output has been computed must remain queued.
@@ -45,7 +52,7 @@ function fixture({ read = 0, queued = 0, duringSample, duringOutput, afterPlayba
     },
   };
   vm.runInNewContext(source, {
-    AudioWorkletProcessor: class {}, Int16Array: SampleView, Uint32Array, Atomics: atomics,
+    AudioWorkletProcessor: class {}, Int32Array, Int16Array: SampleView, Uint32Array, Atomics: atomics,
     registerProcessor(name, type) { assert.equal(name, 'ps2-output'); Output = type; },
   });
   const processor = new Output({ processorOptions: { buffer, base: 0 } });
@@ -59,9 +66,24 @@ function fixture({ read = 0, queued = 0, duringSample, duringOutput, afterPlayba
     get(target, property) { return Reflect.get(target, property, target); },
   });
   return {
-    ring, channels, process() { return processor.process([], [[left, channels[1]]]); },
+    ring, channels, wakes,
+    wakeAt(counter) { Atomics.store(new Uint32Array(buffer), capacity + 4, counter); },
+    process() { return processor.process([], [[left, channels[1]]]); },
     get writeLoads() { return writeLoads; },
   };
+}
+for (const read of [0, 0xffffffc0]) {
+  for (const distance of [0, 1, 64, 128, 129, 255, 257]) {
+    const f = fixture({ read, queued: 256 });
+    f.wakeAt(read + distance);
+    f.process(); f.process(); f.process();
+    const expected = distance && distance <= 256 ? [(read + Math.ceil(distance / 128) * 128) >>> 0] : [];
+    assert.deepEqual(f.wakes, expected, 'Wake exactly once after consuming through the requested position');
+  }
+  const f = fixture({ read, queued: 16 });
+  f.wakeAt(read + 17);
+  f.process();
+  assert.deepEqual(f.wakes, [], 'Silence cannot release the pacing wait');
 }
 function exact(channels, start, from = 0, count = 128 - from) {
   for (let i = 0; i < count; ++i) for (let channel = 0; channel < 2; ++channel)

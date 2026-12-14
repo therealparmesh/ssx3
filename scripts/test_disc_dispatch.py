@@ -69,16 +69,17 @@ int main() {
     reset_cache();Slot *s=want(7);
     check(s&&s->state.load()==kLoading&&s->attempts==1&&pending.size()==1&&started==0,
           "Wanted disc data must queue a main-thread fetch without a renderer service iteration");
-    service_disc();check(want(7)==s&&pending.size()==1&&started==0,"Fallback service or cache hit duplicated dispatch");
+    dispatch_fetch(*s);check(want(7)==s&&pending.size()==1&&started==0,"Repeated dispatch or cache hit duplicated dispatch");
     fail_next=true;run_one();check(s->state.load()==kFailed&&started==1,"Failure did not settle the slot");
     check(!disc_ready(7ull*kChunk,1)&&s->state.load()==kLoading&&s->attempts==2&&pending.size()==1,"Retry must queue without rendering");
-    service_disc();check(pending.size()==1,"Retry was duplicated");run_one();
+    dispatch_fetch(*s);check(pending.size()==1,"Retry was duplicated");run_one();
     std::uint8_t byte=0;check(read_disc(7ull*kChunk+17,&byte,1)==1&&byte==7,"Queued completion returned wrong disc bytes");
     const auto count=started;ps2web_start_fetch(-1);ps2web_start_fetch(kSlots);ps2web_start_fetch(static_cast<int>(s-g_slots));check(started==count,"Invalid or completed slots must not start a request");
     reset_cache();
     for(unsigned i=0;i<kSlots;i++)check(want(100+i)!=nullptr,"Could not reserve a free slot");
     check(pending.size()==kSlots&&want(1000)==nullptr,"Pending request count or ownership is unbounded");
-    service_disc();check(pending.size()==kSlots,"Fallback duplicated pending requests");
+    for(auto &slot:g_slots)dispatch_fetch(slot);
+    check(pending.size()==kSlots,"Repeated dispatch duplicated pending requests");
     while(!pending.empty())run_one();
     for(unsigned i=0;i<kSlots;i++)check(find_slot(100+i)&&find_slot(100+i)->state.load()==kReady,"Dispatch lost or retagged a reserved slot");
     reset_cache();const auto before=started;fail_always=true;bool stopped=false;

@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -72,15 +73,32 @@ EM_JS(void, ps2web_fetch, (const char *url, double offset, int size, void *out, 
                 }
                 // Header validation alone cannot bound arrayBuffer() if a
                 // broken server sends an oversized body. Copy at most one chunk.
-                const bytes = new Uint8Array(size), reader = response.body?.getReader();
+                const reader = response.body?.getReader();
                 if (!reader) throw new Error('missing disc range body');
-                let written = 0, complete = false;
+                // Retain ordinary fetch chunks until validation, then copy
+                // once into Wasm. Bound references even for tiny fragments.
+                const parts = [];
+                const copyParts = (target, pos) => {
+                    for (const fragment of parts) {
+                        target.set(fragment, pos);
+                        pos += fragment.byteLength;
+                    }
+                };
+                let bytes, written = 0, complete = false;
                 try {
                     for (;;) {
                         const part = await reader.read();
                         if (part.done) { complete = true; break; }
                         if (part.value.byteLength > size - written) throw new Error('oversized disc range response');
-                        bytes.set(part.value, written); written += part.value.byteLength;
+                        if (!part.value.byteLength) continue;
+                        if (!bytes && parts.length === 16) {
+                            bytes = new Uint8Array(size);
+                            copyParts(bytes, 0);
+                            parts.length = 0;
+                        }
+                        if (bytes) bytes.set(part.value, written);
+                        else parts.push(part.value);
+                        written += part.value.byteLength;
                     }
                 } finally {
                     if (!complete) reader.cancel().catch(() => {});
@@ -90,7 +108,9 @@ EM_JS(void, ps2web_fetch, (const char *url, double offset, int size, void *out, 
                 if (Module.stoppedForReload) {
                     Atomics.store(HEAP32, attempts >> 2, 4); finish(4); return;
                 }
-                HEAPU8.set(bytes, out); stats.loadedBytes += size; finish(3); return;
+                if (bytes) HEAPU8.set(bytes, out);
+                else copyParts(HEAPU8, out);
+                stats.loadedBytes += size; finish(3); return;
             } catch (error) { failure = error; }
             finally { clearTimeout(timeout); }
             const used = Atomics.load(HEAP32, attempts >> 2);
@@ -322,7 +342,10 @@ struct AudioRing {
     std::uint32_t capacity = kAudioFrames;
     std::atomic<std::uint32_t> active{0};
     std::int16_t samples[kAudioFrames * 2];
+    std::atomic<std::uint32_t> wake_at{0};
 };
+static_assert(offsetof(AudioRing, read) == 4 && offsetof(AudioRing, samples) == 16 &&
+              offsetof(AudioRing, wake_at) == 16 + 4 * kAudioFrames);
 
 AudioRing g_audio;
 ps2::audio::RateConverter g_audio_converter;
@@ -492,10 +515,6 @@ std::size_t read_disc(std::uint64_t offset, void *out, std::size_t size) {
     return done;
 }
 
-void service_disc() {
-    for (Slot &s : g_slots) dispatch_fetch(s);
-}
-
 void wait_while_paused() {
     while (g_paused.load()) {
         g_pause_acknowledged.store(g_pause_request.load());
@@ -593,9 +612,21 @@ void pace() {
         // Pace against the same reserve as the converter. A separate larger
         // ceiling lets resume build excess latency that later drains away.
         // Acknowledge pauses here and recheck the reserve after resume too.
-        while (g_paused.load() || audio_queued_ms() > g_audio_target_frames / 48.0) {
-            if (g_paused.load()) wait_while_paused();
-            else usleep(1000);
+        // This thread owns write, so its release point stays fixed while
+        // parked. Publish it before sampling read. A concurrent consumption
+        // either satisfies the budget or makes the futex comparison fail.
+        const auto write = g_audio.write.load();
+        const auto target = static_cast<std::uint32_t>(g_audio_target_frames);
+        g_audio.wake_at.store(write - target);
+        for (;;) {
+            if (g_paused.load()) {
+                wait_while_paused();
+                continue;
+            }
+            const auto read = g_audio.read.load();
+            if (write - read <= target) break;
+            // Bound recovery if the browser suspends the audio worklet.
+            emscripten_futex_wait(&g_audio.read, read, 16.0);
         }
         g_next_frame = 0.0;
         return;
@@ -698,6 +729,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE void ps2web_pause(int paused) {
     // A rapid resume/pause must not reuse the previous acknowledgement.
     if (paused) {
         ++g_pause_request;
+        emscripten_futex_wake(&g_audio.read, 1);
         ps2web_release_presenter();
     }
 }
@@ -855,7 +887,6 @@ int main(int argc, char **argv) {
         g_render_idle.store(g_render_idle.load() + emscripten_get_now() - start);
     };
     for (;;) {
-        service_disc();
         bool displayed = false;
         const ps2::Rendered rendered = ps2::render_pending(surface, copy ? blit : none, wait_shown, 6.0, &displayed);
         if (rendered == ps2::Rendered::presented) ps2web_frame_done(displayed);
