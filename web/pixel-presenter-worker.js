@@ -11,7 +11,8 @@ importScripts('./frame-clock.js');
   let uploadBuffer, uploadDestination, uploadLayout, uploadSize, uploadSource;
   // Firefox queue writes can wait inside the display callback. Prepare its
   // next texture between refreshes, retaining the pinned slot until drawn.
-  const prepareUploads = /Firefox\//.test(scope.navigator?.userAgent || '');
+  const firefox = /Firefox\//.test(scope.navigator?.userAgent || '');
+  const prepareUploads = firefox || !!scope.scheduler?.postTask;
   let prepared = null, prepareTimer = null, preparedUploads = 0, fallbackUploads = 0;
   const pending = { get length() {
     let count = prepared ? 1 : 0;
@@ -188,21 +189,27 @@ importScripts('./frame-clock.js');
   const interval = 1000 / 60;
   let backup = null, nextStamp = 0, lastSubmit = 0, coveredUntil = 0;
   function cancelBackup() {
-    if (backup !== null) clearTimeout(backup);
+    if (backup !== null && typeof backup !== "function") clearTimeout(backup);
     backup = null;
   }
   function armBackup() {
     if (!nextStamp || coveredUntil || !prepared || backup !== null ||
         Math.abs(clock.refreshInterval() - interval) > 0.3) return;
-    const deadline = Math.max(nextStamp + 2, lastSubmit + 12);
-    backup = setTimeout(() => {
+    const deadline = Math.max(nextStamp + 0.5, lastSubmit + 12);
+    const delay = Math.max(0, Math.ceil(deadline - performance.now()));
+    const cover = () => {
       backup = null;
       if (!prepared || stopped || paused || pending.length < 2) return;
       try {
         coveredUntil = nextStamp + interval / 2;
         submitFrame(nextStamp);
       } catch (error) { failure(error); }
-    }, Math.max(0, Math.ceil(deadline - performance.now())));
+    };
+    if (scope.scheduler?.postTask) {
+      backup = cover;
+      scope.scheduler.postTask(() => { if (backup === cover) cover(); },
+        { priority: 'user-blocking', delay }).catch(failure);
+    } else backup = setTimeout(cover, delay);
   }
   function submitFrame(stamp) {
     const uploaded = prepared !== null;
@@ -254,7 +261,7 @@ importScripts('./frame-clock.js');
       uploadSize = { width: textureWidth, height: textureHeight, depthOrArrayLayers: 1 };
       // Buffer-to-texture copies require aligned rows. Other widths retain
       // the ordinary texture upload, with the same pixels and filtering.
-      if (!prepareUploads && (textureWidth * 4) % 256 === 0) {
+      if (!firefox && (textureWidth * 4) % 256 === 0) {
         uploadBuffer = device.createBuffer({ size: textureWidth * textureHeight * 4,
           usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
         uploadSource = { buffer: uploadBuffer, bytesPerRow: textureWidth * 4, rowsPerImage: textureHeight };

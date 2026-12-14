@@ -2,8 +2,9 @@
 
 ## Readiness and known failures
 
-Production readiness remains unqualified. The two-core Linux race opening still
-exhausts the Firefox audio buffer. Mac-specific qualification is out of scope.
+Firefox and Chromium passed local 90-second race checks with three CPU cores.
+Two-thread results remain inconsistent for video and audio delivery. Production
+readiness remains unqualified. Mac-specific qualification is out of scope.
 
 The iPhone 14 Firefox report of slow play and tab restarts with touch controls is
 unverified. Physical phone testing was waived. Keyboard and virtual-controller
@@ -68,6 +69,61 @@ non-affiliation notice; that notice does not grant rights to game assets.
 - Preserve PS2 floating-point, alias routing, VU code-cache invalidation, save
   layouts and cache-collision behavior. Smaller code alone cannot justify losing
   acceleration or changing these rules.
+
+## Local race tests with priority scheduling
+
+Workers with scheduler.postTask prepare uploads between refreshes and post one
+high-priority task to cover a late 60 Hz refresh. Firefox retains a timer
+fallback. A fresh display callback must arrive before another backup can run.
+The tests below used Linux, a Radeon 780M, the Wasm build identified below
+and CPU affinity applied to the browser and all its workers. The 90-second
+windows include loading, the race opening, steering, jumps and boost.
+
+| Browser | CPU affinity | Submissions/s | Max gap | Over 25 ms | Missing PCM | Sync passed |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Firefox 162 | 0,1,2 | 60.00 | 20.90 ms | 0 | 0 | 45/45 |
+| Firefox 162 | 0,1,8,9 | 60.00 | 22.02 ms | 0 | 0 | 45/45 |
+| Chromium 158 | 0,1,2 | 60.00 | 22.12 ms | 0 | 0 | 46/46 |
+| Chromium 158 | 0,1,8,9 | 59.99 | 20.83 ms | 0 | 0 | 46/46 |
+
+CPUs 0 and 8 share a physical core, as do 1 and 9. In each Firefox run
+above, all 4,320,256 stereo frames matched the isolated PipeWire stream.
+Chromium audio checks used the worklet and source clock only. All four
+runs retained a 256 MiB heap, with no replacements, clipping or failed reads.
+Each browser passed 14 presenter checks and 28 controller checks. Chromium
+also passed 14 layout and touch checks.
+
+Under two-thread affinity (0,1), Firefox passed a race-only window at 60.00
+submissions/s and a 24.86 ms maximum. Starting earlier exposed six gaps over
+25 ms, a 33.38 ms maximum and one failed sync sample. PipeWire alignment
+shifted by 512 samples despite zero worklet shortages. Chromium with priority
+scheduling measured 59.98 submissions/s, two gaps over 25 ms (max 30.78 ms)
+and 46/46 sync checks during racing, compared with a 67.71 ms maximum before
+priority scheduling. These are individual runs and include browser scheduling
+variance.
+
+## Cinematic and vertex changes
+
+Performance mode takes the game's own skip branch when the game queries
+NISSkip. Original mode preserves manual control. The hook validates the query
+and branch in both translations. It does not inject pad events. The renderer
+decodes complete PACKED STQ, RGBA, XYZF2 runs directly, retaining scalar
+handling for incomplete triples and developer traces.
+
+In a Wasm microbenchmark, 40,000 batches of 64 vertices took a median 20.71 ms
+versus 38.85 ms with scalar dispatch (two runs of seven samples per variant,
+reversed order). Draw counts and checksums matched. These times cover only
+packet decoding and vertex assembly with a stub draw sink.
+
+The same six-confirm Snow Jam route below was repeated with Wasm SHA-256
+`fa48c9bab85d615804d9b7eaa6a5b8910e522a4dcf5c274356610b23c15c3e98`.
+Before priority scheduling, two-core Firefox submitted 59.986 frames/s for 90 seconds. All 45 source-clock
+checks passed. All 4,319,744 stereo frames matched the isolated PipeWire
+capture at a single offset. Four submissions exceeded 25 ms (max 30.92 ms,
+p99 20.16 ms). A separate 18-second test starting during loading measured
+59.78 submissions/s, six gaps over 25 ms and zero audio loss. Neither passes
+the video deadline. The earlier VIF batching experiment lost 6,976 audio
+frames in 12 seconds and was discarded.
 
 ## Local WebGPU playback at f8b9b4f
 

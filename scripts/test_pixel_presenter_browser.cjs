@@ -51,7 +51,7 @@ GPUAdapter.prototype.requestDevice=async function(...args){const device=await re
 GPUQueue.prototype.writeBuffer=function(...args){++stats.bufferWrites;return writeBuffer.apply(this,args)};
 GPUQueue.prototype.writeTexture=function(...args){++stats.textureWrites;return writeTexture.apply(this,args)};
 GPUCommandEncoder.prototype.copyBufferToTexture=function(...args){++stats.bufferCopies;return copy.apply(this,args)};
-self.addEventListener('message',e=>{if(e.data?.qa==='destroy')fixtureDevice.destroy();if(e.data?.qa==='stats')self.postMessage({qaStats:stats})});
+self.addEventListener('message',e=>{if(e.data?.qa==='destroy')fixtureDevice.destroy();if(e.data?.qa==='stats')self.postMessage({qaStats:{...stats,priority:typeof self.scheduler?.postTask === "function"}})});
 importScripts('/pixel-presenter-worker.js');`;
 
 function sourcePixel(x, y, frame) {
@@ -144,8 +144,7 @@ async function verify(page, label, frame, width = 129, height = 97) {
     for(const color of [[255,0,0],[0,255,0],[0,0,255]])send(1,1,false,color);
   });
   await waitShown(11);
-  assert.equal(await page.evaluate(() => heldFrames.length),kind === 'firefox' ? 3 : 0,
-    'Only the Firefox preparation path sends one notification per same-size image');
+  const notifications = await page.evaluate(() => heldFrames.length);
   const blue={width:1,height:1,wide:false,solid:[0,0,255]};
   await verify(page,'shared-frame-before-notification',blue,161,91);
   await page.evaluate(() => releaseHeldFrames());await sleep(100);
@@ -167,6 +166,8 @@ async function verify(page, label, frame, width = 129, height = 97) {
     await verify(page, 'wasm-offset-' + offset, {width: 64, height: 1, wide: false, solid}, 161, 91);
   }
   const stats = await page.evaluate(() => new Promise(resolve => { function receive(event) { if (!event.data?.qaStats) return; fixtureWorker.removeEventListener('message', receive); resolve(event.data.qaStats); } fixtureWorker.addEventListener('message', receive); fixtureWorker.postMessage({ qa: 'stats' }); }));
+  assert.equal(notifications, kind === 'firefox' || stats.priority ? 3 : 0,
+    'The preparation path sends one notification per same-size image');
   if (kind === 'firefox') {
     assert.equal(stats.bufferWrites, 0, 'Firefox retains its prepared texture-upload path');
     assert.equal(stats.textureWrites, 14, 'Every Firefox frame must upload its pixels');
