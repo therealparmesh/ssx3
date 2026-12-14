@@ -27,7 +27,7 @@ options:
   --pnach-section S  also apply the patches under [S] in those files, the way
                      enabling them in PCSX2 does; lines outside any section
                      always apply
-  --ssx3-fast-boot   retain optional skips for the verified SSX 3 USA startup
+  --ssx3-fast-boot   add SSX 3 USA startup and Performance mode cinematic skips
   --optional-visual PC retain this decorative void function behind the visual
                      setting; repeat for each original hexadecimal entry
 EOF

@@ -52,7 +52,7 @@ The steering and air-control labels assume the game's **Default** controller set
 
 Opening logos, the timed startup screen and opening movies are skipped. There is no full-intro option. The normal title screen, memory-card prompts and profile choices remain interactive.
 
-**Performance** visual effects are the default. **Original (lens flares)** restores the translated decorative effects and can reduce frame rate. Resolution and aspect ratio are also selectable. Settings save the current memory card before reloading; a failed save leaves the old setting intact.
+**Performance** visual effects are the default. The player skips cinematics when the game offers its skip action. **Original** restores manual skipping and lens flares and can reduce frame rate. Resolution and aspect ratio are also selectable. Settings save the current memory card before reloading; a failed save leaves the old setting intact.
 
 Live FPS/statistics and GPU timestamp queries are opt-in. Add `?debug` to the player URL to show diagnostics and GPU timings when supported. Normal play leaves the HUD inactive: repainting it caused native canvas snapshot waits in Firefox. Debug mode adds measurement overhead.
 
