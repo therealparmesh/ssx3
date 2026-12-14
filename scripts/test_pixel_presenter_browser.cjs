@@ -22,8 +22,21 @@ const html = `<!doctype html><meta charset="utf-8"><title>Pixel renderer check</
 <script src="/pixel-producer.js"></script><script>
 window.shown=0;window.failures=[];window.holdFrames=false;window.heldFrames=[];const canvas=document.querySelector('canvas'),link=new MessageChannel();
 const postFrame=link.port1.postMessage.bind(link.port1);
-link.port1.postMessage=(message,...args)=>{if(holdFrames&&message.type==='frame')heldFrames.push(message);else postFrame(message,...args)};
-window.releaseHeldFrames=()=>{holdFrames=false;for(const message of heldFrames.splice(0))postFrame(message)};
+let previousFrame;
+link.port1.postMessage=(message,...args)=>{
+  if(message.type==='frame'){
+    if(holdFrames){heldFrames.push(message);return}
+    previousFrame=message;
+  }
+  postFrame(message,...args);
+};
+window.releaseHeldFrames=()=>{
+  holdFrames=false;
+  // Refresh-driven workers omit unchanged buffer notifications. Replay an
+  // actual older growth message to exercise stale delivery on that path.
+  if(!heldFrames.length)postFrame(previousFrame);
+  for(const message of heldFrames.splice(0))postFrame(message);
+};
 window.fixtureWorker=new Worker('/fixture-worker.js');
 fixtureWorker.addEventListener('error',e=>{window.workerError=e.message});
 fixtureWorker.postMessage({type:'connect',port:link.port2},[link.port2]);
@@ -131,7 +144,8 @@ async function verify(page, label, frame, width = 129, height = 97) {
     for(const color of [[255,0,0],[0,255,0],[0,0,255]])send(1,1,false,color);
   });
   await waitShown(11);
-  assert.equal(await page.evaluate(() => heldFrames.length),3,'Frame notifications must still be withheld');
+  assert.equal(await page.evaluate(() => heldFrames.length),kind === 'firefox' ? 3 : 0,
+    'Only the Firefox preparation path sends one notification per same-size image');
   const blue={width:1,height:1,wide:false,solid:[0,0,255]};
   await verify(page,'shared-frame-before-notification',blue,161,91);
   await page.evaluate(() => releaseHeldFrames());await sleep(100);
