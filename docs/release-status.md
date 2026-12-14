@@ -71,6 +71,30 @@ non-affiliation notice; that notice does not grant rights to game assets.
   layouts and cache-collision behavior. Smaller code alone cannot justify losing
   acceleration or changing these rules.
 
+## Local playback check at 593d6c1
+
+The worker streams Wasm without attaching a compiled-code cache URL on Chromium.
+The original trace showed a 64 ms CPU burst in Chromium's code-cache service.
+The split presenter now targets 96 ms of queued audio, adding up to 32 ms of
+latency. Refresh-driven upload paths skip redundant frame messages.
+
+On Linux with the browser restricted to two CPU cores and a Radeon 780M, 90 s
+Snow Jam runs with steering, jump and boost produced these results. Each run
+sampled audio sync every two seconds and omitted screenshots during measurement.
+
+| Browser | Submissions/s | Longest gap | Gaps over 25 ms | Sync checks passed |
+| --- | ---: | ---: | ---: | ---: |
+| Firefox 161 | 59.99 | 35.72 ms | 3 | 45/45 |
+| Chromium 158 | 60.01 | 24.53 ms | 0 | 46/46 |
+
+Both runs held a 256 MiB Wasm heap with zero missing or clipped PCM frames,
+slot replacements or disc retries. Firefox had all three images ready at each
+late callback. With three cores available, Firefox averaged 60.00 submissions/s
+over 90 s, passed 45/45 sync checks and peaked at 23.32 ms between submissions.
+Separate 60 s runs with a screenshot immediately before sampling
+missed the gap limit in both browsers. Firefox also exceeded the 50 ms sync
+limit with an upper bound of 54.7 ms. The build still fails the release timing gate.
+
 ## Validation and interpretation
 
 Use [building](building.md) and [validation](validation.md) for reproducible local
