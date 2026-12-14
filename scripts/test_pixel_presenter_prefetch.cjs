@@ -21,7 +21,7 @@ async function exercise(usePort){
  }};
  const gpuContext={configure(){},unconfigure(){++unconfigured},getCurrentTexture(){return{createView(){return{}}}}};
  const canvas={width:64,height:32,getContext(){return gpuContext}};
- const sandbox={Uint8Array,Int32Array,Uint32Array,SharedArrayBuffer,Atomics:atomics,navigator:{userAgent:'Mozilla/5.0 Firefox/158.0',gpu:{requestAdapter:async()=>({requestDevice:async()=>device}),getPreferredCanvasFormat:()=> 'bgra8unorm'}},GPUBufferUsage:{COPY_SRC:4,COPY_DST:8},GPUTextureUsage:{COPY_DST:1,TEXTURE_BINDING:2},setTimeout(fn){const id=++timerId;timers.set(id,fn);return id},clearTimeout(id){timers.delete(id)},requestAnimationFrame(fn){nextRaf=fn;return 1},addEventListener(){},postMessage(value){worker.emit(structuredClone(value))}};
+ const sandbox={performance:{now:()=>stamp},Uint8Array,Int32Array,Uint32Array,SharedArrayBuffer,Atomics:atomics,navigator:{userAgent:'Mozilla/5.0 Firefox/158.0',gpu:{requestAdapter:async()=>({requestDevice:async()=>device}),getPreferredCanvasFormat:()=> 'bgra8unorm'}},GPUBufferUsage:{COPY_SRC:4,COPY_DST:8},GPUTextureUsage:{COPY_DST:1,TEXTURE_BINDING:2},setTimeout(fn){const id=++timerId;timers.set(id,fn);return id},clearTimeout(id){timers.delete(id)},requestAnimationFrame(fn){nextRaf=fn;return 1},addEventListener(){},postMessage(value){worker.emit(structuredClone(value))}};
  class Port {start(){this.started=true}close(){this.closed=true}postMessage(message){worker.emit(structuredClone(message))}}
  sandbox.MessagePort=Port;sandbox.self=sandbox;const context=vm.createContext(sandbox);sandbox.importScripts=()=>vm.runInContext(fs.readFileSync(temp+'/frame-clock.js','utf8'),context);
  vm.runInContext(fs.readFileSync(path.join(root,'web/pixel-presenter-worker.js'),'utf8'),context);

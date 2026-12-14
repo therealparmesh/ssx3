@@ -33,7 +33,7 @@ importScripts('./frame-clock.js');
     if (stopped || paused || prepared) return;
     try {
       const frame = acquireFrame();
-      if (frame) { upload(frame); prepared = frame; ++preparedUploads; }
+      if (frame) { upload(frame); prepared = frame; ++preparedUploads; armBackup(); }
     } catch (error) { failure(error); }
   }
   function acquireFrame() {
@@ -88,7 +88,7 @@ importScripts('./frame-clock.js');
   const uploadViews = new Array(COUNT), commands = [null], bundles = [null];
   function failure(error) {
     if (stopped) return;
-    stopped = failed = true; running = false; cancelPreparation();
+    stopped = failed = true; running = false; cancelBackup(); cancelPreparation();
     send({ type: 'failure', error: String(error?.message || error) });
   }
   scope.addEventListener('unhandledrejection', event => { event.preventDefault(); failure(event.reason); });
@@ -164,6 +164,7 @@ importScripts('./frame-clock.js');
         schedulePreparation();
       } else if (message?.type === 'pause') {
         paused = !!message.value; clock?.reset();
+        cancelBackup(); coveredUntil = nextStamp = 0;
         if (paused && primeFrames === COUNT) primed = false;
         if (paused) cancelPreparation(); else schedulePreparation();
       } else if (message?.type === 'resize') {
@@ -174,31 +175,67 @@ importScripts('./frame-clock.js');
         if (canvas.height !== height) canvas.height = height;
       } else if (message?.type === 'stop') {
         stopped = true; running = false; paused = true;
-        cancelPreparation(); prepared = null;
+        cancelBackup(); cancelPreparation(); prepared = null;
         uploadBuffer?.destroy(); texture?.destroy(); device?.destroy(); context?.unconfigure();
         if (transport !== scope) transport.close();
       }
     } catch (error) { failure(error); }
+  }
+  // Firefox can deliver a worker refresh late even with the next texture
+  // uploaded. Cover one overdue 60 Hz refresh only. Wait for a real refresh
+  // before rearming so a throttled tab cannot drain the queue on timers.
+  const interval = 1000 / 60;
+  let backup = null, nextStamp = 0, lastSubmit = 0, coveredUntil = 0;
+  function cancelBackup() {
+    if (backup !== null) clearTimeout(backup);
+    backup = null;
+  }
+  function armBackup() {
+    if (!nextStamp || coveredUntil || !prepared || backup !== null ||
+        Math.abs(clock.refreshInterval() - interval) > 0.3) return;
+    const deadline = Math.max(nextStamp + 2, lastSubmit + 12);
+    backup = setTimeout(() => {
+      backup = null;
+      if (!prepared || stopped || paused || pending.length < 2) return;
+      try {
+        coveredUntil = nextStamp + interval / 2;
+        submitFrame(nextStamp);
+      } catch (error) { failure(error); }
+    }, Math.max(0, Math.ceil(deadline - performance.now())));
+  }
+  function submitFrame(stamp) {
+    const uploaded = prepared !== null;
+    const frame = prepared || acquireFrame(); prepared = null;
+    // A drained queue no longer has a valid deadline. Let the first new
+    // image re-establish the timeline on a real refresh.
+    if (!frame) { nextStamp = 0; return; }
+    if (!uploaded) { upload(frame); if (prepareUploads) ++fallbackUploads; }
+    draw(frame);
+    ++shown; clock.presented(stamp);
+    if (prepareUploads) {
+      lastSubmit = performance.now();
+      nextStamp = Math.max(stamp + interval, lastSubmit + interval - 4);
+    }
+    Atomics.store(state, frame.id * WORDS, FREE);
+    send({ type: 'release', id: frame.id, sequence: frame.sequence,
+      shown, refresh: clock.refreshInterval() });
+    schedulePreparation();
   }
   function present(stamp) {
     if (stopped) return;
     try {
       if (paused) clock.reset();
       else {
-        // A prepared upload still owns a queued image. Full-depth startup and
-        // resume retain enough video to cover a brief producer interruption.
         if (pending.length >= primeFrames) primed = true;
         if (primed && clock.due(stamp)) {
-          const uploaded = prepared !== null;
-          const frame = prepared || acquireFrame(); prepared = null;
-          if (frame) {
-            if (!uploaded) { upload(frame); if (prepareUploads) ++fallbackUploads; }
-            draw(frame);
-            ++shown; clock.presented(stamp);
-            Atomics.store(state, frame.id * WORDS, FREE);
-            send({ type: 'release', id: frame.id, sequence: frame.sequence,
-              shown, refresh: clock.refreshInterval() });
-            schedulePreparation();
+          // A late callback for an already submitted image still supplies
+          // the display timestamp. Never release a second slot for it.
+          const covered = coveredUntil && (stamp < coveredUntil || performance.now() < lastSubmit + 9);
+          coveredUntil = 0;
+          if (covered) armBackup();
+          else {
+            cancelBackup();
+            submitFrame(stamp);
           }
         }
       }
