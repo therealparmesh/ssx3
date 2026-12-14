@@ -298,6 +298,31 @@ void packed_colours_bypass_stmod() {
     }
 }
 
+void packed_colour_cycles() {
+    using Lanes = std::array<std::uint32_t, 4>;
+    const auto read = [](unsigned index) {
+        Lanes lanes;
+        std::memcpy(lanes.data(), ps2::g_vu1_mem + 16 * index, 16);
+        return lanes;
+    };
+    for (unsigned usn : {0u, 0x4000u}) {
+        ps2::vif::reset();
+        std::memset(ps2::g_vu1_mem, 0xA5, 16384);
+        // Three colours, one skipped vector per write, wrapping at 1024.
+        feed({0x01000102, 0x05000002, 0x6F0303FF | usn, 0x83E0001F, 0xFFFF7C00});
+        expect(read(1023) == Lanes{248, 0, 0, 0}, "Packed red at end of memory");
+        expect(read(1) == Lanes{0, 248, 0, 128}, "Packed green or alpha lost after wrap");
+        expect(read(3) == Lanes{0, 0, 248, 0}, "Odd packed colour count");
+        for (auto i : {0u, 2u, 4u, 5u})
+            expect(read(i) == Lanes{0xA5A5A5A5, 0xA5A5A5A5, 0xA5A5A5A5, 0xA5A5A5A5}, "Skipped vector changed");
+    }
+    // Fill and mask still need the general path.
+    feed({0x30000000, 10, 20, 30, 40, 0x01000201, 0x6F020000, 0x8000});
+    expect(read(1) == Lanes{10, 20, 30, 40}, "Packed colour fill ignored the row");
+    feed({0x01000101, 0x20000000, 1, 0x7F010000, 0xFFFF});
+    expect(read(0) == Lanes{10, 248, 248, 128}, "Packed colour ignored the write mask");
+}
+
 void mode_three_updates_row() {
     ps2::vif::reset();
     std::memset(ps2::g_vu1_mem, 0, 16384);
@@ -494,6 +519,7 @@ int main(int argc, char **argv) {
         readback_cache_tracks_gpu_writes();
         upload_history_survives_capacity_pressure();
         packed_colours_bypass_stmod();
+        packed_colour_cycles();
         mode_three_updates_row();
         contiguous_unpack_wraps_and_preserves_padding_state();
         clip_flags_arrive_after_four_cycles();

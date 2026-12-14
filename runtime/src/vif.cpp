@@ -76,6 +76,13 @@ void run_vu(int unit, std::uint32_t address) {
     vu::run(unit, address);
 }
 
+inline void unpack_colour(std::uint32_t *value, std::uint32_t c) {
+    value[0] = (c & 0x1Fu) << 3;
+    value[1] = ((c >> 5) & 0x1Fu) << 3;
+    value[2] = ((c >> 10) & 0x1Fu) << 3;
+    value[3] = ((c >> 15) & 1u) << 7;
+}
+
 template <std::uint32_t Bits, std::uint32_t Components, bool Usn>
 void unpack_fast(std::uint8_t *mem, std::uint32_t mask, std::uint32_t addr, std::uint32_t wl, std::uint32_t skip, const std::uint8_t *bytes, std::uint32_t num) {
     if constexpr (Bits == 32 && Components == 4) {
@@ -90,7 +97,11 @@ void unpack_fast(std::uint8_t *mem, std::uint32_t mask, std::uint32_t addr, std:
     std::uint32_t cycle = 0;
     for (std::uint32_t n = 0; n < num; ++n) {
         std::uint32_t value[4];
-        for (std::uint32_t j = 0; j < Components; ++j) {
+        if constexpr (Bits == 5) {
+            std::uint16_t c;
+            std::memcpy(&c, bytes + n * 2, 2);
+            unpack_colour(value, c);
+        } else for (std::uint32_t j = 0; j < Components; ++j) {
             const std::size_t at = static_cast<std::size_t>(n) * Components + j;
             if constexpr (Bits == 32) {
                 std::memcpy(&value[j], bytes + at * 4, 4);
@@ -135,7 +146,7 @@ constexpr FastUnpack kFastUnpack[4][4][2] = {
     {{fast_pair<32>(1, false), fast_pair<32>(1, true)}, {fast_pair<32>(2, false), fast_pair<32>(2, true)}, {fast_pair<32>(3, false), fast_pair<32>(3, true)}, {fast_pair<32>(4, false), fast_pair<32>(4, true)}},
     {{fast_pair<16>(1, false), fast_pair<16>(1, true)}, {fast_pair<16>(2, false), fast_pair<16>(2, true)}, {fast_pair<16>(3, false), fast_pair<16>(3, true)}, {fast_pair<16>(4, false), fast_pair<16>(4, true)}},
     {{fast_pair<8>(1, false), fast_pair<8>(1, true)}, {fast_pair<8>(2, false), fast_pair<8>(2, true)}, {fast_pair<8>(3, false), fast_pair<8>(3, true)}, {fast_pair<8>(4, false), fast_pair<8>(4, true)}},
-    {{fast_pair<16>(1, false), fast_pair<16>(1, true)}, {fast_pair<16>(2, false), fast_pair<16>(2, true)}, {fast_pair<16>(3, false), fast_pair<16>(3, true)}, {fast_pair<16>(4, false), fast_pair<16>(4, true)}},
+    {{fast_pair<16>(1, false), fast_pair<16>(1, true)}, {fast_pair<16>(2, false), fast_pair<16>(2, true)}, {fast_pair<16>(3, false), fast_pair<16>(3, true)}, {unpack_fast<5, 4, false>, unpack_fast<5, 4, false>}},
 };
 
 void unpack(int unit, std::uint32_t cmd, const std::uint32_t *data) {
@@ -171,7 +182,7 @@ void unpack(int unit, std::uint32_t cmd, const std::uint32_t *data) {
     std::uint32_t cycle = 0;
     std::uint8_t *mem = dry ? g_dry_run : vu_data(unit);
     const std::uint32_t wrap = vu_qwords(unit);
-    if (!masked && u.mode == 0 && !(wl > cl) && !(vn == 3 && vl == 3)) {
+    if (!masked && mode == 0 && wl <= cl) {
         kFastUnpack[vl][vn][usn ? 1 : 0](mem, wrap - 1, addr, wl, cl - wl, reinterpret_cast<const std::uint8_t *>(data), num);
         u.num = 0;
         return;
@@ -182,10 +193,7 @@ void unpack(int unit, std::uint32_t cmd, const std::uint32_t *data) {
         if (!fill) {
             if (vn == 3 && vl == 3) {
                 const std::uint32_t c = read_element() & 0xFFFFu;
-                value[0] = (c & 0x1Fu) << 3;
-                value[1] = ((c >> 5) & 0x1Fu) << 3;
-                value[2] = ((c >> 10) & 0x1Fu) << 3;
-                value[3] = ((c >> 15) & 1u) << 7;
+                unpack_colour(value, c);
             } else {
                 for (std::uint32_t j = 0; j < components; ++j) value[j] = read_element();
                 if (components == 1) value[1] = value[2] = value[3] = value[0];
