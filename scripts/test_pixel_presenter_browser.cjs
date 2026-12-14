@@ -151,10 +151,25 @@ async function verify(page, label, frame, width = 129, height = 97) {
   await page.evaluate(() => releaseHeldFrames());await sleep(100);
   assert.equal(await page.evaluate(() => shown),11,'Late notifications must not redraw consumed pixels');
   await verify(page,'late-notifications-do-not-replay',blue,161,91);
+  await page.evaluate(() => {
+    const memory = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true });
+    window.borrow = (offset, color) => {
+      if (offset >= memory.buffer.byteLength) memory.grow(1);
+      const bytes = new Uint8Array(memory.buffer, offset, 64 * 4);
+      for (let i = 0; i < bytes.length; i += 4) bytes.set([...color, 255], i);
+      producer.publish(bytes, 64, 1, false, true);
+    };
+  });
+  for (const [index, offset] of [256, 1024, 65536].entries()) {
+    const solid = [[255, 0, 0], [0, 255, 0], [0, 0, 255]][index];
+    await page.evaluate((at, color) => borrow(at, color), offset, solid);
+    await waitShown(12 + index);
+    await verify(page, 'wasm-offset-' + offset, {width: 64, height: 1, wide: false, solid}, 161, 91);
+  }
   const stats = await page.evaluate(() => new Promise(resolve => { function receive(event) { if (!event.data?.qaStats) return; fixtureWorker.removeEventListener('message', receive); resolve(event.data.qaStats); } fixtureWorker.addEventListener('message', receive); fixtureWorker.postMessage({ qa: 'stats' }); }));
   if (kind === 'firefox') {
     assert.equal(stats.bufferWrites, 0, 'Firefox retains its prepared texture-upload path');
-    assert.equal(stats.textureWrites, 11, 'Every Firefox frame must upload its pixels');
+    assert.equal(stats.textureWrites, 14, 'Every Firefox frame must upload its pixels');
   } else {
     assert(stats.bufferWrites > 0 && stats.textureWrites > 0, 'Both aligned uploads and the fallback must run');
   }

@@ -3,7 +3,7 @@
 'use strict';
 importScripts('./frame-clock.js');
 (function(scope) {
-  const VERSION = 2, FREE = 0, READY = 1, READING = 2, COUNT = 3, WORDS = 8;
+  const VERSION = 3, FREE = 0, READY = 1, READING = 2, COUNT = 3, WORDS = 9;
   let initialized = false, running = false, stopped = false, paused = false, failed = false, primeFrames = 2;
   let transport = scope;
   const send = message => transport.postMessage(message);
@@ -73,11 +73,12 @@ importScripts('./frame-clock.js');
         Atomics.store(state, offset, READY); return null;
       }
       const width = state[offset + 2], height = state[offset + 3], wide = state[offset + 4];
+      const start = state[offset + 8] >>> 0;
       if (!Number.isSafeInteger(order) || order < 1 || width < 1 || height < 1 || width > 4096 || height > 4096 ||
-          (wide !== 0 && wide !== 1) || width * height * 4 > buffers[id].byteLength)
+          (wide !== 0 && wide !== 1) || start % 4 || start + width * height * 4 > buffers[id].byteLength)
         throw new Error('Invalid shared presenter frame.');
       const frame = records[id];
-      frame.sequence = sequence; frame.width = width; frame.height = height; frame.wide = !!wide;
+      frame.start = start; frame.sequence = sequence; frame.width = width; frame.height = height; frame.wide = !!wide;
       return frame;
     }
     return null;
@@ -265,8 +266,9 @@ importScripts('./frame-clock.js');
       bundle = encoder.finish(); bundles[0] = bundle;
     }
     const bytes = textureWidth * textureHeight * 4;
-    if (!uploadViews[frame.id] || uploadViews[frame.id].byteLength !== bytes)
-      uploadViews[frame.id] = buffers[frame.id].subarray(0, bytes);
+    if (!uploadViews[frame.id] || uploadViews[frame.id].byteLength !== bytes ||
+        uploadViews[frame.id].byteOffset !== frame.start)
+      uploadViews[frame.id] = buffers[frame.id].subarray(frame.start, frame.start + bytes);
     // Both upload calls snapshot the pinned shared pixels before returning.
     // Queue ordering lets the same upload buffer serve the following frame.
     if (uploadBuffer) device.queue.writeBuffer(uploadBuffer, 0, uploadViews[frame.id], 0, bytes);

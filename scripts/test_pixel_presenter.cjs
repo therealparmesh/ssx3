@@ -41,9 +41,33 @@ async function exercise(usePort){
  }
  const deliver=async()=>{for(const message of worker.messages.splice(0))await receive({data:message})};
  const tick=()=>{stamp+=1000/60;nextRaf(stamp)};
+ if(usePort==='borrowed') {
+  armed=false;protectedWrite=false;
+  const memory=new WebAssembly.Memory({initial:1,maximum:2,shared:true});
+  const send=(offset,value)=>{
+   const bytes=new Uint8Array(memory.buffer,offset,4).fill(value);
+   producer.publish(bytes,1,1,false,true);
+   assert.equal(producer.frames.at(-1).bytes,bytes);
+   assert(producer.retains(offset));
+  };
+  assert.throws(()=>producer.publish(new Uint8Array(4),1,1,false,true),/shared/);
+  assert.throws(()=>send(1,7),/shared/);
+  send(16,1);send(64,2);send(128,3);
+  tick();assert.equal(uploads.length,0,'Wait for the matching memory generation');
+  await deliver();tick();assert(!producer.retains(16));assert(producer.retains(64));
+  send(256,4);assert.equal(worker.messages.length,0,'An offset change needs no new buffer');
+  tick();tick();tick();
+  assert.deepEqual(uploads.map(x=>x.first),[1,2,3,4]);
+  memory.grow(1);send(65536,5);tick();assert.equal(uploads.length,4);
+  await deliver();tick();assert.equal(uploads.at(-1).first,5);
+  producer.publish(new Uint8Array(4).fill(6),1,1,false);
+  await deliver();tick();assert.equal(uploads.at(-1).first,6);
+  assert.equal(new Uint8Array(memory.buffer)[65536],5,'Owned copies must never mutate Wasm storage');
+  assert.deepEqual(failures,[]);producer.close();return;
+ }
  if(usePort==='metadata') {
   armed=false;protectedWrite=false;
-  assert.equal(init.version,2);assert.equal(state.length,24);
+  assert.equal(init.version,3);assert.equal(state.length,27);
   const publish=(value,width=1,wide=false)=>producer.publish(new Uint8Array(width*4).fill(value),width,1,wide);
   publish(1);publish(2);publish(3);
   assert.equal(worker.messages.length,0,'Shared slots need no per-frame wake for refresh-driven uploads');
@@ -66,11 +90,11 @@ async function exercise(usePort){
   assert(grown.bufferVersion>resized.bufferVersion);
   await receive({data:grown});await receive({data:resized});tick();
   assert.equal(uploads.at(-1).first,7);assert.equal(uploads.at(-1).bytes,16,'An older resize notification must not replace newer storage');
-  const free=producer.free.at(-1);Atomics.store(state,free.id*8+1,-1);
+  const free=producer.free.at(-1);Atomics.store(state,free.id*9+1,-1);
   publish(8);tick();assert.equal(uploads.at(-1).first,8,'Generation zero after uint32 wrap remains consumable without a notification');
   await deliver();
   for(const [value,high,low] of [[9,0,0xFFFFFFFE],[10,0,0xFFFFFFFF],[11,1,0]]) {
-   publish(value);const frame=producer.frames.at(-1);state[frame.id*8+6]=low;state[frame.id*8+7]=high;
+   publish(value);const frame=producer.frames.at(-1);state[frame.id*9+6]=low;state[frame.id*9+7]=high;
   }
   tick();tick();tick();assert.deepEqual(uploads.slice(-3).map(x=>x.first),[9,10,11],'Global FIFO order must survive the 32-bit order boundary');
   await deliver();tick();assert.equal(uploads.length,11);assert.equal(producer.free.length,3);assert.deepEqual(failures,[]);
@@ -117,7 +141,7 @@ async function exerciseInitializationStop(phase){
  class Port{start(){}close(){++closed}postMessage(m){messages.push(m)}}
  const scope={SharedArrayBuffer,Uint8Array,Int32Array,MessagePort:Port,navigator:{gpu:{requestAdapter:()=>adapterPromise,getPreferredCanvasFormat:()=> 'bgra8unorm'}},requestAnimationFrame(){++rafs},postMessage(m){messages.push(m)},addEventListener(){},importScripts(){scope.ps2webFrameClock=()=>({reset(){}})}};scope.self=scope;
  const context=vm.createContext(scope);vm.runInContext(fs.readFileSync(path.join(root,'web/pixel-presenter-worker.js'),'utf8'),context);const port=new Port();await scope.onmessage({data:{type:'connect',port}});
- const initializing=port.onmessage({data:{type:'init',version:VERSION,canvas:{getContext(){return{configure(){++configured;throw Error('Initialization continued after stop')}}}},buffers:Array.from({length:3},()=>new SharedArrayBuffer(4)),slotState:new SharedArrayBuffer(3*8*4)}});
+ const initializing=port.onmessage({data:{type:'init',version:VERSION,canvas:{getContext(){return{configure(){++configured;throw Error('Initialization continued after stop')}}}},buffers:Array.from({length:3},()=>new SharedArrayBuffer(4)),slotState:new SharedArrayBuffer(3*9*4)}});
  if(phase==='device'){adapterResolve(adapter);await new Promise(setImmediate);assert.equal(deviceCalls,1)}
  await port.onmessage({data:{type:'stop'}});
  if(phase==='adapter')adapterResolve(adapter);else deviceResolve(device);
@@ -128,6 +152,6 @@ async function exerciseInitializationStop(phase){
 }
 (async()=>{
  for(const phase of ['adapter','device'])await exerciseInitializationStop(phase);
- for(const mode of [false,true,'stop','stop-active','metadata'])await exercise(mode);
+ for(const mode of [false,true,'stop','stop-active','metadata','borrowed'])await exercise(mode);
  console.log('PASS: worker/port transport, pixel ownership, upload order, resource cleanup, initialization cancellation, pause, resize and device loss');
 })().catch(error=>{console.error(error);process.exitCode=1}).finally(()=>fs.rmSync(temp,{recursive:true,force:true}));

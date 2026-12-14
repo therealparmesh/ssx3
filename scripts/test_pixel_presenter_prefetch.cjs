@@ -89,7 +89,7 @@ async function exerciseInitializationStop(phase){
  class Port{start(){}close(){++closed}postMessage(m){messages.push(m)}}
  const scope={SharedArrayBuffer,Uint8Array,Int32Array,MessagePort:Port,navigator:{userAgent:'Mozilla/5.0 Firefox/158.0',gpu:{requestAdapter:()=>adapterPromise,getPreferredCanvasFormat:()=> 'bgra8unorm'}},requestAnimationFrame(){++rafs},postMessage(m){messages.push(m)},addEventListener(){},importScripts(){scope.ps2webFrameClock=()=>({reset(){}})}};scope.self=scope;
  const context=vm.createContext(scope);vm.runInContext(fs.readFileSync(path.join(root,'web/pixel-presenter-worker.js'),'utf8'),context);const port=new Port();await scope.onmessage({data:{type:'connect',port}});
- const initializing=port.onmessage({data:{type:'init',version:VERSION,canvas:{getContext(){return{configure(){++configured;throw Error('Initialization continued after stop')}}}},buffers:Array.from({length:3},()=>new SharedArrayBuffer(4)),slotState:new SharedArrayBuffer(3*8*4)}});
+ const initializing=port.onmessage({data:{type:'init',version:VERSION,canvas:{getContext(){return{configure(){++configured;throw Error('Initialization continued after stop')}}}},buffers:Array.from({length:3},()=>new SharedArrayBuffer(4)),slotState:new SharedArrayBuffer(3*9*4)}});
  if(phase==='device'){adapterResolve(adapter);await new Promise(setImmediate);assert.equal(deviceCalls,1)}
  await port.onmessage({data:{type:'stop'}});
  if(phase==='adapter')adapterResolve(adapter);else deviceResolve(device);

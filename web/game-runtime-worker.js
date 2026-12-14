@@ -97,7 +97,7 @@ self.addEventListener('message', async function initialize(event) {
       // Keep the polling workaround for engines that need it, including Firefox.
       if (!chromium) readbackProgress = ps2ReadbackProgress.install(self, failure);
       producer = ps2PixelProducer.create({ canvas: config.canvas, port: config.presenterPort,
-        primeFrames: 3,
+        primeFrames: 3, slotBytes: 4,
         url: assetUrl('pixel-presenter-worker.js'), lowPower: config.lowPower,
         onFailure: failure, onPresent: () => Module.onPresent(),
         onCapacity: () => { const wake = Module.surfaceYield; Module.surfaceYield = undefined; if (wake) wake(); } });
@@ -158,7 +158,7 @@ self.addEventListener('message', async function initialize(event) {
     Module.pixelProducer = producer;
     Module.transferFrame = (pointer, width, height, wide) => {
       if (!Module.paused && !Module.failed && !Module.stoppedForReload)
-        producer.publish(new Uint8Array(wasmMemory.buffer, pointer, width * height * 4), width, height, wide);
+        producer.publish(new Uint8Array(wasmMemory.buffer, pointer, width * height * 4), width, height, wide, Module.borrowFrames);
     };
   }
   if (chromium) {

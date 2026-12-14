@@ -873,6 +873,22 @@ bool copy_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uin
 bool copy_frame(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height,
                 const std::uint32_t **borrowed) {
     static std::vector<std::uint32_t> previous;
+#ifdef __EMSCRIPTEN__
+    // A published vector is read-only until its slot is released. The three
+    // presenter slots can hold at most three allocations across both swaps.
+    static std::vector<std::uint32_t> parked[3];
+    static const bool share = EM_ASM_INT({
+        return Module.borrowFrames = !!Module.pixelProducer?.retains;
+    });
+    const auto pinned = [](const auto &v) {
+        return !v.empty() && EM_ASM_INT({ return Module.pixelProducer.retains($0 >>> 0); }, v.data());
+    };
+    const auto spare = [&]() -> std::vector<std::uint32_t> & {
+        for (auto &v : parked) if (!pinned(v)) return v;
+        std::abort(); // Called only with at least one pin outside parked[].
+    };
+    if (share && pinned(rgba)) rgba.swap(spare());
+#endif
     bool got = false;
 #ifdef PS2_GPU
     if (gpu_on() && !cpu_raster()) {
@@ -897,12 +913,26 @@ bool copy_frame(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uin
         if (borrowed) {
             previous.swap(rgba);
             *borrowed = previous.data();
-        } else previous = rgba;
+        } else {
+#ifdef __EMSCRIPTEN__
+            if (share && pinned(previous)) previous.swap(spare());
+#endif
+            previous = rgba;
+        }
         return true;
     }
+    const std::uint32_t *history = previous.data();
+#ifdef __EMSCRIPTEN__
+    if (share && pinned(previous)) {
+        // A progressive-to-interlaced transition may still have the previous
+        // field on screen. Keep its allocation intact and write history elsewhere.
+        previous.swap(spare());
+        previous.resize(rgba.size());
+    }
+#endif
     for (std::size_t i = 0; i < rgba.size(); ++i) {
         const std::uint32_t c = rgba[i];
-        rgba[i] = (c & previous[i]) + (((c ^ previous[i]) & 0xFEFEFEFEu) >> 1);
+        rgba[i] = (c & history[i]) + (((c ^ history[i]) & 0xFEFEFEFEu) >> 1);
         previous[i] = c;
     }
     if (borrowed) *borrowed = rgba.data();

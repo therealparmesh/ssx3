@@ -2,7 +2,7 @@
 // presenter. A slot remains pinned until the upload call has copied its contents.
 (function(root) {
   'use strict';
-  const VERSION = 2, FREE = 0, READY = 1, READING = 2, WRITING = 3, COUNT = 3, WORDS = 8;
+  const VERSION = 3, FREE = 0, READY = 1, READING = 2, WRITING = 3, COUNT = 3, WORDS = 9;
   function create(options) {
     const primeFrames = options.primeFrames === undefined ? 2 : options.primeFrames;
     if (!Number.isInteger(primeFrames) || primeFrames < 2 || primeFrames > COUNT)
@@ -61,13 +61,18 @@
     return {
       ready, frames, free,
       clock: { refreshInterval: () => refresh },
+      retains(pointer) {
+        return frames.some(frame => frame.borrowed && frame.bytes.byteOffset === pointer);
+      },
       get replacements() { return replacements; },
-      publish(bytes, width, height, wide) {
+      publish(bytes, width, height, wide, borrow = false) {
         if (closed || failed) return;
         const size = width * height * 4;
         if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 ||
             width > 4096 || height > 4096 || size > 64 * 1024 * 1024 || !(bytes instanceof Uint8Array) || bytes.byteLength !== size)
           throw new Error('Invalid game frame dimensions.');
+        if (borrow && (!(bytes.buffer instanceof SharedArrayBuffer) || bytes.byteOffset % 4))
+          throw new Error('Invalid shared game frame.');
         if (!Number.isSafeInteger(publicationOrder + 1)) throw new Error('Presenter frame order overflow.');
         let frame = free.pop();
         if (frame) {
@@ -87,12 +92,20 @@
         const offset = frame.id * WORDS;
         frame.sequence = (Atomics.add(state, offset + 1, 1) + 1) >>> 0;
         let buffer;
-        if (size > frame.bytes.byteLength) {
-          frame.bytes = new Uint8Array(new SharedArrayBuffer(2 ** Math.ceil(Math.log2(size))));
-          ++frame.bufferVersion;
-          buffer = frame.bytes.buffer;
+        if (borrow) {
+          if (bytes.buffer !== frame.bytes.buffer) buffer = bytes.buffer;
+          frame.bytes = bytes;
+        } else {
+          // Switching back to owned pixels must never overwrite a Wasm view.
+          if (frame.borrowed || size > frame.bytes.byteLength) {
+            buffer = new SharedArrayBuffer(2 ** Math.ceil(Math.log2(size)));
+            frame.bytes = new Uint8Array(buffer);
+          }
+          frame.bytes.set(bytes);
         }
-        frame.bytes.set(bytes);
+        frame.borrowed = borrow;
+        if (buffer) ++frame.bufferVersion;
+        state[offset + 8] = frame.bytes.byteOffset;
         frames.push(frame);
         const order = ++publicationOrder;
         state[offset + 2] = width; state[offset + 3] = height; state[offset + 4] = wide ? 1 : 0;
