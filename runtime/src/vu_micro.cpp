@@ -11,6 +11,7 @@
 
 #include "ps2/state.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -476,28 +477,36 @@ float u2f(std::uint32_t v) {
     return f;
 }
 
+// Keep the 16 KiB temporary off the common path. One kick must remain
+// one GIF transfer, including packets that cross the end of VU memory.
+[[gnu::noinline]] void transfer_wrapped(Unit &u, std::uint32_t first, std::uint32_t count) {
+    std::uint8_t packet[sizeof g_vu1_mem];
+    const auto tail = u.data_qwords - first;
+    std::memcpy(packet, qword(u, first), tail * 16);
+    std::memcpy(packet + tail * 16, u.data, (count - tail) * 16);
+    gif::transfer(1, packet, count);
+}
+
 void xgkick(Unit &u, std::uint32_t address) {
     if constexpr (kDiagnostics) { if (g_reference_dry) return; }
-    std::uint8_t buffer[16 * 1024 + 16];
-    std::uint32_t q = address & (u.data_qwords - 1), count = 0;
-    bool done = false;
-    while (!done && count < u.data_qwords) {
-        Reg128 tag;
-        std::memcpy(&tag, qword(u, q), 16);
-        std::memcpy(buffer + count * 16, &tag, 16);
-        ++q;
+    const auto first = address & (u.data_qwords - 1);
+    std::uint32_t count = 0;
+    while (count < u.data_qwords) {
+        std::uint64_t tag;
+        std::memcpy(&tag, qword(u, first + count), sizeof tag);
         ++count;
-        const std::uint32_t nloop = static_cast<std::uint32_t>(tag.d[0]) & 0x7FFFu;
-        const bool eop = (tag.d[0] >> 15) & 1u;
-        const std::uint32_t flg = static_cast<std::uint32_t>(tag.d[0] >> 58) & 3u;
-        std::uint32_t nreg = static_cast<std::uint32_t>(tag.d[0] >> 60) & 0xFu;
+        const std::uint32_t nloop = tag & 0x7FFFu;
+        const std::uint32_t flg = (tag >> 58) & 3u;
+        std::uint32_t nreg = tag >> 60;
         if (!nreg) nreg = 16;
-        std::uint32_t body = flg == 0 ? nloop * nreg : flg == 1 ? (nloop * nreg + 1) / 2 : nloop;
-        for (std::uint32_t i = 0; i < body && count < u.data_qwords; ++i, ++q, ++count)
-            std::memcpy(buffer + count * 16, qword(u, q), 16);
-        done = eop;
+        const auto body = flg == 0 ? nloop * nreg : flg == 1 ? (nloop * nreg + 1) / 2 : nloop;
+        count += std::min(body, u.data_qwords - count);
+        if (tag & 0x8000u) break;
     }
-    gif::transfer(1, buffer, count);
+    // The GIF sink consumes or copies the bytes before returning. Only
+    // scan tag headers here, leaving the body in the owning unit's RAM.
+    if (first + count <= u.data_qwords) gif::transfer(1, qword(u, first), count);
+    else transfer_wrapped(u, first, count);
 }
 
 // A VU branch that reads an integer register the instruction right before it

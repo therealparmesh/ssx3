@@ -32,6 +32,41 @@ namespace {
 struct GifError {unsigned value;};
 bool throw_gif=false;
 unsigned kicks=0;
+const std::uint8_t *packet_memory = nullptr;
+unsigned packet_start, packet_size, packet_capacity;
+
+void kick_packets() {
+    for (unsigned unit : {0u, 1u}) {
+        auto *memory = unit ? ps2::g_vu1_mem : ps2::g_vu0_mem;
+        packet_capacity = unit ? 1024 : 256;
+        for (unsigned start : {0u, 1u, packet_capacity - 6, packet_capacity - 1}) {
+            for (unsigned format = 0; format < 4; ++format) {
+                for (unsigned i = 0; i < packet_capacity * 16; ++i) memory[i] = (i * 29 + i / 16) & 255;
+                const auto tag = [&](unsigned offset, std::uint64_t value) {
+                    std::memcpy(memory + 16 * ((start + offset) % packet_capacity), &value, sizeof value);
+                };
+                const auto check = [&](unsigned count) {
+                    packet_memory = memory;
+                    packet_start = start;
+                    packet_size = count;
+                    ps2::vu::kick(unit, start + 3 * packet_capacity);
+                    assert(!packet_memory);
+                };
+                // Three loops, three registers, including an odd register list.
+                tag(0, (3ull << 60) | (std::uint64_t(format) << 58) | 3);
+                const unsigned next = format == 0 ? 10 : format == 1 ? 6 : 4;
+                tag(next, 0x8000);
+                check(next + 1);
+                tag(0, 0x8001); // zero register count encodes sixteen
+                check(17);
+                tag(0, 0x7fff); // oversize body, no EOP
+                check(packet_capacity);
+                std::memset(memory, 0, packet_capacity * 16);
+                check(packet_capacity); // no terminating tag
+            }
+        }
+    }
+}
 constexpr std::uint32_t nop=0x8000033c,upper_nop=0x2ff,end=0x40000000;
 std::uint64_t hash(const void*p,std::size_t n){auto*b=static_cast<const unsigned char*>(p);std::uint64_t h=1469598103934665603ull;while(n--){h^=*b++;h*=1099511628211ull;}return h;}
 void put(unsigned unit,unsigned pc,std::uint32_t lo,std::uint32_t hi=upper_nop){auto*code=unit?ps2::g_vu1_code:ps2::g_vu0_code;std::memcpy(code+pc,&lo,4);std::memcpy(code+pc+4,&hi,4);}
@@ -158,6 +193,7 @@ void fixtures(){
     throw_gif=true;bool caught=false;
     try{ps2::vu::run_fast(1,0);}catch(const GifError&e){caught=e.value==42;}
     assert(caught&&kicks==1);throw_gif=false;ps2::vu::run_fast(1,0);assert(kicks==2&&r.tpc==16);
+    kick_packets();
     std::puts("PASS: synchronous VU0/VU1 scalar references, integer branches, flags, memory writes and XGKICK exception recovery");
 }
 std::atomic<bool> done{false};
@@ -166,6 +202,14 @@ void*worker(void*arg){require_sync();if(arg)emscripten_sleep(1);fixtures();done.
 }
 namespace ps2::gif {
 void transfer(int path,const std::uint8_t*data,std::uint32_t count){
+    if (packet_memory) {
+        assert(path == 1 && count == packet_size);
+        if (packet_start + count <= packet_capacity) assert(data == packet_memory + packet_start * 16);
+        for (unsigned i = 0; i < count; ++i)
+            assert(std::memcmp(data + 16 * i, packet_memory + 16 * ((packet_start + i) % packet_capacity), 16) == 0);
+        packet_memory = nullptr;
+        return;
+    }
     assert(path==1&&count==1&&data[1]==0x80);++kicks;if(throw_gif)throw GifError{42};
 }
 }
