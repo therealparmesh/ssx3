@@ -295,23 +295,13 @@ const delay = (ms) => new Promise((r) => setTimeout(r, ms));
     { timeout: 15000 },
   );
   v = await query("hidden-tab-guest-stopped");
+  for (const port of [0, 1]) assert.deepEqual(v.pads[port], [0, 128, 128, 128, 128],
+    'A pause acknowledgement must already include neutral input on both ports');
   const hiddenFrame = v.frame;
   await delay(200);
   assert.equal((await query()).frame, hiddenFrame);
   await page.bringToFront();
   await page.waitForFunction(() => !document.hidden, { timeout: 10000 });
-  // Hidden documents can defer RAF callbacks. The guest must stay stopped;
-  // let the production input poll retire the pending release after focus.
-  const deadline = Date.now() + 5000;
-  for (;;) {
-    v = await query();
-    if (v.pads["0"]?.[0] === 0 && v.pads["1"]?.[0] === 0) break;
-    assert(
-      Date.now() < deadline,
-      "Pending input release did not settle after focus",
-    );
-    await delay(20);
-  }
   v = await query("foreground-paused-input-neutral");
   assert.deepEqual(v.pads["0"], [0, 128, 128, 128, 128]);
   assert.deepEqual(v.pads["1"], [0, 128, 128, 128, 128]);

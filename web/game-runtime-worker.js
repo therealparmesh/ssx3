@@ -14,12 +14,20 @@ self.addEventListener('message', async function initialize(event) {
   const status = core.makeStatus(), values = new Float64Array(core.fields.length);
   let ready = false, started = false, shown = 0, pauseSequence = 0, statusTimer;
   const card = '/memcard/Mcd001.ps2';
+  let clearPadsOnPause = false;
   function publish() {
     if (!ready) return;
     values[0] = Module._ps2web_frames(); values[1] = Module._ps2web_primitives();
     values[2] = Module._ps2web_gpu_ms(); values[3] = Module._ps2web_idle_ms(0);
     values[4] = Module._ps2web_idle_ms(1); values[5] = Module._ps2web_idle_ms(2);
     values[6] = Module._ps2web_vu_interpreted(); values[7] = Module._ps2web_pause_ready();
+    // The page may stop polling when hidden. Clear both pads only after
+    // the guest stops, before publishing the acknowledgement. Do it once
+    // so a held controller restored just before resume stays held.
+    if (clearPadsOnPause && values[7]) {
+      for (let port = 0; port < 2; ++port) Module._ps2web_pad(port, 0, 128, 128, 128, 128);
+      clearPadsOnPause = false;
+    }
     values[8] = Module._ps2web_card_pending(); values[9] = Module._ps2web_rumble(0);
     values[10] = Module._ps2web_rumble(1); values[11] = shown;
     values[12] = Module._ps2web_audio_queued_ms(); values[13] = pauseSequence;
@@ -49,6 +57,7 @@ self.addEventListener('message', async function initialize(event) {
       Module.paused = !!value;
       producer?.pause(value);
       Module._ps2web_pause(value ? 1 : 0);
+      clearPadsOnPause = !!value;
       pauseSequence = sequence; publish();
     },
     pad(...args) { Module._ps2web_pad(...args); },
