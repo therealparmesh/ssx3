@@ -87,6 +87,16 @@ submissions/s with two gaps above 25 ms (maximum 34.84 ms). Firefox averaged
 with no worklet shortages or clipping. Firefox loopback matched 4,320,256
 stereo frames. The two-thread timing gate still fails.
 
+With CPU affinity 0,1,8,9, Chromium Happiness reached 59.997 submissions/s
+with a 19.75 ms maximum gap. Firefox Metro-City reached 60.000 with a 20.64 ms
+maximum gap and exact loopback. Both passed the 90-second checks. An earlier
+Happiness process received SIGTERM before measurement and was restarted.
+All 11 GPU modes per browser passed with exact coverage for both windings.
+
+Writing directly to the canvas texture was rejected. Chromium had four late
+writes and Firefox showed a black canvas and lost 512 audio frames. Texture
+write counts alone cannot qualify a presentation path.
+
 ## WebGPU presentation on December 14
 
 Local Wasm SHA-256 `95a4fd21d70fb23de6c824e9f0a3a60a0d065b799ca14c9f851f5b8f16122dde`.
