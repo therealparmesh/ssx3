@@ -22,7 +22,7 @@ let browser;
       const NativeWorker = Worker;
       window.Worker = class extends NativeWorker {
         constructor(url, options) {
-          const runtime = new URL(url, location.href).pathname.endsWith('/game-runtime-worker.js');
+          const runtime = options?.name === "ssx3-runtime" && new URL(url, location.href).pathname.endsWith('/game-runtime-worker.js');
           let target = url;
           if (runtime) {
             const code = `
@@ -30,17 +30,19 @@ let browser;
               const originalImport = importScripts.bind(self);
               self.importScripts = (...urls) => originalImport(...urls.map(url => new URL(url, base).href));
               let starts = 0, requests = 0;
-              const NativeWorker = Worker;
-              self.Worker = class extends NativeWorker {
-                constructor(...args) {
-                  super(...args);
-                  const post = this.postMessage.bind(this);
-                  this.postMessage = (message, ...rest) => {
-                    if (message && 'start_routine' in message && 'pthread_ptr' in message) ++starts;
-                    return post(message, ...rest);
-                  };
-                }
+              function observeThread(thread) {
+                const post = thread.postMessage.bind(thread);
+                thread.postMessage = (message, ...rest) => {
+                  if (message && 'start_routine' in message && 'pthread_ptr' in message) ++starts;
+                  return post(message, ...rest);
+                };
+              }
+              self.Worker = class extends Worker {
+                constructor(...args) { super(...args); observeThread(this); }
               };
+              self.addEventListener('message', ({data}) => {
+                if (data?.type === 'init') data.config.threadPorts?.forEach(observeThread);
+              });
               const requestDevice = GPUAdapter.prototype.requestDevice;
               GPUAdapter.prototype.requestDevice = function(...args) {
                 ++requests;

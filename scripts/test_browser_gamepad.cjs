@@ -75,6 +75,10 @@ const delay = (ms) => new Promise((r) => setTimeout(r, ms));
     const Native = Worker;
     window.Worker = class extends Native {
       constructor(url, options) {
+        if (options?.name !== "ssx3-runtime") {
+          super(url, options);
+          return;
+        }
         let actual = url;
         if (String(url).includes("game-runtime-worker.js")) {
           const base = new URL(".", url).href;

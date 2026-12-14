@@ -13,6 +13,20 @@ async function startWorkerPlayer(runtimeUrl) {
   Module.presentCopy = splitPresenter; Module.bufferedSurface = !splitPresenter;
   fitCanvas();
   const worker = new Worker(assetUrl('game-runtime-worker.js'), { name: 'ssx3-runtime' });
+  const threads = [];
+  function stopThreads() {
+    for (const thread of threads.splice(0)) {
+      thread.removeEventListener('error', threadError);
+      thread.removeEventListener('messageerror', threadError);
+      thread.terminate();
+    }
+  }
+  function threadError(event) {
+    event.preventDefault?.();
+    cardPersistenceBlocked = true;
+    bridge.close();
+    failPlayer('The game thread stopped. Reload to return to your last stored save.', new Error(event.message || 'Thread failure'));
+  }
   let presenter = null, presenterChannel = null;
   function stopPresenter() {
     if (presenter) {
@@ -39,7 +53,7 @@ async function startWorkerPlayer(runtimeUrl) {
   let pauseSequence = 0, audioRing = 0, cardPendingAddress = 0, handledCardGeneration = 0;
   const bridge = Module.workerRuntime = ps2WorkerRuntime.createBridge(worker, {
     onFatal: error => {
-      stopPresenter();
+      stopThreads(); stopPresenter();
       // A terminated worker has lost its filesystem. Keep the stored card and
       // allow recovery instead of waiting forever for an unavailable writer.
       cardPersistenceBlocked = true;
@@ -60,7 +74,7 @@ async function startWorkerPlayer(runtimeUrl) {
     },
   });
   const closeBridge = bridge.close.bind(bridge);
-  bridge.close = (...args) => { stopPresenter(); closeBridge(...args); };
+  bridge.close = (...args) => { stopThreads(); stopPresenter(); closeBridge(...args); };
   if (splitPresenter) {
     try {
       // Chromium requires the display worker to be created by a window for
@@ -112,7 +126,24 @@ async function startWorkerPlayer(runtimeUrl) {
     const offscreen = canvas.transferControlToOffscreen();
     Module.offscreenTransferred = true;
     Module.workerCanvasWidth = canvas.width; Module.workerCanvasHeight = canvas.height;
-    bridge.start({ canvas: offscreen, runtimeUrl: runtimeUrl.href,
+    const transfer = presenterChannel ? [offscreen, presenterChannel.port1] : [offscreen];
+    let threadPorts;
+    // Firefox can block the owner worker in a nested Worker constructor.
+    // Start its helpers as siblings instead, before handing over the canvas.
+    if (/Firefox\//.test(navigator.userAgent)) {
+      threadPorts = [];
+      for (let i = 0; i < 2; ++i) {
+        const thread = new Worker(assetUrl('game-runtime-worker.js'), { name: 'em-pthread' });
+        threads.push(thread);
+        thread.addEventListener('error', threadError);
+        thread.addEventListener('messageerror', threadError);
+        const { port1, port2 } = new MessageChannel();
+        thread.postMessage({ runtimeUrl: runtimeUrl.href, port: port2 }, [port2]);
+        threadPorts.push(port1);
+        transfer.push(port1);
+      }
+    }
+    bridge.start({ canvas: offscreen, runtimeUrl: runtimeUrl.href, threadPorts,
       splitPresenter, presenterPort: presenterChannel?.port1,
       assetBase: new URL(globalThis.SSX3_ASSET_BASE || '.', runtimeUrl).href,
       assetUrls: globalThis.SSX3_ASSET_URLS || null,
@@ -121,7 +152,7 @@ async function startWorkerPlayer(runtimeUrl) {
       fastBoot: Module.fastBoot, fullEffects: Module.fullEffects, noCard: Module.noCard,
       cardStorageOwned, scale, debug: params.has('debug'), stagedUploads: Module.stagedUploads,
       lowPower: Module.ENV.PS2_GPU_LOW_POWER === '1',
-    }, presenterChannel ? [offscreen, presenterChannel.port1] : [offscreen]);
+    }, transfer);
     const metadata = await bridge.ready;
     const address = metadata.cardPendingAddress;
     if (!Number.isInteger(address) || address <= 0 || address >= bridge.heap().byteLength)

@@ -1,9 +1,18 @@
 // Dedicated owner of the Wasm renderer, emulation threads and memory-card FS.
 // DOM/audio gestures stay in the page. GPU failure preserves card-recovery RPC.
 'use strict';
-importScripts('./worker-runtime-bridge.js');
+// The Firefox client owns the two Wasm threads. Transfer their messages
+// directly over ports so no gameplay traffic runs on the window's event loop.
+if (self.name === 'em-pthread') {
+  self.onmessage = ({ data: { port, runtimeUrl } }) => {
+    self.postMessage = port.postMessage.bind(port);
+    importScripts(runtimeUrl);
+    // Emscripten swaps the message handler during initialization.
+    port.onmessage = event => self.onmessage(event);
+  };
+} else importScripts('./worker-runtime-bridge.js');
 let initialized = false;
-self.addEventListener('message', async function initialize(event) {
+if (self.name !== 'em-pthread') self.addEventListener('message', async function initialize(event) {
   const message = event.data;
   if (message?.type !== 'init' || initialized) return;
   initialized = true;
@@ -115,7 +124,7 @@ self.addEventListener('message', async function initialize(event) {
   self.Module = {
     canvas: producer ? new OffscreenCanvas(1, 1) : config.canvas, noInitialRun: true,
     mainScriptUrlOrBlob: config.runtimeUrl,
-    deferPthreads: /Firefox\//.test(self.navigator?.userAgent || ''),
+    deferPthreads: !!config.threadPorts,
     locateFile: assetUrl,
     arguments: config.arguments, discUrl: config.discUrl, discSize: config.discSize,
     stateUrl: config.stateUrl, fastBoot: config.fastBoot, fullEffects: config.fullEffects,
@@ -192,11 +201,12 @@ self.addEventListener('message', async function initialize(event) {
   }
   try {
     importScripts(config.runtimeUrl);
-    // Firefox can stall when nested workers are created inside importScripts.
-    // Allocate them after it returns, still before Emscripten's asynchronous
-    // preRun hook loads the compiled module into the pool.
-    if (Module.deferPthreads) {
-      for (let i = PThread.unusedWorkers.length; i < 2; ++i) PThread.allocateUnusedWorker();
+    // The deferred Emscripten pool must be populated before async preRun.
+    if (config.threadPorts) {
+      for (const port of config.threadPorts) {
+        port.terminate = () => port.close();
+        PThread.unusedWorkers.push(port);
+      }
     }
   } catch (error) { failure(error); }
 });

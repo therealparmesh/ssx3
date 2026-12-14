@@ -46,8 +46,11 @@ async function exercise(userAgent, splitPresenter, expected, failProducer = fals
   };
   scope.self = scope;
   vm.runInContext(source, vm.createContext(scope));
+  const threadPorts = /Firefox\//.test(userAgent) ? [0, 1].map(() => ({
+    closed: false, close() { this.closed = true; },
+  })) : undefined;
   await initialize({ data: { type: 'init', session: 'fixture', config: {
-    splitPresenter, runtimeUrl: 'https://example.test/releases/player/ps2web.js',
+    splitPresenter, threadPorts, runtimeUrl: 'https://example.test/releases/player/ps2web.js',
     assetBase: 'https://example.test/releases/player/', assetUrls,
   } } });
   assert.equal(installs, expected, `Incorrect polling setup for ${userAgent}`);
@@ -60,6 +63,10 @@ async function exercise(userAgent, splitPresenter, expected, failProducer = fals
     assert(imported);
     assert.equal(fatals, 0);
     assert.equal(scope.PThread.unusedWorkers.length, /Firefox\//.test(userAgent) ? 2 : 0);
+    if (threadPorts) {
+      assert.deepEqual(scope.PThread.unusedWorkers, threadPorts);
+      for (const port of threadPorts) { port.terminate(); assert(port.closed); }
+    }
     const load = scope.Module.instantiateWasm;
     if (/Chrom(?:e|ium)\//.test(userAgent)) {
       const bytes = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0);
@@ -103,6 +110,22 @@ async function exercise(userAgent, splitPresenter, expected, failProducer = fals
 }
 
 (async () => {
+  // The sibling must use the current Emscripten handler for every message.
+  const received = [], sent = [], port = { postMessage(value) { sent.push(value); } };
+  const helper = { name: 'em-pthread', importScripts(url) {
+    assert.equal(url, 'https://example.test/ps2web.js');
+    helper.onmessage = event => {
+      received.push(event.data);
+      helper.postMessage('ready');
+      helper.onmessage = next => received.push(next.data);
+    };
+  } };
+  helper.self = helper;
+  vm.runInContext(source, vm.createContext(helper));
+  helper.onmessage({ data: { port, runtimeUrl: 'https://example.test/ps2web.js' } });
+  port.onmessage({ data: 'load' }); port.onmessage({ data: 'run' });
+  assert.deepEqual(received, ['load', 'run']); assert.deepEqual(sent, ['ready']);
+
   const cases = [
     ['Mozilla/5.0 Firefox/159.0', 1],
     ['Mozilla/5.0 Chrome/156.0 Safari/537.36', 0],

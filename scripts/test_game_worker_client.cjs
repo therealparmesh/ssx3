@@ -22,7 +22,13 @@ async function exercise(userAgent, query, expectedSplit, failureMode, assetUrls)
   const canvas = { width: 1280, height: 760, transferControlToOffscreen() { if (failureMode === 'canvas') throw new Error('Canvas transfer failed'); ++transferred; return { offscreen: true }; } };
   const workers = [], ports = [];
   class Worker {
-    constructor(url) { if (failureMode === 'constructor' && String(url).includes('pixel-presenter-worker')) throw new Error('Presenter constructor failed'); this.url = String(url); this.listeners = new Map(); this.messages = []; this.terminated = 0; workers.push(this); }
+    constructor(url, options) {
+      this.name = options.name;
+      if (failureMode === 'constructor' && this.name === 'ssx3-presenter') throw new Error('Presenter constructor failed');
+      if (failureMode === 'second-helper' && this.name === 'em-pthread' && workers.at(-1)?.name === this.name)
+        throw new Error('Thread constructor failed');
+      this.url = String(url); this.listeners = new Map(); this.messages = []; this.terminated = 0; workers.push(this);
+    }
     addEventListener(type, listener) { this.listeners.set(type, listener); }
     removeEventListener(type) { this.listeners.delete(type); }
     postMessage(message, transfer) { this.messages.push({ message, transfer }); }
@@ -47,10 +53,10 @@ async function exercise(userAgent, query, expectedSplit, failureMode, assetUrls)
     cardStorageOwned: true, cardPersistenceBlocked: false, fitCanvas() {}, scale: '1', params: new URLSearchParams(query), statusEl: {}, failPlayer() { ++failures; } });
   vm.runInContext(source, context);
   const operation = vm.runInContext("startWorkerPlayer(new URL('http://localhost/game/ps2web.js'))", context);
-  if (failureMode) {
+  if (failureMode && failureMode !== 'thread') {
     await assert.rejects(operation);
     assert.equal(bridge.phase, 'closed'); assert.equal(initialized, 0);
-    if (workers[1]) assert.equal(workers[1].terminated, 1);
+    for (const worker of workers.slice(1)) assert.equal(worker.terminated, 1);
     assert.equal(ports[0].port1.closed, 1); assert.equal(ports[0].port2.closed, 1);
     if (failureMode === 'metadata') assert.equal(Module._ps2web_card_pending(), false);
     return;
@@ -59,7 +65,26 @@ async function exercise(userAgent, query, expectedSplit, failureMode, assetUrls)
   assert.equal(workers[0].url, new URL(assetUrls?.['game-runtime-worker.js'] || 'game-runtime-worker.js', 'http://localhost/game/').href);
   assert.equal(calls[0][1].assetUrls, assetUrls || null);
   assert.equal(transferred, 1); assert.equal(initialized, 1);
-  assert.equal(workers.length, expectedSplit ? 2 : 1);
+  const helpers = workers.filter(w => w.name === 'em-pthread');
+  assert.equal(helpers.length, userAgent.startsWith('Firefox/') ? 2 : 0);
+  assert.equal(workers.length, (expectedSplit ? 2 : 1) + helpers.length);
+  for (const [i, thread] of helpers.entries()) {
+    const channel = ports[i + Number(expectedSplit)];
+    assert.equal(thread.url, workers[0].url);
+    assert.equal(thread.messages[0].message.port, channel.port2);
+    assert.equal(thread.messages[0].transfer[0], channel.port2);
+    assert.equal(thread.messages[0].message.runtimeUrl, 'http://localhost/game/ps2web.js');
+    assert.equal(calls[0][1].threadPorts[i], channel.port1);
+    assert(calls[0][2].includes(channel.port1));
+  }
+  if (failureMode === 'thread') {
+    helpers[0].emit('error', { message: 'Thread failed', preventDefault() {} });
+    assert.equal(failures, 1);
+    assert.equal(bridge.phase, 'closed');
+    assert(context.cardPersistenceBlocked);
+    assert(helpers.every(w => w.terminated === 1));
+    return;
+  }
   if (expectedSplit) {
     assert.match(workers[1].url, /pixel-presenter-worker.js$/);
     assert.equal(workers[1].url, new URL(assetUrls?.['pixel-presenter-worker.js'] || 'pixel-presenter-worker.js', 'http://localhost/game/').href);
@@ -115,6 +140,7 @@ async function exercise(userAgent, query, expectedSplit, failureMode, assetUrls)
   assert.equal(Module._ps2web_card_pending(), false, 'A cleared bridge cannot leave a phantom save pending');
   assert.equal(failures, 1);
   bridge.close(); bridge.close();
+  assert(helpers.every(w => w.terminated === 1));
   if (expectedSplit) assert.equal(workers[1].terminated, 1, 'Presenter cleanup must be idempotent');
   bridge.phase = 'closed'; assert.equal(Module._ps2web_audio_queued_ms(), 0);
   const config = calls[0][1]; assert.equal(config.splitPresenter, expectedSplit); assert.equal(config.discUrl, 'http://localhost/game/disc.iso'); assert.equal(config.cardStorageOwned, true);
@@ -123,6 +149,8 @@ async function exercise(userAgent, query, expectedSplit, failureMode, assetUrls)
   for (const [userAgent, query, split] of [['Firefox/158', '', true], ['Chrome/156', '', true], ['Firefox/158', 'presenter=direct', false], ['Chrome/156', 'presenter=direct', false], ['Chrome/156', 'presenter=pixels', true]])
     await exercise(userAgent, query, split);
   for (const failure of ['constructor', 'canvas', 'metadata', 'early']) await exercise('Chrome/156', 'presenter=pixels', true, failure);
+  await exercise('Firefox/159', '', true, 'second-helper');
+  await exercise('Firefox/159', '', true, 'thread');
   const urls = { 'game-runtime-worker.js': '/releases/runtime/game-runtime-worker.js', 'pixel-presenter-worker.js': '/releases/presentation/pixel-presenter-worker.js', 'ps2web.wasm': '/releases/wasm/ps2web.wasm', 'ps2web.data': '/releases/data/ps2web.data' };
   await exercise('Chrome/156', '', true, undefined, urls);
   await exercise('Firefox/159', 'presenter=direct', false, undefined, urls);
