@@ -71,29 +71,38 @@ non-affiliation notice; that notice does not grant rights to game assets.
   layouts and cache-collision behavior. Smaller code alone cannot justify losing
   acceleration or changing these rules.
 
-## Local playback check at 593d6c1
+## Local WebGPU playback at 325b149
 
-The worker streams Wasm without attaching a compiled-code cache URL on Chromium.
-The original trace showed a 64 ms CPU burst in Chromium's code-cache service.
-The split presenter now targets 96 ms of queued audio, adding up to 32 ms of
-latency. Refresh-driven upload paths skip redundant frame messages.
+The worker streams Wasm without a compiled-code cache URL on Chromium. The split
+presenter targets 96 ms of audio, adding up to 32 ms of latency. Native resolution
+on a 960 × 599 CSS canvas at DPR 2 now draws 960 × 599 instead of 1920 × 1198.
+Explicit 2× and 3× resolution settings retain their output sizing. Firefox can
+submit one prepared frame when a 60 Hz refresh arrives late. The next real
+refresh must arrive before another timer can submit.
 
-On Linux with the browser restricted to two CPU cores and a Radeon 780M, 90 s
-Snow Jam runs with steering, jump and boost produced these results. Each run
-sampled audio sync every two seconds and omitted screenshots during measurement.
+Snow Jam with steering, jump and boost on Linux with a Radeon 780M and CPU
+affinity limits produced the following results. All listed windows held a
+256 MiB Wasm heap and recorded zero missing or clipped PCM frames, replacements
+and failed reads. The two-core results fail the 25 ms limit.
 
-| Browser | Submissions/s | Longest gap | Gaps over 25 ms | Sync checks passed |
-| --- | ---: | ---: | ---: | ---: |
-| Firefox 161 | 59.99 | 35.72 ms | 3 | 45/45 |
-| Chromium 158 | 60.01 | 24.53 ms | 0 | 46/46 |
+| Browser | Cores | Seconds | Submissions/s | Max gap | Over 25 ms | Sync passed |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Firefox 162, loopback | 2 | 90 | 59.99 | 34.18 ms | 3 | 45/45 |
+| Firefox 162, loopback | 3 | 90 | 60.00 | 21.74 ms | 0 | 45/45 |
+| Chromium 158, already open for 110 s | 2 | 150 | 60.00 | 34.05 ms | 2 | 76/76 |
+| Chromium 158, fresh session | 3 | 90 | 60.00 | 24.74 ms | 0 | 46/46 |
 
-Both runs held a 256 MiB Wasm heap with zero missing or clipped PCM frames,
-slot replacements or disc retries. Firefox had all three images ready at each
-late callback. With three cores available, Firefox averaged 60.00 submissions/s
-over 90 s, passed 45/45 sync checks and peaked at 23.32 ms between submissions.
-Separate 60 s runs with a screenshot immediately before sampling
-missed the gap limit in both browsers. Firefox also exceeded the 50 ms sync
-limit with an upper bound of 54.7 ms. The build still fails the release timing gate.
+The two Firefox PipeWire stream captures matched all 8,640,000 stereo frames
+emitted by the worklet after aligning the stream offset. This measures Linux
+audio delivery only. It cannot detect distortion already in the source mix.
+
+Immediately before the empty-queue deadline reset, a two-core 150 s Firefox
+run passed with a 22.78 ms maximum gap and 75/75 sync checks. A fresh Chromium
+run hit 47.48 ms with three images ready. In a separate scheduler capture the
+presenter waited 30.1 ms for CPU during a 46.04 ms gap. A heavier Chromium
+trace showed component installation overlapping a 58.30 ms gap and recorded
+6,912 missing audio frames during the run. A timer experiment on Chromium
+still had a 46.63 ms gap and was discarded.
 
 ## Validation and interpretation
 
@@ -104,8 +113,8 @@ negative shader/decode and failed-readback cases. Controller checks cover 28
 keyboard/virtual-controller checkpoints per browser; they are separate from
 physical-device qualification.
 
-The tested Linux browsers explicitly enable WebGPU: Firefox 159 uses
-`dom.webgpu.enabled=true`; Chromium 156 uses
+The tested Linux browsers explicitly enable WebGPU: Firefox 162 uses
+`dom.webgpu.enabled=true`; Chromium 158 uses
 `--enable-unsafe-webgpu --enable-features=Vulkan`. Those results do not establish
 stock-browser compatibility on other platforms.
 
