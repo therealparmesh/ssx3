@@ -2,9 +2,9 @@
 
 ## Readiness and known failures
 
-Firefox and Chromium passed local 90-second race checks with three CPU cores.
-Two-thread results remain inconsistent for video and audio delivery. Production
-readiness remains unqualified. Mac-specific qualification is out of scope.
+Firefox and Chromium passed local 90-second race checks on two cores with
+four hardware threads. Both missed the 25 ms frame deadline with only two
+threads. Publication remains on hold. Mac-specific qualification is out of scope.
 
 The iPhone 14 Firefox report of slow play and tab restarts with touch controls is
 unverified. Physical phone testing was waived. Keyboard and virtual-controller
@@ -69,6 +69,37 @@ non-affiliation notice; that notice does not grant rights to game assets.
 - Preserve PS2 floating-point, alias routing, VU code-cache invalidation, save
   layouts and cache-collision behavior. Smaller code alone cannot justify losing
   acceleration or changing these rules.
+
+## WebGPU and command queues at 72b045a
+
+Local Wasm SHA-256 `4ec060a8d7fb56bfd1368958a2db23a6794e92a67955a0c775c50e5ac770b69a`.
+Each 90-second run included loading and automated gameplay, using the Linux
+browser settings below. These timings measure WebGPU submissions.
+
+| Browser and course | CPUs | Submissions/s | p99 gap | Max gap | Over 25 ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Chromium Happiness | 0,1,8,9 | 59.998 | 17.81 ms | 20.49 ms | 0 |
+| Firefox Metro-City | 0,1,8,9 | 59.999 | 18.56 ms | 22.90 ms | 0 |
+| Chromium Snow Jam | 0,1 | 59.986 | 20.06 ms | 32.24 ms | 3 |
+| Firefox Snow Jam | 0,1 | 59.966 | 20.00 ms | 33.32 ms | 3 |
+
+All 182 source-clock checks passed. Firefox loopback matched all 8,640,000
+stereo frames. Chromium audio measurement ended at the worklet. No worklet
+shortages, clipping, replacements, failed reads or heap growth occurred.
+
+The single consumer reuses its acquired command boundary until drained.
+Median WebAssembly queue time fell from 125.0 to 85.4 ns per packet across
+six runs per variant with two million mixed-size packets each. Four 45-second
+Chromium runs used 4.4% less mean browser CPU time with the queue change, but
+courses diverged and late frames increased from three to eight in aggregate.
+The microbenchmark does not establish an end-to-end frame pacing gain.
+
+Fixed-point triangle bounds matched the prior calculation across 393,213
+offset and scale combinations. New 3× coverage checks exposed a diagonal
+rounding error. Both browsers passed all 11 fixture modes after evaluating
+3× edges on the scaled grid. Direct GPU presentation still missed deadlines,
+and transferring ImageBitmaps lost Firefox's canvas configuration. The
+separate pixel presenter remains in use.
 
 ## Firefox startup and low-CPU checks at 55e619f
 
@@ -234,9 +265,9 @@ including immediate neutral input while hidden and held input on resume.
 ## Validation and interpretation
 
 Use [building](building.md) and [validation](validation.md) for reproducible local
-commands. Current native coverage has 32 checks. Recent renderer checks exercise
-10 fixture modes and 600 exact native reference images per browser, including
-negative shader/decode and failed-readback cases. Controller checks cover 28
+commands. Current native coverage has 32 checks. The current renderer checks exercise
+11 fixture modes per browser, including negative shader/decode and failed-readback
+cases. The 600-image native comparisons apply to earlier builds. Controller checks cover 28
 keyboard/virtual-controller checkpoints per browser; they are separate from
 physical-device qualification.
 
