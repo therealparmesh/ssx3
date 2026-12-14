@@ -27,7 +27,7 @@ def fragment(text):
     return (wait + '\n' + reserve + '\n' + queue + '\n' + pace).replace('usleep(', 'audio_test_sleep(')
 
 variants = [('current', source, None),
-            ('missing-split-reserve', source.replace('(surface || split_presenter)', 'surface'),
+            ('missing-split-reserve', source.replace('split_presenter ? 4608.0 : ', ''),
              'Wrong presentation-path reserve'),
             ('fixed-80ms-ceiling', source.replace(fixed, fixed.replace('g_audio_target_frames / 48.0', '80.0')),
              'Configured audio reserve bypassed'),

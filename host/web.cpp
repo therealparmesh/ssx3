@@ -505,13 +505,11 @@ void wait_while_paused() {
 }
 
 void configure_audio_reserve(bool surface, bool split_presenter) {
-    // GPU presentation waits before acknowledging its GS field. Cover its
-    // 40 ms pacing gate, a refresh, and packet/phase margin while the queue
-    // waits for capacity. Split presentation also buffers three images, so
-    // it needs the same reserve even though it acknowledges copies earlier.
-    // The legacy copy path keeps its smaller reserve. Select this once,
-    // before starting either emulation worker.
-    g_audio_target_frames = (surface || split_presenter) ? 3072.0 : 1920.0;
+    // The surface path covers the 40 ms pacing gate plus a refresh and
+    // packet margin. The split presenter can also hold up the producer for
+    // two further refreshes while its three queued images drain. Keep the
+    // smaller legacy budget when neither presentation path is active.
+    g_audio_target_frames = split_presenter ? 4608.0 : surface ? 3072.0 : 1920.0;
 }
 
 void push_audio(const std::int16_t *samples, std::size_t frames) {
