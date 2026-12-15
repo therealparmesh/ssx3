@@ -2,10 +2,11 @@
 
 ## Readiness and known failures
 
-Publication remains on hold. Snow Jam missed the 25 ms deadline once in
-Chromium and three times in Firefox on two hardware threads. Both passed
-on four threads on the same two cores. Mac-specific qualification is out
-of scope.
+Publication remains on hold. The queue candidate below missed six deadlines
+in three 90-second runs with two hardware threads. The prior build missed
+four. Firefox also missed one deadline in a longer four-thread run. The
+local player remains on the constant-stride build. Mac-specific qualification
+is out of scope.
 
 The iPhone 14 Firefox report of slow play and tab restarts with touch controls is
 unverified. Physical phone testing was waived. Keyboard and virtual-controller
@@ -31,6 +32,35 @@ The compact pack is 2,107,113,488 bytes. Opening movies and padding were removed
 all 157 retained files matched their input checksums. Game data and generated
 game binaries stay private. The site retains authentication and its
 non-affiliation notice; that notice does not grant rights to game assets.
+
+## Command queue on December 14
+
+Candidate Wasm SHA-256 `0b4e11ab909d5a4ab5f2d8cd2095ac37444617556b53f88266a1c32954c769ec`.
+The producer now reuses known free space until a reservation requires a
+new tail observation. In five interleaved two-thread Node/Wasm trials
+of two million ordered packets each, median time fell from 76.2 to 58.4
+ns per packet. The full game showed no consistent timing improvement.
+
+| Browser and course | CPUs | Seconds | Submissions/s | p99 gap | Max gap | Over 25 ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Chromium Snow Jam | 0,1 | 90 | 59.984 | 20.00 ms | 36.26 ms | 2 |
+| Firefox Snow Jam | 0,1 | 90 | 59.999 | 18.80 ms | 25.62 ms | 1 |
+| Firefox Happiness | 0,1 | 90 | 59.999 | 20.72 ms | 25.62 ms | 3 |
+| Firefox Metro-City | 0,1,8,9 | 90 | 60.000 | 18.64 ms | 20.86 ms | 0 |
+| Chromium Snow Jam | 0,1,8,9 | 120 | 59.996 | 18.88 ms | 23.19 ms | 0 |
+| Firefox Snow Jam | 0,1,8,9 | 120 | 59.991 | 17.74 ms | 33.42 ms | 1 |
+
+All 302 clock comparisons passed. Firefox loopback matched 18,720,768
+stereo frames exactly. Chromium coverage ends at the worklet. The heap
+remained at 256 MiB with no underruns, clipping, replacements or read errors.
+Five of the six two-thread misses occurred with three images queued at the
+last observed refresh. The four-thread Firefox gap occurred during loading.
+
+Separate trials rejected immediate uploads, JavaScript compute-pass
+batching and earlier backup scheduling. The last shifted Firefox loopback
+by 512 frames despite zero worklet shortages. Doubling the range size on
+a separate server raised transferred bytes by 27–30% and still missed
+deadlines in both browsers. The range limit remains 256 KiB.
 
 ## Constant-stride VIF transfers on December 14
 

@@ -165,13 +165,17 @@ void Ring::post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *d
     std::uint64_t head = head_.load(std::memory_order_relaxed);
     std::uint64_t capacity = capacity_.load(std::memory_order_relaxed);
     if (need > capacity) capacity = grow_for(need, head);
+    std::uint8_t *at;
     for (;;) {
         const std::uint64_t pos = head % capacity;
         const std::uint64_t pad = pos + need > capacity ? capacity - pos : 0;
         const bool split = pad && pad + need > capacity;
         const std::uint64_t reservation = pad + (split ? 0 : need);
-        const std::uint32_t seen = freed_.load(std::memory_order_acquire);
-        if (head + reservation - tail_.load(std::memory_order_acquire) <= capacity) {
+        // A stale tail only underestimates free space. Refresh it when the
+        // current reservation (including wrap padding) would exceed it.
+        if (head + reservation - acquired_tail_ > capacity)
+            acquired_tail_ = tail_.load(std::memory_order_acquire);
+        if (head + reservation - acquired_tail_ <= capacity) {
             if (pad) {
                 const Header wrap{kWrap, 0, 0, 0};
                 std::memcpy(buffer_.get() + pos, &wrap, sizeof wrap);
@@ -184,13 +188,14 @@ void Ring::post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *d
                     continue;
                 }
             }
+            at = buffer_.get() + (pad ? 0 : pos);
             break;
         }
+        const std::uint32_t seen = freed_.load(std::memory_order_acquire);
         producer_waiting_.store(wait_token(seen));
         if (head + reservation - tail_.load() > capacity) wait(freed_, seen);
         producer_waiting_.store(0);
     }
-    std::uint8_t *at = buffer_.get() + head % capacity;
     const Header h{type, bytes, arg0, arg1};
     std::memcpy(at, &h, sizeof h);
 #if defined(__EMSCRIPTEN__) && defined(__wasm_simd128__)
