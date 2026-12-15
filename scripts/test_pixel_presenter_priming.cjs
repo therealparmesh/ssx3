@@ -127,12 +127,11 @@ async function exercise(firefox, hasScheduler=false){
   stamp+=10;prepare();
   assert.equal(shown,before+1,'The deferred frame must keep its deadline');
   assert.equal(pixels.at(-1),before+1,'Recovery must preserve FIFO order');
- }
- if(!firefox && hasScheduler){
+
   tick();prepare();tick();prepare();
   assert.equal(producer.free.length,3);
   const last=shown, start=stamp;
-  // Replay the sparse queue in Chromium Snow Jam. The producer sends
+  // Replay the sparse queue in Snow Jam. The producer sends
   // just one fresh image before each late display callback.
   stamp=start+14;await publish(last+1);prepare();
   stamp=start+20;prepare();
@@ -144,6 +143,29 @@ async function exercise(firefox, hasScheduler=false){
   assert.equal(shown,last+2,'The following fresh image should also meet its deadline');
   stamp=start+51.77;raf(start+50);
   assert.deepEqual(pixels.slice(-2),[last+1,last+2]);
+
+  // Snow Jam shifted display phase after a backup. The refresh 6.25 ms
+  // after the draw is covered, but the next real tick should win again.
+  for(let i=0;i<3;i++){tick();prepare()}
+  producer.pause(true);await deliver();producer.pause(false);await deliver();
+  for(let i=1;i<=2;i++)await publish(i);
+  for(let i=3;i<=19;i++){await publish(i);tick();prepare()}
+  tick();prepare();tick();prepare();
+  const base=shown;
+  for(let i=1;i<=3;i++)await publish(base+i);
+  tick();prepare();
+  const first=stamp;
+  await publish(base+4);
+  stamp=first+19;prepare();prepare();
+  assert.equal(shown,base+2,'Backup must cover the missing refresh');
+  stamp=first+25.25;raf(stamp);prepare();
+  assert.equal(shown,base+2,'Nearby display tick is already covered');
+  stamp=first+25.25+1000/60;prepare();
+  assert.equal(shown,base+2,'Backup must follow the shifted display phase');
+  raf(stamp);
+  assert.equal(shown,base+3,'Return to the display callback after one backup');
+  tick();assert.equal(shown,base+4);
+  assert.deepEqual(pixels.slice(-4),[base+1,base+2,base+3,base+4]);
  }
  assert.equal(producer.replacements,0);assert.deepEqual(failures,[]);producer.close();
 }

@@ -252,9 +252,9 @@ importScripts('./frame-clock.js');
       shown, refresh: clock.refreshInterval() });
     // Start the deadline before the upload task can be delayed. The backup
     // can still use the synchronous upload path when both tasks run late.
-    if (prepareUploads && !firefox) {
+    if (prepareUploads) {
       drained = pending.length === 0;
-      armBackup();
+      if (!firefox) armBackup();
     }
     schedulePreparation();
   }
@@ -270,6 +270,13 @@ importScripts('./frame-clock.js');
           const covered = (coveredUntil && stamp < coveredUntil) ||
             (nextStamp && performance.now() < lastSubmit + 9 &&
               (coveredUntil || Math.abs(clock.refreshInterval() - interval) <= 0.3));
+          // A backup can land just before the next real refresh. If the
+          // display phase moved forward, follow it again on the next tick
+          // instead of letting the timer win every subsequent refresh.
+          // Limit the correction so the backup, including its grace
+          // period, remains due within 24 ms of the last draw.
+          if (covered && coveredUntil && stamp > lastSubmit)
+            nextStamp = Math.min(stamp, lastSubmit + (firefox ? 6 : 5)) + interval;
           coveredUntil = 0;
           if (covered) armBackup();
           else {

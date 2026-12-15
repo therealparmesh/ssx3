@@ -3,8 +3,8 @@
 ## Readiness and known failures
 
 Publication remains on hold. All three four-thread runs passed. Two-thread
-runs had 11 gaps above 25 ms. The worst was 38.95 ms in Chromium. All audio
-checks passed.
+runs had six gaps above 25 ms. The worst was 37.70 ms in Chromium. Both
+two-thread Firefox audio captures shifted by 512 stereo frames.
 Mac-specific qualification is out of scope.
 
 The iPhone 14 Firefox report of slow play and tab restarts with touch controls is
@@ -31,6 +31,43 @@ The compact pack is 2,107,113,488 bytes. Opening movies and padding were removed
 all 157 retained files matched their input checksums. Game data and generated
 game binaries stay private. The site retains authentication and its
 non-affiliation notice; that notice does not grant rights to game assets.
+
+## Returning to display callbacks on December 15
+
+After a timer draw just before a real refresh, the presenter now adjusts
+its next deadline toward the new display phase. The adjustment is bounded
+to leave room for the backup timer. Firefox also tracks when a draw emptied
+the queue so a newly prepared frame can cover the next missing refresh.
+The tests reproduce both failures with the previous worker. A delayed
+upload experiment was discarded after a 58.88 ms Chromium gap.
+
+| Browser and course | CPUs | Seconds | Submissions/s | p99 gap | Max gap | Over 25 ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Chromium Snow Jam | 0,1 | 90 | 59.968 | 19.04 ms | 37.70 ms | 3 |
+| Firefox Snow Jam | 0,1 | 90 | 59.989 | 19.74 ms | 30.48 ms | 1 |
+| Firefox Happiness | 0,1 | 90 | 59.989 | 19.52 ms | 28.54 ms | 2 |
+| Firefox Metro-City | 0,1,8,9 | 90 | 60.000 | 17.66 ms | 24.44 ms | 0 |
+| Chromium Snow Jam | 0,1,8,9 | 120 | 59.999 | 18.76 ms | 20.71 ms | 0 |
+| Firefox Snow Jam | 0,1,8,9 | 120 | 60.000 | 17.68 ms | 20.66 ms | 0 |
+
+On Firefox Snow Jam the previous two-thread trace had 90 successive draws
+where a display stamp followed the previous submission by under 8 ms and
+the next submission came over 8 ms after callback delivery. The longest
+such sequence in the new trace was one. These timings measure submission
+to WebGPU. Run variance prevents attributing the entire change in late
+frames to the worker. No two submissions were closer than 9 ms.
+
+All 302 clock checks passed. There were no worklet underruns, clipping,
+frame replacements, failed reads or heap growth. Both two-thread Firefox
+loopbacks first diverged at recorded frame 625664 and ended 512 stereo
+frames later relative to the worklet. Both four-thread Firefox captures
+matched exactly. Separate 28-second two-thread Snow Jam captures matched
+all 1,344,000 frames each with the new and previous workers. The cause
+remains unresolved. Chromium audio coverage ends at the worklet.
+
+Both browsers passed GPU startup and 31 simulated controller checks each.
+All 14 layout and touch checks and all 34 native tests passed. The default
+local build and private deployment still use their previous workers.
 
 ## Sparse frame delivery and controllers on December 15
 
