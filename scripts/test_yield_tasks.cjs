@@ -93,6 +93,27 @@ function setup(mode) {
     assert.equal(worker.Module.yieldResumesLeft, 0, 'Worker task completion must not enable synchronous refresh bursts');
   }
   for (const mode of ['native', 'missing', 'throw']) {
+    const buffered = setup(mode);
+    buffered.Module.pixelProducer = {};
+    buffered.Module.blitFrames = [{}];
+    const deliver = () => mode === 'native' ? buffered.tasks.shift().resolve() : buffered.deliver();
+    const first = buffered.yield(); deliver(); await first;
+    buffered.advance(0.5);
+    const paired = buffered.yield();
+    assert.equal(buffered.immediate(), 1, 'A short buffered batch can continue synchronously');
+    await paired;
+    const second = buffered.yield();
+    assert.equal(buffered.immediate(), 1, 'A frozen clock must still yield after one continuation');
+    deliver(); await second;
+    buffered.advance(0.75);
+    const expired = buffered.yield();
+    assert.equal(buffered.immediate(), 1, 'A long batch must return to the browser');
+    deliver(); await expired;
+    assert.equal(buffered.completed(), 4);
+    assert.equal(buffered.timers.size, 0);
+    assert.equal(buffered.refreshes.size, 0);
+  }
+  for (const mode of ['native', 'missing', 'throw']) {
     const delayedWorker = setup(mode);
     delayedWorker.Module.pixelProducer = {};
     const delayed = delayedWorker.yield();

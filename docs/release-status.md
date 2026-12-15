@@ -3,8 +3,9 @@
 ## Readiness and known failures
 
 Publication remains on hold. All three four-thread runs passed. Two-thread
-runs had six gaps above 25 ms. The worst was 37.70 ms in Chromium. Both
-two-thread Firefox audio captures shifted by 512 stereo frames.
+runs had three gaps above 25 ms. The worst was 31.54 ms in Chromium.
+All Firefox loopbacks matched in the six-run set. The earlier intermittent
+512-frame shift remains unexplained.
 Mac-specific qualification is out of scope.
 
 The iPhone 14 Firefox report of slow play and tab restarts with touch controls is
@@ -31,6 +32,47 @@ The compact pack is 2,107,113,488 bytes. Opening movies and padding were removed
 all 157 retained files matched their input checksums. Game data and generated
 game binaries stay private. The site retains authentication and its
 non-affiliation notice; that notice does not grant rights to game assets.
+
+## Short graphics batches on December 15
+
+After returning from a browser task with an image buffered, the split
+renderer may process one additional batch synchronously if it reaches
+the next yield within 0.75 ms. A second yield still suspends, even if
+the browser clock has not advanced. The existing late-task recovery
+window is unchanged. The new regression fails on the previous source.
+Wasm SHA-256 is `c110dd05d850135bc82ec6c04699c05ac3f5d15378390ff88beff31dec85b91f`.
+
+| Browser and course | CPUs | Seconds | Submissions/s | p99 gap | Max gap | Over 25 ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Chromium Snow Jam | 0,1 | 90 | 59.986 | 19.70 ms | 31.54 ms | 1 |
+| Firefox Snow Jam | 0,1 | 90 | 59.989 | 20.60 ms | 26.18 ms | 1 |
+| Firefox Happiness | 0,1 | 90 | 59.989 | 17.98 ms | 26.24 ms | 1 |
+| Firefox Metro-City | 0,1,8,9 | 90 | 60.000 | 18.90 ms | 21.10 ms | 0 |
+| Chromium Snow Jam | 0,1,8,9 | 120 | 59.998 | 18.46 ms | 21.15 ms | 0 |
+| Firefox Snow Jam | 0,1,8,9 | 120 | 60.000 | 17.96 ms | 21.10 ms | 0 |
+
+All three late submissions had three images at the last sampled refresh.
+Chromium went 50 ms between display timestamps spanning a backup draw.
+Firefox spent 3.74 ms submitting the late Snow Jam frame and began
+submitting the late Happiness frame after 26.22 ms. These are submission
+measurements. Timing varies between runs and several p99 gaps increased.
+
+All 302 clock checks passed with no worklet underruns, clipping, replaced
+images, failed reads or heap growth. Firefox loopback matched 18,720,768
+stereo frames. Chromium coverage ended at the worklet. The previous build
+also passed a separate Firefox Snow Jam capture during diagnosis.
+
+In a separate instrumented 45-second Firefox comparison, the previous
+worker suspended on all 10,830 yield calls. The new one suspended on
+7,841 of 10,671 calls. Both audio captures matched. The previous worker
+had a 24.66 ms maximum gap and the new worker had one late gap at
+26.42 ms. The reduction in suspensions is measurable. A consistent
+improvement in worst-case frame timing is unproven.
+
+Both browsers passed GPU readback, startup, presentation and 31 simulated
+controller checks each. All 14 layout and touch checks and 34 native tests
+passed. The direct canvas copy and extra window refresh experiments were
+discarded. The default local build and private site remain unchanged.
 
 ## Returning to display callbacks on December 15
 

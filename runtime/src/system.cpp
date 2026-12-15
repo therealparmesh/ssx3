@@ -702,6 +702,12 @@ EM_JS(void, ps2_browser_yield, (), {
                 Module.yieldResumeUntil = now + (recovered ? 1 : 3);
                 Module.yieldResumesLeft = 8;
                 if (!recovered) Module.yieldTaskRetryUntil = now + 250;
+            } else if (Module.pixelProducer && Module.blitFrames?.length) {
+                // After yielding to the browser, pair two short GPU batches
+                // without a second Asyncify unwind. Keep a real task between
+                // pairs even on browsers with coarse performance clocks.
+                Module.yieldResumeUntil = now + 0.75;
+                Module.yieldResumesLeft = 1;
             }
             if (refresh !== null) cancelAnimationFrame(refresh);
             if (retry !== undefined) clearTimeout(retry);
