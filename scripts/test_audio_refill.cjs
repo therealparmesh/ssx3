@@ -4,11 +4,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const shell = fs.readFileSync(process.env.SSX3_WORKLET_SHELL || path.join(__dirname, '../web/shell.html'), 'utf8');
-const source = shell.match(/const workletSource = `([\s\S]*?)`;/)?.[1];
+// The production HTML minifier emits a JSON string in place of the template.
+const encoded = shell.match(/const workletSource\s*=\s*("(?:[^"\\]|\\.)*")/)?.[1];
+const source = encoded ? JSON.parse(encoded) : shell.match(/const workletSource = `([\s\S]*?)`;/)?.[1];
 assert(source, 'Missing production audio worklet');
 
 const sample = (position, channel) => ((position >>> 0) % 1024 + 1) * (channel ? -8 : 16);
-function fixture({ read = 0, queued = 0, duringSample, duringOutput, afterPlayback = false, refillFrames = 128 } = {}) {
+function fixture({ read = 0, queued = 0, quantum = 128, duringSample, duringOutput, afterPlayback = false, refillFrames = 128 } = {}) {
   const capacity = 4096;
   const buffer = new SharedArrayBuffer(20 + capacity * 4);
   const ring = new Uint32Array(buffer, 0, 4);
@@ -56,7 +58,7 @@ function fixture({ read = 0, queued = 0, duringSample, duringOutput, afterPlayba
     registerProcessor(name, type) { assert.equal(name, 'ps2-output'); Output = type; },
   });
   const processor = new Output({ processorOptions: { buffer, base: 0 } });
-  const channels = [new Float32Array(128), new Float32Array(128)];
+  const channels = [new Float32Array(quantum), new Float32Array(quantum)];
   const left = new Proxy(channels[0], {
     set(target, property, value) {
       target[property] = value;
@@ -89,6 +91,24 @@ function exact(channels, start, from = 0, count = 128 - from) {
   for (let i = 0; i < count; ++i) for (let channel = 0; channel < 2; ++channel)
     assert.equal(channels[channel][from + i], sample((start + i) >>> 0, channel) / 32768,
       `Native sample ${i}, channel ${channel} must play once, in order`);
+}
+// Split a fully buffered quantum at both physical and counter wrap.
+for (const quantum of [1, 32, 127, 128, 256, 511]) {
+  for (const read of [4095, 0xffffffff]) {
+    const f = fixture({ read, queued: quantum, quantum });
+    f.process();
+    exact(f.channels, read, 0, quantum);
+    assert.equal(f.ring[1], (read + quantum) >>> 0);
+    assert.equal(f.writeLoads, 1, 'Physical wrap needs no new producer snapshot');
+    f.process();
+    for (const channel of [0, 1]) {
+      let last = sample(read + quantum - 1, channel) / 32768;
+      for (const value of f.channels[channel]) {
+        last *= 0.995;
+        assert.equal(value, Math.fround(last), 'Fade from the final buffered sample');
+      }
+    }
+  }
 }
 for (const read of [0, 0xffffffc0]) {
   // The producer publishes while the last initially available stereo sample

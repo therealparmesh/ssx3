@@ -2,8 +2,9 @@
 
 ## Readiness and known failures
 
-Publication remains on hold. The local player passed all three four-thread
-runs below. The three two-thread runs missed eight deadlines in total.
+Publication remains on hold. The two-thread tests missed three deadlines
+and four-thread Firefox missed one during loading. The longest gap was
+64.97 ms in two-thread Chromium. All six runs passed the audio checks.
 Mac-specific qualification is out of scope.
 
 The iPhone 14 Firefox report of slow play and tab restarts with touch controls is
@@ -30,6 +31,35 @@ The compact pack is 2,107,113,488 bytes. Opening movies and padding were removed
 all 157 retained files matched their input checksums. Game data and generated
 game binaries stay private. The site retains authentication and its
 non-affiliation notice; that notice does not grant rights to game assets.
+
+## Audio worklet on December 15
+
+The player now reads contiguous runs of published stereo samples. It checks
+for new samples at exhaustion and retains the final pair for a fade during
+starvation. In alternating Node trials, 150,000 buffered 128-frame callbacks
+took about 39 ms instead of 97 ms. This measures the worklet loop alone.
+4,096 comparisons matched both channels, read position and fade state.
+Only the player HTML changed in the built files.
+
+| Browser and course | CPUs | Seconds | Submissions/s | p99 gap | Max gap | Over 25 ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Chromium Snow Jam | 0,1 | 90 | 59.955 | 19.50 ms | 64.97 ms | 2 |
+| Firefox Snow Jam | 0,1 | 90 | 59.989 | 20.52 ms | 33.14 ms | 1 |
+| Firefox Happiness | 0,1 | 90 | 60.010 | 18.34 ms | 24.54 ms | 0 |
+| Firefox Metro-City | 0,1,8,9 | 90 | 60.000 | 18.42 ms | 20.86 ms | 0 |
+| Chromium Snow Jam | 0,1,8,9 | 120 | 59.999 | 18.93 ms | 21.24 ms | 0 |
+| Firefox Snow Jam | 0,1,8,9 | 120 | 59.991 | 17.86 ms | 30.82 ms | 1 |
+
+Firefox loopback matched 18,719,744 stereo frames exactly. Chromium audio
+coverage ends at the worklet. All 302 clock comparisons passed with no
+underruns, clipping, image replacements, failed reads or Wasm heap growth.
+The longest gap ended with a timer draw after no intervening display
+callback. The GPU submission itself took 0.01 ms. These measurements
+do not establish an improvement in worst-case video pacing.
+
+Separate queue wake experiments were discarded after inconsistent timing
+and a 512-frame Firefox output shift. A 40 ms audio latency hint left the
+Firefox stream buffer unchanged, so the player retains interactive latency.
 
 ## Refresh calibration after stalls on December 15
 

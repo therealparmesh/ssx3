@@ -799,22 +799,33 @@ class Output extends AudioWorkletProcessor {
     const mask = this.capacity - 1;
     let read = Atomics.load(this.ring, 1);
     const before = read;
-    for (let i = 0; i < left.length; ++i) {
-      // A producer may publish another batch while this callback is playing.
-      // Recheck only at exhaustion; buffered playback keeps its single load.
+    const samples = this.samples;
+    let lastLeft = this.left, lastRight = this.right;
+    for (let i = 0; i < left.length;) {
+      // Consume a contiguous run from the published part of the ring.
+      // Reload at exhaustion so a mid-quantum refill is audible immediately.
       if (read === write) write = Atomics.load(this.ring, 0);
-      if (read !== write) {
-        const at = (read & mask) * 2;
-        this.left = this.samples[at] / 32768;
-        this.right = this.samples[at + 1] / 32768;
-        read = (read + 1) >>> 0;
-      } else {
-        this.left *= 0.995;
-        this.right *= 0.995;
+      if (read === write) {
+        lastLeft *= 0.995;
+        lastRight *= 0.995;
+        left[i] = lastLeft;
+        right[i] = lastRight;
+        ++i;
+        continue;
       }
-      left[i] = this.left;
-      right[i] = this.right;
+      const start = read & mask;
+      const count = Math.min((write - read) >>> 0, this.capacity - start, left.length - i);
+      const end = i + count;
+      for (let at = start * 2; i < end; ++i) {
+        lastLeft = samples[at++] / 32768;
+        lastRight = samples[at++] / 32768;
+        left[i] = lastLeft;
+        right[i] = lastRight;
+      }
+      read = (read + count) >>> 0;
     }
+    this.left = lastLeft;
+    this.right = lastRight;
     Atomics.store(this.ring, 1, read);
     Atomics.store(this.ring, 3, 1);
     // Unsigned distances handle wrap. Only the quantum crossing the
