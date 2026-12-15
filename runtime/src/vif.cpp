@@ -94,8 +94,7 @@ void unpack_fast(std::uint8_t *mem, std::uint32_t mask, std::uint32_t addr, std:
             return;
         }
     }
-    std::uint32_t cycle = 0;
-    for (std::uint32_t n = 0; n < num; ++n) {
+    const auto write = [&](std::uint32_t n, std::uint32_t dest) {
         std::uint32_t value[4];
         if constexpr (Bits == 5) {
             std::uint16_t c;
@@ -121,7 +120,19 @@ void unpack_fast(std::uint8_t *mem, std::uint32_t mask, std::uint32_t addr, std:
         } else if constexpr (Components == 3) {
             value[3] = 0;
         }
-        std::memcpy(mem + (addr & mask) * 16, value, 16);
+        std::memcpy(mem + (dest & mask) * 16, value, 16);
+    };
+    // These streams have constant spacing when each cycle writes one
+    // vector or has no gaps. Keep the cycle counter out of the hot loop.
+    if constexpr (Components == 4 && (Bits == 16 || Bits == 5)) {
+        if (wl == 1 || skip == 0) {
+            for (std::uint32_t n = 0; n < num; ++n, addr += skip + 1) write(n, addr);
+            return;
+        }
+    }
+    std::uint32_t cycle = 0;
+    for (std::uint32_t n = 0; n < num; ++n) {
+        write(n, addr);
         ++addr;
         if (++cycle >= wl) {
             addr += skip;

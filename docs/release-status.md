@@ -2,9 +2,10 @@
 
 ## Readiness and known failures
 
-Publication remains on hold. Both browsers missed the 25 ms deadline on
-two hardware threads in the latest runs. Firefox passed on Metro-City with
-four threads. Mac-specific qualification is out of scope.
+Publication remains on hold. Snow Jam missed the 25 ms deadline once in
+Chromium and three times in Firefox on two hardware threads. Both passed
+on four threads on the same two cores. Mac-specific qualification is out
+of scope.
 
 The iPhone 14 Firefox report of slow play and tab restarts with touch controls is
 unverified. Physical phone testing was waived. Keyboard and virtual-controller
@@ -30,6 +31,35 @@ The compact pack is 2,107,113,488 bytes. Opening movies and padding were removed
 all 157 retained files matched their input checksums. Game data and generated
 game binaries stay private. The site retains authentication and its
 non-affiliation notice; that notice does not grant rights to game assets.
+
+## Constant-stride VIF transfers on December 14
+
+Local Wasm SHA-256 `2a8ac3dea3ef1b861341b75a964a57e879f405b62bd14f698bf03bc26c50fb5d`.
+Unmasked V4-16 and V4-5 transfers skip cycle tracking when writes are
+evenly spaced. The module grew by 473 bytes. In warmed Node/Wasm tests
+of 200,000 transfers of 63 vectors, V4-16 took 6.2–6.9 ms versus
+12.7–13.2 ms previously. Packed colors took 20.8–21.1 ms versus
+25.4–26.8 ms. Sanitizer checks matched the prior decoder across 50,000
+randomized transfers. These isolated savings did not eliminate stalls.
+
+Each Linux run measured 90 seconds of automated loading and play on
+Radeon 780M graphics. CPU affinity covered the browser process tree.
+
+| Browser and course | CPUs | Submissions/s | p99 gap | Max gap | Over 25 ms | Sync |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Chromium Snow Jam | 0,1 | 59.979 | 19.43 ms | 33.57 ms | 1 | 46/46 |
+| Firefox Snow Jam | 0,1 | 59.989 | 20.06 ms | 29.40 ms | 3 | 45/45 |
+| Firefox Happiness | 0,1 | 60.000 | 21.00 ms | 24.16 ms | 0 | 45/45 |
+| Firefox Metro-City | 0,1,8,9 | 60.000 | 17.66 ms | 19.70 ms | 0 | 45/45 |
+| Chromium Snow Jam | 0,1,8,9 | 59.995 | 18.38 ms | 20.02 ms | 0 | 46/46 |
+| Firefox Snow Jam | 0,1,8,9 | 60.000 | 17.88 ms | 22.82 ms | 0 | 45/45 |
+
+Two late Firefox callbacks had three frames queued. Chromium spent only
+0.01 ms in the submission after its longest gap. These traces cannot
+separate OS scheduling from browser delays. All six runs maintained a
+256 MiB heap with zero audio underruns, clipping, frame replacements or
+read errors. Firefox loopback matched 17,280,512 stereo frames exactly.
+Chromium audio coverage ends at the worklet.
 
 ## Masked VIF transfers on December 14
 

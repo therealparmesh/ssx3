@@ -10,6 +10,14 @@ namespace {
 using Word = std::uint32_t;
 constexpr Word row[] = {0xaabbccdd, 0x01234567, 0x89abcdef, 0x3f800000};
 
+bool transfer_matches(int unit, std::vector<Word> &packet, const std::vector<Word> &expected) {
+    const auto *memory = unit ? ps2::g_vu1_mem : ps2::g_vu0_mem;
+    while (packet.size() % 4) packet.push_back(0);
+    ps2::vif::reset();
+    ps2::vif::transfer(unit, reinterpret_cast<const std::uint8_t *>(packet.data()), packet.size() / 4);
+    return std::memcmp(memory, expected.data(), expected.size() * sizeof(Word)) == 0;
+}
+
 bool check(int unit, Word lanes, Word bits, Word stride, Word count, bool usn, Word mask, Word width = 1, Word mode = 0) {
     auto *memory = unit ? ps2::g_vu1_mem : ps2::g_vu0_mem;
     const Word capacity = unit ? 1024 : 256, start = capacity - 2;
@@ -45,15 +53,52 @@ bool check(int unit, Word lanes, Word bits, Word stride, Word count, bool usn, W
             if (rule == 2) dest = 0; // COL defaults to zero.
         }
     }
-    while (packet.size() % 4) packet.push_back(0);
-    ps2::vif::reset();
-    ps2::vif::transfer(unit, reinterpret_cast<const std::uint8_t *>(packet.data()), packet.size() / 4);
-    return std::memcmp(memory, expected.data(), expected.size() * sizeof(Word)) == 0;
+    return transfer_matches(unit, packet, expected);
+}
+
+bool check_four(int unit, Word bits, Word width, Word stride, Word count, bool usn) {
+    auto *memory = unit ? ps2::g_vu1_mem : ps2::g_vu0_mem;
+    const Word capacity = unit ? 1024 : 256, start = capacity - 1;
+    std::vector<Word> expected(capacity * 4, 0xdeadbeef);
+    std::memcpy(memory, expected.data(), expected.size() * sizeof(Word));
+    const Word op = bits == 5 ? 0x6fu : 0x6du;
+    std::vector<Word> packet = {0x01000000 | width << 8 | stride,
+                                op << 24 | (count & 255) << 16 | Word(usn) << 14 | start};
+    for (Word n = 0; n < count; ++n) {
+        const auto addr = (start + stride * (n / width) + n % width) % capacity;
+        const Word lanes = bits == 5 ? 1 : 4;
+        for (Word j = 0; j < lanes; ++j) {
+            const Word index = n * lanes + j;
+            const Word v = (index * 0x473b + 0x8000) & 0xffff;
+            if (index & 1) packet.back() |= v << 16;
+            else packet.push_back(v);
+            if (bits == 5) {
+                for (Word k = 0; k < 3; ++k) expected[addr * 4 + k] = ((v >> (5 * k)) & 31) * 8;
+                expected[addr * 4 + 3] = (v >> 15) * 128;
+            } else expected[addr * 4 + j] = usn || v < 32768 ? v : v | 0xffff0000u;
+        }
+    }
+    return transfer_matches(unit, packet, expected);
 }
 }
 
 int main() {
     for (int unit : {0, 1}) {
+        for (Word bits : {5, 16}) {
+            for (Word width : {1, 2, 4}) {
+                for (Word stride : {width, width + 2, 255u}) {
+                    for (Word count : {1, 63, 256}) {
+                        for (bool usn : {false, true}) {
+                            if (!check_four(unit, bits, width, stride, count, usn)) {
+                                std::fprintf(stderr, "VIF%d V4-%u width=%u stride=%u count=%u unsigned=%d\n",
+                                             unit, bits, width, stride, count, usn);
+                                return 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
         for (Word lanes : {2, 3}) {
             for (Word bits : {16, 32}) {
                 // A changing mask row or active STMOD must use the general decoder.
