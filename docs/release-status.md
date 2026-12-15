@@ -31,6 +31,37 @@ all 157 retained files matched their input checksums. Game data and generated
 game binaries stay private. The site retains authentication and its
 non-affiliation notice; that notice does not grant rights to game assets.
 
+## Masked VIF transfers on December 14
+
+Local Wasm SHA-256 `2e88613be2df6337d8da2b2227d492c583c18ffc64e08b4da440c8bf0275423b`.
+A Snow Jam sample showed that about half the decoded vectors used masked
+V2/V3 16-bit or 32-bit formats. A second capture identified masks that
+supply the last components from the ROW register. With one write per cycle
+and no arithmetic, these use a specialized loop. The Wasm module grew by
+986 bytes.
+
+An isolated Node/Wasm benchmark of 200,000 transfers of 63 vectors per
+format took 7.7–11.8 ms per warmed run, down from 97–122 ms. This measures
+only unpacking. In a separate sanitizer check, the old and new decoders
+matched for 50,000 randomized transfers. The native test checks packet input,
+memory wrapping, sign extension, changing masks and arithmetic fallback.
+
+| Browser and course | CPUs | Submissions/s | p99 gap | Max gap | Over 25 ms | Sync |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Chromium Snow Jam | 0,1 | 59.984 | 19.47 ms | 31.30 ms | 1 | 46/46 |
+| Firefox Snow Jam | 0,1 | 59.988 | 20.18 ms | 25.08 ms | 1 | 45/45 |
+| Firefox Happiness | 0,1 | 59.989 | 21.00 ms | 30.66 ms | 1 | 45/45 |
+| Firefox Metro-City | 0,1,8,9 | 60.000 | 18.32 ms | 20.38 ms | 0 | 45/45 |
+
+All four 90-second runs kept a 256 MiB heap with no underruns, clipping,
+image replacements or read errors. Firefox loopback matched 12,960,768
+stereo frames exactly. Chromium audio measurement ends at the worklet.
+There were three two-thread misses across the three runs, compared with
+eight in the prior sample. Browser scheduling varies between runs. These
+results do not establish a consistent worst-case improvement. Alternative
+timer implementations using atomic waits were discarded after both
+browsers still missed deadlines.
+
 ## Firefox GPU submissions on December 14
 
 Firefox split presentation submits pending work at a 64-command threshold
@@ -408,7 +439,7 @@ including immediate neutral input while hidden and held input on resume.
 ## Validation and interpretation
 
 Use [building](building.md) and [validation](validation.md) for reproducible local
-commands. Current native coverage has 33 checks. The current renderer checks exercise
+commands. Current native coverage has 34 checks. The current renderer checks exercise
 11 fixture modes per browser, including negative shader/decode and failed-readback
 cases. The 600-image native comparisons apply to earlier builds. Controller checks cover 28
 keyboard/virtual-controller checkpoints per browser; they are separate from

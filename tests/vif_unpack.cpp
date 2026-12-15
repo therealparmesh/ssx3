@@ -1,0 +1,78 @@
+#include "hw.hpp"
+#include "vif.hpp"
+
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+namespace {
+using Word = std::uint32_t;
+constexpr Word row[] = {0xaabbccdd, 0x01234567, 0x89abcdef, 0x3f800000};
+
+bool check(int unit, Word lanes, Word bits, Word stride, Word count, bool usn, Word mask, Word width = 1, Word mode = 0) {
+    auto *memory = unit ? ps2::g_vu1_mem : ps2::g_vu0_mem;
+    const Word capacity = unit ? 1024 : 256, start = capacity - 2;
+    std::vector<Word> expected(capacity * 4, 0x12345678);
+    std::memcpy(memory, expected.data(), expected.size() * sizeof(Word));
+    const Word op = 0x70 + (lanes - 1) * 4 + (bits == 16);
+    std::vector<Word> packet = {
+        0x01000000 | (width << 8) | stride, 0x05000000 | mode, 0x20000000, mask, 0x30000000,
+        row[0], row[1], row[2], row[3],
+        op << 24 | (count & 255) << 16 | Word(usn) << 14 | start
+    };
+    for (Word n = 0; n < count; ++n) {
+        Word x[4]{};
+        for (Word j = 0; j < lanes; ++j) {
+            const Word index = n * lanes + j;
+            Word v = 0x8000u + index * 0x7625ab37u;
+            if (bits == 16) {
+                v &= 0xffff;
+                if (index & 1) packet.back() |= v << 16;
+                else packet.push_back(v);
+                if (!usn && (v & 0x8000)) v |= 0xffff0000u;
+            } else packet.push_back(v);
+            x[j] = v;
+        }
+        if (lanes == 2) { x[2] = x[0]; x[3] = x[1]; }
+        const Word cycle = n % width;
+        const Word addr = (start + stride * (n / width) + cycle) % capacity;
+        for (Word j = 0; j < 4; ++j) {
+            const Word rule = (mask >> (8 * cycle + 2 * j)) & 3;
+            Word &dest = expected[addr * 4 + j];
+            if (rule == 0) dest = x[j] + (mode ? row[j] : 0);
+            if (rule == 1) dest = row[j];
+            if (rule == 2) dest = 0; // COL defaults to zero.
+        }
+    }
+    while (packet.size() % 4) packet.push_back(0);
+    ps2::vif::reset();
+    ps2::vif::transfer(unit, reinterpret_cast<const std::uint8_t *>(packet.data()), packet.size() / 4);
+    return std::memcmp(memory, expected.data(), expected.size() * sizeof(Word)) == 0;
+}
+}
+
+int main() {
+    for (int unit : {0, 1}) {
+        for (Word lanes : {2, 3}) {
+            for (Word bits : {16, 32}) {
+                // A changing mask row or active STMOD must use the general decoder.
+                const Word mask = lanes == 3 ? 0xffaabb40u : 0x98765450u;
+                if (!check(unit, lanes, bits, 3, 63, false, mask, 2) ||
+                    !check(unit, lanes, bits, 3, 63, false, mask, 1, 1)) return 1;
+                for (Word stride : {1, 3, 255}) {
+                    for (Word count : {1, 3, 63, 256}) {
+                        for (bool usn : {false, true}) {
+                            for (Word pattern : {0x40404040u, 0x50505050u, 0xffaabb40u, 0x98765450u, 0xc0u}) {
+                                if (check(unit, lanes, bits, stride, count, usn, pattern)) continue;
+                                std::fprintf(stderr, "VIF%d V%u-%u stride=%u count=%u unsigned=%d mask=%08x\n",
+                                             unit, lanes, bits, stride, count, usn, pattern);
+                                return 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
