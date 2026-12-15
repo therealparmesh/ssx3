@@ -120,6 +120,25 @@ async function exercise(firefox, prioritized=false){
   assert.equal(shown,21,'Pause must invalidate the unused refresh');
   tick();prepare();tick();prepare();tick();
   assert.equal(shown,24);assert.deepEqual(pixels.slice(-6),[19,20,21,22,23,24]);
+
+  // Chromium skipped two refreshes, then one more. A late callback
+  // followed by an on-time callback left just 8.67 ms between draws.
+  producer.pause(true);await deliver();producer.pause(false);await deliver();
+  await publish(25);await publish(26);
+  for(let id=27;id<=58;id++){await publish(id);tick();prepare()}
+  for(const gap of [50,33.33]){
+   await publish(shown+3);stamp+=gap;raf(stamp);prepare();
+  }
+  await publish(shown+3);
+  const late=stamp+1000/60;
+  stamp=late+10.07;raf(late);prepare();
+  const before=shown;
+  await publish(before+3);
+  stamp=late+1000/60+2.025;raf(late+1000/60);
+  assert.equal(shown,before,'A missed refresh must not disable the spacing guard');
+  stamp+=10;prepare();
+  assert.equal(shown,before+1,'The deferred frame must keep its deadline');
+  assert.equal(pixels.at(-1),before+1,'Recovery must preserve FIFO order');
  }
  assert.equal(producer.replacements,0);assert.deepEqual(failures,[]);producer.close();
 }

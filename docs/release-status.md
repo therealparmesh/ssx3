@@ -3,7 +3,7 @@
 ## Readiness and known failures
 
 Publication remains on hold. The local player passed all three four-thread
-runs below. The three two-thread runs still missed five deadlines in total.
+runs below. The three two-thread runs missed eight deadlines in total.
 Mac-specific qualification is out of scope.
 
 The iPhone 14 Firefox report of slow play and tab restarts with touch controls is
@@ -30,6 +30,33 @@ The compact pack is 2,107,113,488 bytes. Opening movies and padding were removed
 all 157 retained files matched their input checksums. Game data and generated
 game binaries stay private. The site retains authentication and its
 non-affiliation notice; that notice does not grant rights to game assets.
+
+## Refresh calibration after stalls on December 15
+
+The clock retains its calibrated 60 Hz period through a single short stall.
+Previously a 50 ms gap followed by 33.33 ms could disable the spacing guard
+and release two frames just 8.67 ms apart. The Chromium presenter replay
+fails with the old clock and passes with the fix. Long suspensions still
+reset calibration. The Wasm hash is unchanged from the page range build.
+
+| Browser and course | CPUs | Seconds | Submissions/s | p99 gap | Max gap | Over 25 ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Chromium Snow Jam | 0,1 | 90 | 59.966 | 19.53 ms | 35.20 ms | 3 |
+| Firefox Snow Jam | 0,1 | 90 | 59.978 | 19.64 ms | 30.98 ms | 4 |
+| Firefox Happiness | 0,1 | 90 | 59.988 | 18.88 ms | 30.28 ms | 1 |
+| Firefox Metro-City | 0,1,8,9 | 90 | 59.999 | 17.70 ms | 20.34 ms | 0 |
+| Chromium Snow Jam | 0,1,8,9 | 120 | 59.999 | 18.32 ms | 19.89 ms | 0 |
+| Firefox Snow Jam | 0,1,8,9 | 120 | 60.000 | 17.72 ms | 21.30 ms | 0 |
+
+No GPU submissions were closer than 9 ms. Seven of eight late submissions
+had three images at the last sampled refresh. Two-thread misses rose from
+five in the previous sample. The timing replay establishes a spacing fix
+only. Larger command batches and early timer draws were tested separately
+and discarded.
+
+All 302 clock checks passed. Firefox loopback matched 18,720,768 stereo
+frames. Chromium measurement ended at the worklet. No underruns, clipping,
+frame replacements, failed reads or heap growth occurred.
 
 ## WebGPU page ranges on December 14
 

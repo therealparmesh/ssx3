@@ -46,7 +46,12 @@ addToLibrary({
         } else {
           sampleTime = sampleTicks = 0;
           if (elapsed >= period * 2) {
-            refreshPeriod = next = 0;
+            // Keep a calibrated 60 Hz estimate across one short stall.
+            // Otherwise a following 33.33 ms gap can be mistaken for a
+            // 30 Hz display and disable the presenter's spacing guard.
+            if (!haveAverage || Math.abs(refreshPeriod - period) > 0.3 || elapsed > 3 * period + 1)
+              refreshPeriod = 0;
+            next = 0;
             haveAverage = false;
           }
         }

@@ -11,6 +11,27 @@ process.on('exit', () => fs.rmSync(clockTemp, { recursive: true, force: true }))
 execFileSync('python3', [path.join(root, 'scripts/export_frame_clock.py'), path.join(root, 'web/frame-presentation.js'), clockTemp + '/clock.js']);
 const exportedClock = fs.readFileSync(clockTemp + '/clock.js', 'utf8');
 
+// Measured gaps after 60 Hz callbacks stalled in Chromium and Firefox.
+// A single noisy sample after the stall must not disable the 60 Hz guard.
+for (const gaps of [[50, 33.33, 16.665], [34.14, 16.10, 17.22]]) {
+  const clock = vm.runInNewContext(exportedClock + '\nps2webFrameClock()');
+  let now = 0;
+  const tick = gap => {
+    now += gap;
+    if (clock.due(now)) clock.presented(now);
+  };
+  for (let i = 0; i < 32; ++i) tick(1000 / 60);
+  for (const gap of gaps) {
+    tick(gap);
+    assert(Math.abs(clock.refreshInterval() - 1000 / 60) < 0.3,
+      'Keep the calibrated period through a brief callback stall');
+  }
+  tick(1000);
+  tick(1000 / 120);
+  assert(Math.abs(clock.refreshInterval() - 1000 / 120) < 0.01,
+    'A long suspension must allow immediate recalibration');
+}
+
 function makePresenter(kind) {
   const gpu = kind !== 'copy';
   const source = fs.readFileSync(path.join(root, gpu ? 'runtime/src/gs/gpu/gpu.cpp' : 'host/web.cpp'), 'utf8');
