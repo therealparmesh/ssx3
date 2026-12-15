@@ -150,6 +150,21 @@ int main() {
         std::fputs("FAIL: copying the first chunk evicted a later ready chunk in the same read\n", stderr);
         ++failures;
     }
+    // Two resident chunks can collide. Reuse the oldest slot for a third
+    // chunk and verify that a remembered lookup cannot return its new bytes.
+    fill_cache(kReady);
+    second.index = 200 + kSlots;
+    if (find_slot(200) != &g_slots[0] || find_slot(200 + kSlots) != &second ||
+        find_slot(200) != &g_slots[0] || want(501) != &g_slots[0] ||
+        find_slot(200) || find_slot(501) != &g_slots[0] || find_slot(200 + kSlots) != &second) {
+        std::fputs("FAIL: colliding or evicted disc chunks returned the wrong slot\n", stderr);
+        ++failures;
+    }
+    second.state.store(kEmpty);
+    if (find_slot(200 + kSlots)) {
+        std::fputs("FAIL: an empty slot still matched its old chunk\n", stderr);
+        ++failures;
+    }
     // A direct read larger than the cache must recycle already-copied chunks.
     fill_cache(kReady);
     g_last_chunk = ~0ull;

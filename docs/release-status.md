@@ -2,11 +2,9 @@
 
 ## Readiness and known failures
 
-Publication remains on hold. The queue candidate below missed six deadlines
-in three 90-second runs with two hardware threads. The prior build missed
-four. Firefox also missed one deadline in a longer four-thread run. The
-local player remains on the constant-stride build. Mac-specific qualification
-is out of scope.
+Publication remains on hold. The local player passed all three four-thread
+runs below. The three two-thread runs still missed six deadlines in total.
+Mac-specific qualification is out of scope.
 
 The iPhone 14 Firefox report of slow play and tab restarts with touch controls is
 unverified. Physical phone testing was waived. Keyboard and virtual-controller
@@ -33,9 +31,35 @@ all 157 retained files matched their input checksums. Game data and generated
 game binaries stay private. The site retains authentication and its
 non-affiliation notice; that notice does not grant rights to game assets.
 
+## Disc cache lookup on December 14
+
+Local Wasm SHA-256 `de6f6907a8841b0f91315a233491f8e933586ae128ac21a652fa24d30a253c72`.
+A 1 KiB table remembers recently accessed slots and checks their full chunk
+numbers before reuse. Read-ahead, range sizes and the 64 MiB cache are
+unchanged. In a Node/Wasm benchmark of 20,480 cached 2 KiB sector reads
+with readiness checks, median warm time fell from 69.5 to 3.5 ms.
+This excludes network and rendering time. Cache and dispatch tests passed
+under address and undefined behavior sanitizers.
+
+| Browser and course | CPUs | Seconds | Submissions/s | p99 gap | Max gap | Over 25 ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Chromium Snow Jam | 0,1 | 90 | 59.964 | 19.45 ms | 34.72 ms | 2 |
+| Firefox Snow Jam | 0,1 | 90 | 59.989 | 19.92 ms | 35.32 ms | 1 |
+| Firefox Happiness | 0,1 | 90 | 59.989 | 20.30 ms | 32.00 ms | 3 |
+| Firefox Metro-City | 0,1,8,9 | 90 | 60.000 | 18.80 ms | 20.90 ms | 0 |
+| Chromium Snow Jam | 0,1,8,9 | 120 | 60.000 | 18.73 ms | 21.21 ms | 0 |
+| Firefox Snow Jam | 0,1,8,9 | 120 | 60.000 | 18.70 ms | 20.90 ms | 0 |
+
+All 302 clock comparisons passed. Firefox loopback matched 18,720,768
+stereo frames. Chromium measurement ended at the worklet. No underruns,
+clipping, image replacements, read failures or Wasm heap growth occurred.
+All six late submissions took at most 0.02 ms inside the GPU submit call.
+The last refresh sample showed two or three queued images in each case.
+The cache speedup did not reduce the two-thread miss count.
+
 ## Command queue on December 14
 
-Candidate Wasm SHA-256 `0b4e11ab909d5a4ab5f2d8cd2095ac37444617556b53f88266a1c32954c769ec`.
+Previous Wasm SHA-256 `0b4e11ab909d5a4ab5f2d8cd2095ac37444617556b53f88266a1c32954c769ec`.
 The producer now reuses known free space until a reservation requires a
 new tail observation. In five interleaved two-thread Node/Wasm trials
 of two million ordered packets each, median time fell from 76.2 to 58.4

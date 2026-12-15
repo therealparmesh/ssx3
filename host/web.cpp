@@ -381,9 +381,21 @@ void dispatch_fetch(Slot &slot) {
     }, static_cast<int>(&slot - g_slots));
 }
 
+// Only the emulation thread selects and retags slots. Consecutive sector
+// reads revisit the same read-ahead window, so remember the last match in
+// each bucket. Recheck the full tag after eviction or a bucket collision.
+Slot *g_recent[kSlots]{};
+
 Slot *find_slot(std::uint64_t index) {
-    for (Slot &s : g_slots)
-        if (s.state.load(std::memory_order_acquire) != kEmpty && s.index == index) return &s;
+    Slot *&recent = g_recent[index % kSlots];
+    if (recent && recent->state.load(std::memory_order_acquire) != kEmpty && recent->index == index)
+        return recent;
+    for (Slot &s : g_slots) {
+        if (s.state.load(std::memory_order_acquire) != kEmpty && s.index == index) {
+            recent = &s;
+            return recent;
+        }
+    }
     return nullptr;
 }
 
@@ -409,6 +421,7 @@ Slot *want(std::uint64_t index, const Slot *keep = nullptr,
     victim->used = ++g_use_clock;
     victim->attempts = 0;
     victim->state.store(kWanted, std::memory_order_release);
+    g_recent[index % kSlots] = victim;
     dispatch_fetch(*victim);
     ps2::wake_render_thread();
     return victim;
