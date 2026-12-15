@@ -23,7 +23,7 @@ if (self.name !== 'em-pthread') self.addEventListener('message', async function 
   const status = core.makeStatus(), values = new Float64Array(core.fields.length);
   let ready = false, started = false, shown = 0, pauseSequence = 0, statusTimer;
   const card = '/memcard/Mcd001.ps2';
-  let clearPadsOnPause = false;
+  let clearPadsOnPause = false, publishedSincePoll = false;
   function publish() {
     if (!ready) return;
     values[0] = Module._ps2web_frames(); values[1] = Module._ps2web_primitives();
@@ -143,7 +143,13 @@ if (self.name !== 'em-pthread') self.addEventListener('message', async function 
     ps2CardSaveFailed() { publish(); host.event('card-save-failed'); },
     // The page samples telemetry on its existing animation callback. Avoid
     // scheduling two DOM messages for every frame rendered in this worker.
-    onPresent() { ++shown; },
+    onPresent() {
+      ++shown;
+      // The split renderer already receives one release per displayed frame.
+      // Sample after submission, keeping an independent 16 ms task out of
+      // the Firefox refresh window. Pauses still need prompt acknowledgement.
+      if (firefoxPresenter) { publish(); publishedSincePoll = true; }
+    },
     onFrame() {},
     preRun: [() => {
       // Amortize Firefox GPU process traffic across more commands.
@@ -173,7 +179,10 @@ if (self.name !== 'em-pthread') self.addEventListener('message', async function 
       if (Module.failed) return;
       ready = true; publish();
       host.ready({ memory: wasmMemory, status, audioRing: Module._ps2web_audio_ring(), cardPendingAddress: Module._ps2web_card_pending_address(), cardExists: FS.analyzePath(card).exists });
-      statusTimer = setInterval(publish, 16);
+      statusTimer = firefoxPresenter ? setInterval(() => {
+        if (!publishedSincePoll || Module.paused) publish();
+        publishedSincePoll = false;
+      }, 50) : setInterval(publish, 16);
     },
   };
   if (producer) {

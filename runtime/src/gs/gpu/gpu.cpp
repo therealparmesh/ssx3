@@ -272,6 +272,64 @@ struct Arena {
 } g_arena;
 std::uint32_t g_clut_slot = 0, g_clut_loads = 0, g_texflushes = 0;
 
+#ifdef __EMSCRIPTEN__
+// A device loss invalidates even buffers that were mapped successfully.
+// Keep a CPU checkpoint and a bounded, ordered log of writes since it.
+// Only the split presenter uses this path. No readback waits in normal play.
+struct Recovery {
+    struct Record {
+        std::uint32_t start, words, params, commands, offset;
+    };
+    static constexpr unsigned capacity = 6u << 20; // 24 MiB, allocated lazily
+    std::unique_ptr<std::uint32_t[]> log, snapshot;
+    std::vector<Record> records;
+    WGPUBuffer staging = nullptr;
+    WGPUFuture future{};
+    unsigned used = 0, cut = 0, slot = 0, pending_slot = 0;
+    bool enabled = false, lost = false, attempted = false, valid = true, pending = false;
+    bool complete = false, mapped = false, overflow = false, have_snapshot = false;
+
+    void append(const std::uint32_t *data, unsigned words, unsigned offset, bool batch) {
+        if (!enabled || overflow) return;
+        const unsigned params = batch ? g_param_records.size() : 0;
+        const unsigned commands = batch ? g_commands.size() : 0;
+        const unsigned extra = params * (kParamStride / 4) + commands * (sizeof(Command) / 4);
+        if (words > capacity - used || extra > capacity - used - words || records.size() >= 65536) {
+            overflow = true;
+            return;
+        }
+        if (!log) log = std::make_unique_for_overwrite<std::uint32_t[]>(capacity);
+        records.push_back({used, words, params, commands, offset});
+        if (words) std::memcpy(log.get() + used, data, words * 4);
+        used += words;
+        if (batch) {
+            std::memcpy(log.get() + used, g_param_records.data(), params * kParamStride);
+            std::memcpy(log.get() + used + params * (kParamStride / 4), g_commands.data(), commands * sizeof(Command));
+            used += extra;
+        }
+    }
+} recovery;
+bool restore_device();
+bool map_failed = false;
+
+// Firefox can reject pending maps before it resolves device.lost. Stop
+// issuing work in that interval so the journal cannot outrun its checkpoint.
+// An ordinary rejected map must not trigger a device replacement.
+EM_ASYNC_JS(void, ps2_webgpu_wait_loss, (WGPUDevice device), {
+    let timer;
+    try {
+        await Promise.race([WebGPU.getJsObject(device).lost,
+            new Promise(resolve => { timer = setTimeout(resolve, 250); })]);
+    } finally { clearTimeout(timer); }
+});
+
+bool check_device() {
+    if (map_failed && recovery.enabled && !recovery.lost) ps2_webgpu_wait_loss(g_device);
+    map_failed = false;
+    return !recovery.lost || restore_device();
+}
+#endif
+
 struct Image {
     bool active = false;
     std::uint32_t dbp = 0, dbw = 0, dpsm = 0, dsax = 0, dsay = 0, rrw = 0, total = 0, done = 0, bpp = 32, lead_bits = 0, id = 0;
@@ -499,6 +557,11 @@ bool cache_insert(std::uint64_t key, const std::uint8_t *bytes, std::size_t n, s
         if (!evict_front()) return false;
     offset = g_cache_head;
     std::uint32_t *to = g_cache_copy.get() + offset;
+#ifdef __EMSCRIPTEN__
+    // Save overwritten cache bytes. Undo writes backwards on loss, then
+    // replay them in submission order, including wraps of the cache ring.
+    recovery.append(to, words, offset, false);
+#endif
     to[words - 1] = 0;
     to[words - 2] = 0;
     std::memcpy(to, bytes, n);
@@ -1050,6 +1113,58 @@ void profile_submit() {
 
 // Reuse mapped upload buffers on the selected browser path. Their GPU copies
 // share the compute command buffer; unavailable slots keep normal queue writes.
+#ifdef __EMSCRIPTEN__
+void finish_checkpoint() {
+    auto &r = recovery;
+    if (!r.pending || !r.complete) return;
+    r.pending = false;
+    if (!r.mapped) return;
+    const unsigned words = g_copy_words + kClutEntries;
+    if (!r.snapshot) r.snapshot = std::make_unique_for_overwrite<std::uint32_t[]>(words);
+    const bool ok = wgpuBufferReadMappedRange(r.staging, 0, r.snapshot.get(), words * 4) == WGPUStatus_Success;
+    wgpuBufferUnmap(r.staging);
+    if (!ok) return;
+    r.have_snapshot = r.valid = true;
+    r.slot = r.pending_slot;
+    const unsigned first = r.cut == r.records.size() ? r.used : r.records[r.cut].start;
+    r.records.erase(r.records.begin(), r.records.begin() + r.cut);
+    r.used -= first;
+    if (r.used) std::memmove(r.log.get(), r.log.get() + first, r.used * 4);
+    for (auto &record : r.records) record.start -= first;
+}
+
+bool checkpoint(WGPUCommandEncoder encoder) {
+    auto &r = recovery;
+    if (r.pending || (!r.overflow && r.used < Recovery::capacity / 2 && r.records.size() < 32768)) return false;
+    if (r.overflow) {
+        // Never replay a partial history. Re-arm after the next complete map.
+        r.valid = r.overflow = false;
+        r.records.clear();
+        r.used = 0;
+    }
+    const unsigned bytes = g_copy_words * 4, palette = kClutEntries * 4;
+    if (!r.staging) r.staging = make_buffer(bytes + palette, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
+    wgpuCommandEncoderCopyBufferToBuffer(encoder, g_vram, 0, r.staging, 0, bytes);
+    wgpuCommandEncoderCopyBufferToBuffer(encoder, g_clut, g_clut_slot * palette, r.staging, bytes, palette);
+    r.pending_slot = g_clut_slot;
+    r.cut = r.records.size();
+    return true;
+}
+
+void map_checkpoint() {
+    auto &r = recovery;
+    r.pending = true;
+    r.complete = false;
+    WGPUBufferMapCallbackInfo cb = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
+    cb.mode = WGPUCallbackMode_AllowProcessEvents;
+    cb.callback = [](WGPUMapAsyncStatus status, WGPUStringView, void *, void *) {
+        recovery.mapped = status == WGPUMapAsyncStatus_Success;
+        recovery.complete = true;
+    };
+    r.future = wgpuBufferMapAsync(r.staging, WGPUMapMode_Read, 0, (g_copy_words + kClutEntries) * 4, cb);
+}
+#endif
+
 void submit(WGPUTextureView present_view = nullptr, WGPUBuffer copy_target = nullptr, std::uint64_t copy_bytes = 0) {
     if (g_commands.empty() && !present_view) {
         if (copy_target) submit_copy(g_scratch, copy_target, copy_bytes);
@@ -1121,6 +1236,15 @@ void submit(WGPUTextureView present_view = nullptr, WGPUBuffer copy_target = nul
     // The display compute pass has ended. Copy its output before finishing this
     // encoder, so an asynchronous readback needs no second command buffer.
     if (copy_target) wgpuCommandEncoderCopyBufferToBuffer(enc, g_scratch, 0, copy_target, 0, copy_bytes);
+#ifdef __EMSCRIPTEN__
+    bool capture = false;
+    if (recovery.enabled) {
+        if (!recovery.lost) finish_checkpoint();
+        recovery.append(g_arena.data(), g_arena.size(), 0, true);
+        // Display submissions have flushed all pending palette changes.
+        if (copy_target && !recovery.lost) capture = checkpoint(enc);
+    }
+#endif
     if (present_view) {
         WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
         color.view = present_view;
@@ -1144,6 +1268,7 @@ void submit(WGPUTextureView present_view = nullptr, WGPUBuffer copy_target = nul
     WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(enc, nullptr);
     submit_command(cmd);
 #ifdef __EMSCRIPTEN__
+    if (capture) map_checkpoint();
     if (upload) ps2_webgpu_uploads_submitted(upload);
 #endif
     wgpuCommandBufferRelease(cmd);
@@ -1198,12 +1323,26 @@ bool read_back(WGPUBuffer source, std::uint64_t bytes, void *out, std::uint64_t 
     WGPUBufferMapCallbackInfo cb = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
     cb.mode = WGPUCallbackMode_AllowProcessEvents;
     cb.callback = [](WGPUMapAsyncStatus status, WGPUStringView, void *flag, void *) {
-        if (status != WGPUMapAsyncStatus_Success) std::fprintf(stderr, "[gpu] map failed %d\n", static_cast<int>(status));
+        if (status != WGPUMapAsyncStatus_Success) {
+#ifdef __EMSCRIPTEN__
+            map_failed = true;
+#endif
+            std::fprintf(stderr, "[gpu] map failed %d\n", static_cast<int>(status));
+        }
         *static_cast<bool *>(flag) = true;
     };
     cb.userdata1 = &done;
     const WGPUFuture future = wgpuBufferMapAsync(g_readback, WGPUMapMode_Read, 0, bytes, cb);
     wait_until(done, future);
+#ifdef __EMSCRIPTEN__
+    if (map_failed || recovery.lost) {
+        const bool attempted = recovery.attempted;
+        const bool vram = source == g_vram, palette = source == g_clut;
+        if (!check_device()) return false;
+        if (attempted == recovery.attempted) return false;
+        return read_back(vram ? g_vram : palette ? g_clut : g_scratch, bytes, out, offset);
+    }
+#endif
     const bool copied = copy_mapped(g_readback, bytes, out);
     wgpuBufferUnmap(g_readback);
     return copied;
@@ -1344,6 +1483,8 @@ Mode mode() { return g_mode; }
 bool init(Mode m) {
     if (m == Mode::off) return false;
 #ifdef __EMSCRIPTEN__
+    if (!recovery.attempted)
+        recovery.enabled = EM_ASM_INT({ return typeof Module.transferFrame === 'function'; });
     ps2_webgpu_manage_futures();
     const WGPUInstanceFeatureName timed_wait = WGPUInstanceFeatureName_TimedWaitAny;
     WGPUInstanceDescriptor id = WGPU_INSTANCE_DESCRIPTOR_INIT;
@@ -1409,6 +1550,10 @@ bool init(Mode m) {
     dd.deviceLostCallbackInfo.mode = WGPUCallbackMode_AllowSpontaneous;
     dd.deviceLostCallbackInfo.callback = [](WGPUDevice const *, WGPUDeviceLostReason reason, WGPUStringView, void *, void *) {
         if (reason == WGPUDeviceLostReason_CallbackCancelled) return;
+        if (recovery.enabled && !recovery.attempted) {
+            recovery.lost = true;
+            return;
+        }
         EM_ASM({ if (Module.onHalt) Module.onHalt('The graphics connection was lost. Export your memory card, then reload.'); });
     };
 #endif
@@ -1457,9 +1602,14 @@ bool init(Mode m) {
     g_cache = make_buffer(static_cast<std::uint64_t>(kCacheWords) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
     g_decoded = make_buffer(static_cast<std::uint64_t>(kDecodedWords) * 4, WGPUBufferUsage_Storage);
     if (const char *decode = std::getenv("PS2_DECODE")) g_decode = std::atoi(decode) != 0;
-    // Entries and their guard words are initialized before publication. The
-    // unused shadow bytes never participate in comparisons or GPU uploads.
-    g_cache_copy = std::make_unique_for_overwrite<std::uint32_t[]>(kCacheWords);
+    // Recovery rewinds entire cache ranges, including previously unused words.
+    // Other paths only read initialized entries and their guards.
+    if (!g_cache_copy) {
+        g_cache_copy = std::make_unique_for_overwrite<std::uint32_t[]>(kCacheWords);
+#ifdef __EMSCRIPTEN__
+        if (recovery.enabled) std::fill_n(g_cache_copy.get(), kCacheWords, 0);
+#endif
+    }
     if (g_timestamps) {
         WGPUQuerySetDescriptor qd = WGPU_QUERY_SET_DESCRIPTOR_INIT;
         qd.type = WGPUQueryType_Timestamp;
@@ -2041,11 +2191,97 @@ struct Copy {
 Copy g_copies[3];
 std::uint64_t g_copy_order = 0;
 
+#ifdef __EMSCRIPTEN__
+namespace {
+bool restore_device() {
+    auto &r = recovery;
+    if (!r.lost) return true;
+    if (r.attempted) return false;
+    r.attempted = true;
+    r.enabled = false;
+    const auto fail = [] {
+        EM_ASM({ if (Module.onHalt) Module.onHalt('Could not restore graphics. Export your memory card, then reload.'); });
+        return false;
+    };
+    if (!r.valid || r.overflow || g_surface || g_timestamps) return fail();
+    // Settle old callbacks before reusing their slots on the new device.
+    for (auto &c : g_copies) {
+        if (c.busy && !c.complete) wait_until(c.complete, c.future);
+        retire_buffer(c.buffer);
+        c = {};
+    }
+    if (r.pending && !r.complete) wait_until(r.complete, r.future);
+    map_failed = false;
+    retire_buffer(r.staging);
+    EM_ASM({ Module.uploadBuffers?.dispose(); Module.uploadBuffers = undefined; });
+    wgpuBindGroupRelease(g_group);
+    g_group = nullptr;
+    for (auto pipeline : g_pipelines) wgpuComputePipelineRelease(pipeline);
+    wgpuPipelineLayoutRelease(g_pipeline_layout);
+    wgpuBindGroupLayoutRelease(g_layout);
+    for (auto b : {g_vram, g_tables, g_params, g_data, g_clut, g_scratch, g_cache, g_decoded, g_readback})
+        retire_buffer(b);
+    g_params = g_data = g_readback = nullptr;
+    g_params_size = g_data_size = g_readback_size = 0;
+    wgpuQueueRelease(g_queue);
+    wgpuDeviceRelease(g_device);
+    g_device = nullptr;
+    wgpuAdapterRelease(g_adapter);
+    wgpuInstanceRelease(g_instance);
+    if (!init(g_mode)) return fail();
+    g_readback_cache.clear();
+    if (r.have_snapshot) {
+        wgpuQueueWriteBuffer(g_queue, g_vram, 0, r.snapshot.get(), g_copy_words * 4);
+        wgpuQueueWriteBuffer(g_queue, g_clut, r.slot * kClutEntries * 4, r.snapshot.get() + g_copy_words, kClutEntries * 4);
+    }
+    for (auto it = r.records.rbegin(); it != r.records.rend(); ++it)
+        if (!it->commands)
+            std::swap_ranges(r.log.get() + it->start, r.log.get() + it->start + it->words, g_cache_copy.get() + it->offset);
+    wgpuQueueWriteBuffer(g_queue, g_cache, 0, g_cache_copy.get(), kCacheWords * 4);
+    // Preserve the unsubmitted batch and all CPU-side cache generations.
+    auto arena = std::move(g_arena);
+    g_arena = {};
+    auto params = std::move(g_param_records);
+    auto commands = std::move(g_commands);
+    const auto serial = g_serial;
+    const auto decoded = g_decoded_used, loads = g_clut_loads;
+    for (const auto &rec : r.records) {
+        auto data = r.log.get() + rec.start;
+        if (!rec.commands) {
+            std::memcpy(g_cache_copy.get() + rec.offset, data, rec.words * 4);
+            wgpuQueueWriteBuffer(g_queue, g_cache, rec.offset * 4, data, rec.words * 4);
+            continue;
+        }
+        if (rec.words) std::memcpy(g_arena.grow(rec.words), data, rec.words * 4);
+        g_param_records.resize(rec.params);
+        std::memcpy(g_param_records.data(), data + rec.words, rec.params * kParamStride);
+        g_commands.resize(rec.commands);
+        std::memcpy(g_commands.data(), data + rec.words + rec.params * (kParamStride / 4), rec.commands * sizeof(Command));
+        submit();
+    }
+    g_arena = std::move(arena);
+    g_param_records = std::move(params);
+    g_commands = std::move(commands);
+    g_serial = serial;
+    g_decoded_used = decoded;
+    g_clut_loads = loads;
+    r.log.reset();
+    r.snapshot.reset();
+    r.records.clear();
+    r.lost = false;
+    return true;
+}
+}
+#endif
+
 bool display_async(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) {
 #ifdef __EMSCRIPTEN__
     wgpuInstanceProcessEvents(g_instance);
 #else
     wgpuDevicePoll(g_device, false, nullptr);
+#endif
+#ifdef __EMSCRIPTEN__
+    if (!check_device()) return false;
 #endif
     Copy *newest = nullptr, *oldest_pending = nullptr;
     for (Copy &c : g_copies)
@@ -2060,6 +2296,9 @@ bool display_async(const DisplaySource &src, std::vector<std::uint32_t> &rgba, s
     // leave presentation waiting forever for a successful result.
     if (!newest && oldest_pending) {
         wait_until(oldest_pending->complete, oldest_pending->future);
+#ifdef __EMSCRIPTEN__
+        if (!check_device()) return false;
+#endif
         for (Copy &c : g_copies)
             if (c.ready && (!newest || c.order > newest->order)) newest = &c;
     }
@@ -2102,7 +2341,12 @@ bool display_async(const DisplaySource &src, std::vector<std::uint32_t> &rgba, s
         cb.callback = [](WGPUMapAsyncStatus status, WGPUStringView, void *copy, void *) {
             Copy &c = *static_cast<Copy *>(copy);
             if (status == WGPUMapAsyncStatus_Success) c.ready = true;
-            else c.busy = false;
+            else {
+                c.busy = false;
+#ifdef __EMSCRIPTEN__
+                map_failed = true;
+#endif
+            }
             c.complete = true;
         };
         cb.userdata1 = slot;

@@ -97,7 +97,7 @@ importScripts('./frame-clock.js');
   const uploadViews = new Array(COUNT), commands = [null], bundles = [null];
   function failure(error) {
     if (stopped) return;
-    stopped = failed = true; running = false; cancelBackup(); cancelPreparation();
+    stopped = failed = true; running = false; cancelBackup(); cancelPreparation(); cancelRecoveryClock();
     send({ type: 'failure', error: String(error?.message || error) });
   }
   scope.addEventListener('unhandledrejection', event => { event.preventDefault(); failure(event.reason); });
@@ -112,6 +112,42 @@ importScripts('./frame-clock.js');
     } catch (error) { failure(error); }
   };
   let powerPreference, recovering = false, retried = false, recoveryTimeout = null;
+  // Chromium can restore the canvas but permanently stop delivering this
+  // worker’s animation callbacks after a GPU-process reset. Keep the original
+  // request outstanding and use a clock only while that stream is silent.
+  let recoveryClock = null, fallbackTick = 0;
+  function cancelRecoveryClock() {
+    if (recoveryClock !== null) clearTimeout(recoveryClock);
+    recoveryClock = null;
+    fallbackTick = 0;
+  }
+  function watchRefresh(replaced = false) {
+    cancelRecoveryClock();
+    if (retried && !paused && !stopped && !recovering) {
+      // On replacement, release a queued image at the first safe deadline.
+      // Waiting two more refreshes here can exhaust the audio reserve.
+      const delay = replaced ? Math.max(0, Math.ceil(lastSubmit + interval - performance.now())) : 40;
+      recoveryClock = setTimeout(recoveryTick, delay);
+    }
+  }
+  function recoveryTick() {
+    recoveryClock = null;
+    if (stopped || paused || recovering) return;
+    const now = performance.now();
+    if (!fallbackTick) {
+      cancelBackup();
+      extended = false; coveredUntil = missedStamp = nextStamp = 0;
+      clock.reset();
+      fallbackTick = now;
+    }
+    if (pending.length >= primeFrames) primed = true;
+    if (primed && now - lastSubmit >= 9) {
+      try { submitFrame(now); } catch (error) { failure(error); return; }
+    }
+    // Advance on the original cadence without a burst after a suspension.
+    fallbackTick = Math.max(fallbackTick + interval, now + 10);
+    recoveryClock = setTimeout(recoveryTick, Math.max(0, Math.round(fallbackTick - performance.now())));
+  }
   async function initializeGraphics() {
     const adapter = await navigator.gpu.requestAdapter({ powerPreference });
     if (stopped) return;
@@ -155,7 +191,7 @@ importScripts('./frame-clock.js');
     // the producer port, shared pixels and single refresh loop alive.
     recovering = retried = true;
     cancelBackup(); cancelPreparation();
-    extended = false; missedStamp = coveredUntil = nextStamp = lastSubmit = 0;
+    extended = false; missedStamp = coveredUntil = nextStamp = 0;
     clock.reset();
     context.unconfigure();
     uploadBuffer = uploadSource = uploadDestination = texture = bundle = bundles[0] = undefined;
@@ -168,6 +204,7 @@ importScripts('./frame-clock.js');
       // before any draw can use the new device, even while paused.
       if (prepared) upload(prepared);
       recovering = false;
+      watchRefresh(true);
       schedulePreparation();
     } finally {
       clearTimeout(recoveryTimeout);
@@ -223,6 +260,7 @@ importScripts('./frame-clock.js');
         cancelBackup(); extended = false; missedStamp = coveredUntil = nextStamp = 0;
         if (paused && primeFrames === COUNT) primed = false;
         if (paused) cancelPreparation(); else schedulePreparation();
+        watchRefresh();
       } else if (message?.type === 'resize') {
         const { width, height } = message;
         if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 || width > 16384 || height > 16384)
@@ -231,7 +269,7 @@ importScripts('./frame-clock.js');
         if (canvas.height !== height) canvas.height = height;
       } else if (message?.type === 'stop') {
         stopped = true; running = false; paused = true;
-        cancelBackup(); cancelPreparation(); prepared = null;
+        cancelRecoveryClock(); cancelBackup(); cancelPreparation(); prepared = null;
         if (recoveryTimeout !== null) clearTimeout(recoveryTimeout);
         uploadBuffer?.destroy(); texture?.destroy(); device?.destroy(); context?.unconfigure();
         if (transport !== scope) transport.close();
@@ -250,7 +288,7 @@ importScripts('./frame-clock.js');
   }
   function armBackup() {
     const refill = !!coveredUntil;
-    if (!nextStamp || backup !== null || (refill && (extended || !prepared)) ||
+    if (fallbackTick || !nextStamp || backup !== null || (refill && (extended || !prepared)) ||
         (!prepared && pending.length < 2) ||
         Math.abs(clock.refreshInterval() - interval) > 0.3) return;
     // Firefox prepares texture writes outside display callbacks. Its
@@ -315,6 +353,7 @@ importScripts('./frame-clock.js');
   }
   function present(stamp) {
     if (stopped) return;
+    if (retried) watchRefresh();
     try {
       if (paused || recovering) clock.reset();
       else {

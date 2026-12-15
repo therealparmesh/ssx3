@@ -309,6 +309,8 @@ void check_decoded_textures(std::uint32_t scale) {
 
 }
 int main() {
+    const bool loss = EM_ASM_INT({ return !!window.qaTestDeviceLoss; });
+    if (loss) EM_ASM({ Module.transferFrame = function() {}; });
     ps2::gs::init();
     check(ps2::gs::gpu::mode() == ps2::gs::gpu::Mode::primary, "Actual GS GPU initialization");
     const std::uint32_t scale = std::getenv("PS2_SCALE") ? std::atoi(std::getenv("PS2_SCALE")) : 1;
@@ -354,6 +356,36 @@ int main() {
         std::uint32_t value=0;
         std::memcpy(&value,memory.data()+ps2::gs::address32(0,2,x,40),4);
         check(value==pixel(63,40*128+x),"Nonzero-offset synchronous VRAM readback");
+    }
+    if (loss) {
+        // Force a checkpoint with unique uploads, then change only a corner
+        // and the palette. Restoring just the checkpoint or just the log fails.
+        const DisplaySource src{0, 8, ps2::gs::PSMCT32, 0, 0, 512, 256, false};
+        input.resize(src.width * src.height);
+        ps2::gs::State transfer{};
+        transfer.bitbltbuf = static_cast<std::uint64_t>(src.fbw) << 48;
+        transfer.trxreg = src.width | (static_cast<std::uint64_t>(src.height) << 32);
+        for (unsigned i = 0; i < 28; ++i) {
+            std::fill(input.begin(), input.end(), 0xff000000u | i);
+            ps2::gs::gpu::image_begin(transfer);
+            ps2::gs::gpu::image_data(reinterpret_cast<const std::uint8_t *>(input.data()), input.size() * 4);
+            ps2::gs::gpu::display_async(src, output, width, height);
+        }
+        fill_color(0x80808080u);
+        fill_color(0x80808080u); // Second upload exercises a cached source.
+        ps2::gs::gpu::load_clut(0, 0);
+        std::vector<std::uint32_t> before, after, palette, restored;
+        std::uint32_t old_scale, new_scale;
+        ps2::gs::gpu::read_state(before, old_scale, palette);
+        EM_ASM({ qaDevice.lost.then(() => { window.qaLost = true; }); qaDevice.destroy(); });
+        if (!EM_ASM_INT({ return !!window.qaDelayedLoss; })) {
+            for (unsigned i = 0; i < 200 && !EM_ASM_INT({ return !!window.qaLost; }); ++i) emscripten_sleep(10);
+            check(EM_ASM_INT({ return !!window.qaLost; }), "Compute device loss notification");
+            ps2::gs::gpu::display_async(src, output, width, height);
+        }
+        ps2::gs::gpu::read_state(after, new_scale, restored);
+        check(before == after && old_scale == new_scale, "Compute recovery restores every VRAM word");
+        check(palette == restored, "Compute recovery restores the active palette");
     }
     unsigned failed_readback_cases = 0;
     if (EM_ASM_INT({ return !!window.qaTestReadFailures; })) {

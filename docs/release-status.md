@@ -2,12 +2,12 @@
 
 ## Readiness and known failures
 
-Publication remains on hold. Five of six timing runs passed. Two-thread
-Firefox on Happiness had a 28.12 ms gap. Both browsers recovered from
-a controlled loss of the display device during a race. Recovery from a
-simultaneous loss of the game's compute device remains unsupported.
-All Firefox loopbacks matched in the six-run set. The earlier intermittent
-512-frame shift remains unexplained.
+Publication remains on hold. Both Firefox Happiness repeats met the 25 ms
+limit. The latest two-thread Snow Jam runs missed it once in Chromium and
+twice in Firefox. Both browsers recovered from a combined loss of the
+compute and display devices. Crashing Chromium's GPU process interrupted
+video and audio before the race resumed. The cause of the spontaneous
+reset remains unknown.
 Mac-specific qualification is out of scope.
 
 The iPhone 14 Firefox report of slow play and tab restarts with touch controls is
@@ -34,6 +34,68 @@ The compact pack is 2,107,113,488 bytes. Opening movies and padding were removed
 all 157 retained files matched their input checksums. Game data and generated
 game binaries stay private. The site retains authentication and its
 non-affiliation notice; that notice does not grant rights to game assets.
+
+## Compute recovery and stalled presentation on December 15
+
+The split player keeps a 24 MiB command and upload history in Wasm memory.
+After 12 MiB it copies VRAM and the active palette at a display boundary.
+The copy maps asynchronously. The previous history stays available until
+the CPU copy succeeds. At normal scale each checkpoint transfers just over
+4 MiB, which adds memory bandwidth and storage costs. On loss the renderer
+recreates the device and pipelines, restores the checkpoint, rewinds cache
+overwrites and replays subsequent submissions. A failed map can precede the
+loss notification. The renderer waits up to 250 ms for it on that error path.
+
+One replacement is allowed per session. An incomplete history after overflow,
+a second loss, an unavailable replacement or a timestamp profiling session
+uses the card export and reload path. Direct surface rendering does not
+participate. The browser fixture compared all VRAM words and the active
+palette after immediate and delayed notifications in both browsers. All
+13 GPU cases passed in each.
+
+During the first Chromium Snow Jam run, the display device was replaced but
+the worker stopped receiving animation callbacks. Three slots remained
+occupied until a diagnostic submission restarted delivery. After replacement
+the presenter now covers missing refreshes with a timer until real callbacks
+resume. The browser regression test suppresses worker refreshes after loss
+and checks six more releases and the final pixels.
+
+| Injected failure on Happiness, CPUs 0,1 | Longest gap | Missing stereo frames |
+| --- | ---: | ---: |
+| Chromium compute device | 51.08 ms | 0 |
+| Firefox compute device | 99.94 ms | 0 |
+| Chromium both devices and no worker refresh | 50.44 ms | 0 |
+| Firefox both devices and no worker refresh | 83.14 ms | 0 |
+| Chromium GPU process crash | 707.35 ms | 41,984 |
+
+All five races continued without reloading. The first combined Firefox test
+missed 288 stereo frames. Starting the recovery clock at the first safe
+deadline removed the extra 40 ms wait. The final Firefox combined test
+matched 1,248,256 captured stereo frames. Chromium audio checks end at the
+worklet. Process recovery cannot provide uninterrupted playback.
+
+Firefox publishes status on frame releases, with a 50 ms fallback for
+stopped presentation and pauses. The following tests used ordinary play
+without injected failures. The recovery timer only runs after device loss.
+
+| Browser and course | CPUs | Seconds | Submissions/s | p99 gap | Max gap | Over 25 ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Firefox Happiness | 0,1 | 90 | 60.000 | 19.92 ms | 23.22 ms | 0 |
+| Firefox Happiness repeat | 0,1 | 90 | 60.000 | 19.96 ms | 24.88 ms | 0 |
+| Firefox Metro-City | 0,1,8,9 | 90 | 59.998 | 18.30 ms | 21.18 ms | 0 |
+| Chromium Snow Jam | 0,1,8,9 | 120 | 59.999 | 18.83 ms | 20.79 ms | 0 |
+| Firefox Snow Jam | 0,1,8,9 | 120 | 60.000 | 17.70 ms | 19.56 ms | 0 |
+| Chromium Snow Jam repeat | 0,1 | 90 | 59.991 | 20.12 ms | 34.50 ms | 1 |
+| Firefox Snow Jam repeat | 0,1 | 90 | 59.989 | 20.24 ms | 26.48 ms | 2 |
+
+These runs had no underruns or frame replacements. Earlier two-thread
+Snow Jam failures are excluded from the table. Firefox missed 11 deadlines
+and 5,120 audio frames with a 512-frame loopback shift. Chromium stopped
+at frame 6,112 during the display callback failure described above.
+On the repeats the Chromium refresh handler started 34.39 ms after the
+previous submission. Both Firefox misses had three queued images. One
+spent 6.04 ms in queue submission. The results do not establish a bound
+on browser scheduling or GPU latency.
 
 ## Display device recovery on December 15
 

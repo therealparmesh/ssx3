@@ -48,12 +48,15 @@ window.send=(width,height,wide,solid)=>{const bytes=new Uint8Array(width*height*
 const rgb=solid||[(x*13+y*7)%256,(x*3+y*19)%256,(x*23+y*5)%256];bytes.set([...rgb,[0,127,255][x%3]],(y*width+x)*4)}producer.publish(bytes,width,height,wide)};
 </script>`;
 const worker = `const stats={bufferWrites:0,textureWrites:0,bufferCopies:0};
+const raf=self.requestAnimationFrame.bind(self);
+let frozen=false;
+self.requestAnimationFrame=fn=>raf(t=>{if(!frozen)fn(t)});
 const request=GPUAdapter.prototype.requestDevice,writeBuffer=GPUQueue.prototype.writeBuffer,writeTexture=GPUQueue.prototype.writeTexture,copy=GPUCommandEncoder.prototype.copyBufferToTexture;
 GPUAdapter.prototype.requestDevice=async function(...args){const device=await request.apply(this,args);self.fixtureDevice=device;self.postMessage({qaDevice:true});return device};
 GPUQueue.prototype.writeBuffer=function(...args){++stats.bufferWrites;return writeBuffer.apply(this,args)};
 GPUQueue.prototype.writeTexture=function(...args){++stats.textureWrites;return writeTexture.apply(this,args)};
 GPUCommandEncoder.prototype.copyBufferToTexture=function(...args){++stats.bufferCopies;return copy.apply(this,args)};
-self.addEventListener('message',e=>{if(e.data?.qa==='destroy')fixtureDevice.destroy();if(e.data?.qa==='stats')self.postMessage({qaStats:{...stats,priority:typeof self.scheduler?.postTask === "function"}})});
+self.addEventListener('message',e=>{if(e.data?.qa==='destroy'){frozen=true;fixtureDevice.destroy()}if(e.data?.qa==='stats')self.postMessage({qaStats:{...stats,priority:typeof self.scheduler?.postTask === "function"}})});
 importScripts('/pixel-presenter-worker.js');`;
 
 function sourcePixel(x, y, frame) {
@@ -187,6 +190,9 @@ async function verify(page, label, frame, width = 129, height = 97) {
   await page.waitForFunction(() => deviceCount === 2 || failures.length, { timeout: 10000 });
   assert.deepEqual(await page.evaluate(() => failures), []);
   await publish(first); await waitShown(15);
+  // A GPU process crash can also silence all future worker refreshes.
+  // Continue beyond both ordinary backup deadlines and drain the full pool.
+  for (let i = 16; i <= 20; ++i) { await publish(first); await waitShown(i); }
   await verify(page, 'device-replacement', first, 161, 91);
   assert.equal(await page.evaluate(() => producer.free.length), 3);
   await page.evaluate(() => fixtureWorker.postMessage({ qa: 'destroy' }));

@@ -15,7 +15,7 @@ let browser;
       headless: false, extraPrefsFirefox: { 'dom.webgpu.enabled': true } }
     : { browser: 'chrome', executablePath: process.env.CHROMIUM_EXECUTABLE || '/usr/bin/chromium',
       headless: false, args: ['--enable-unsafe-webgpu', '--enable-features=Vulkan'] });
-  const results = [], modes = ['normal', 'staged', 'scale2', 'scale3', 'negative-constant', 'negative-varying', 'negative-setup', 'negative-coverage', 'negative-decode', 'negative-decode-capacity', 'read-failure'];
+  const results = [], modes = ['normal', 'compute-loss', 'delayed-loss', 'staged', 'scale2', 'scale3', 'negative-constant', 'negative-varying', 'negative-setup', 'negative-coverage', 'negative-decode', 'negative-decode-capacity', 'read-failure'];
   if (process.env.SSX3_GPU_TEST_PROFILE === '1') modes.push('profile');
   for (const mode of modes) {
     const page = await browser.newPage(), errors = [];
@@ -23,6 +23,9 @@ let browser;
     await page.evaluateOnNewDocument((fault) => {
       // Firefox also installs init scripts in the initial, insecure blank tab.
       if (typeof GPUAdapter === 'undefined') return;
+      window.qaTestDeviceLoss = fault === 'compute-loss' || fault === 'delayed-loss';
+      window.qaDelayedLoss = fault === 'delayed-loss';
+      window.qaDevices = 0;
       window.qaBuffers = [];
       const buffers = new WeakMap(), createBuffer = GPUDevice.prototype.createBuffer;
       const destroyBuffer = GPUBuffer.prototype.destroy, mapBuffer = GPUBuffer.prototype.mapAsync;
@@ -80,7 +83,12 @@ let browser;
       const request = GPUAdapter.prototype.requestDevice;
       GPUAdapter.prototype.requestDevice = async function () {
         const device = await request.apply(this, arguments);
-        window.qaDevice = device;
+        ++qaDevices; window.qaDevice = device;
+        if (window.qaDelayedLoss && qaDevices === 1) {
+          // Reject real maps immediately but deliver the notification later.
+          const lost = device.lost.then(info => new Promise(resolve => setTimeout(() => resolve(info), 80)));
+          Object.defineProperty(device, 'lost', {value: lost});
+        }
         device.pushErrorScope('validation');
         return device;
       };
@@ -100,7 +108,7 @@ let browser;
     url.search = mode === 'staged' ? '?staged' : scale > 1 ? '?scale=' + scale : mode === 'profile' ? '?profile' : '';
     await page.goto(url.href, { waitUntil: 'domcontentloaded', timeout: 30000 });
     await page.waitForFunction(() => qaProbe.result || qaProbe.errors.length, { timeout: 60000 });
-    const result = await page.evaluate(async () => ({ native: qaProbe.result, errors: qaProbe.errors,
+    const result = await page.evaluate(async () => ({ devices: qaDevices, native: qaProbe.result, errors: qaProbe.errors,
       messages: qaProbe.messages, gpu: qaGpu, constantFaults: qaConstantFaults, expectedReadFailures: qaExpectedReadFailures, validation: await qaDevice.popErrorScope(),
       uploads: Module.uploadBuffers?.stats, buffers: qaBuffers,
       profileBytes: FS.analyzePath('/profile.txt').exists ? FS.readFile('/profile.txt').length : 0,
@@ -122,6 +130,10 @@ let browser;
     assert.deepEqual(result.errors, []);
     assert.deepEqual(errors, []);
     assert.equal(result.native?.passed, true);
+    const recovery = mode === 'compute-loss' || mode === 'delayed-loss';
+    assert.equal(result.devices, recovery ? 2 : 1);
+    if (recovery)
+      assert(result.buffers.some(b => b.maxRead === 4194304 + 2048), 'Exercise a real VRAM and palette checkpoint');
     assert.equal(result.native.frames, 64);
     assert.equal(result.native.scale, scale);
     assert.equal(result.native.synchronous, true);
