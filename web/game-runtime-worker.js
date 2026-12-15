@@ -147,8 +147,8 @@ if (self.name !== 'em-pthread') self.addEventListener('message', async function 
       ++shown;
       // The split renderer already receives one release per displayed frame.
       // Sample after submission, keeping an independent 16 ms task out of
-      // the Firefox refresh window. Pauses still need prompt acknowledgement.
-      if (firefoxPresenter) { publish(); publishedSincePoll = true; }
+      // the refresh window. Pauses still need prompt acknowledgement.
+      if (producer) { publish(); publishedSincePoll = true; }
     },
     onFrame() {},
     preRun: [() => {
@@ -179,7 +179,7 @@ if (self.name !== 'em-pthread') self.addEventListener('message', async function 
       if (Module.failed) return;
       ready = true; publish();
       host.ready({ memory: wasmMemory, status, audioRing: Module._ps2web_audio_ring(), cardPendingAddress: Module._ps2web_card_pending_address(), cardExists: FS.analyzePath(card).exists });
-      statusTimer = firefoxPresenter ? setInterval(() => {
+      statusTimer = producer ? setInterval(() => {
         if (!publishedSincePoll || Module.paused) publish();
         publishedSincePoll = false;
       }, 50) : setInterval(publish, 16);

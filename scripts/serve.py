@@ -168,6 +168,8 @@ server = http.server.ThreadingHTTPServer((HOST, PORT), Handler)
 print('serving %s and %s on http://%s:%d/' % (BUILD, DISC, HOST, server.server_port), flush=True)
 try:
     server.serve_forever()
+except KeyboardInterrupt:
+    pass
 finally:
     server.server_close()
     if PACK:

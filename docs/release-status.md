@@ -35,6 +35,26 @@ all 157 retained files matched their input checksums. Game data and generated
 game binaries stay private. The site retains authentication and its
 non-affiliation notice; that notice does not grant rights to game assets.
 
+## Playback status on December 15
+
+The split renderer now publishes status on frame releases in all browsers.
+Chromium previously polled every 16 ms. The fallback checks every 50 ms and
+skips duplicate samples while frames are arriving. Pause requests publish
+immediately and the fallback continues checking acknowledgements. The direct
+renderer retains the 16 ms interval.
+
+| Snow Jam, CPUs 0,1, 90 seconds | Submissions/s | p99 gap | Max gap | Over 25 ms | Audio underruns |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Chromium | 59.964 | 19.25 ms | 36.29 ms | 3 | 0 |
+| Firefox | 59.989 | 20.12 ms | 28.10 ms | 3 | 0 |
+
+The lower timer frequency did not eliminate stalls. In all six cases the
+previous refresh observed three slots occupied. Each late submission took
+under 0.1 ms once inside the GPU queue call. The traces do not distinguish
+worker scheduling delays from earlier steps in the drawing task. Firefox
+loopback matched 4,320,256 stereo frames. Chromium audio was measured at
+the worklet.
+
 ## Audio continuity during graphics recovery on December 15
 
 The split player used to block emulation after two queued images. A GPU
@@ -48,8 +68,11 @@ The queue starts at 16 MiB. On exhaustion it can add segments while the
 backlog is below 112 MiB. This threshold is not a cap on total allocation.
 On one forced restart the Wasm heap grew from 256 to about 369 MiB. Draining
 the queue releases segments for reuse inside Wasm. The heap stays enlarged.
-Ordinary races showed no such growth. A longer outage or a full queue can
-still block audio production.
+Two of the six ordinary races below also grew from 256 to about 307 MiB
+around 50 seconds into play. The last late submissions in those two races
+occurred at 44.26 seconds in the Chromium repeat and 2.55 seconds in the
+first Firefox run. The samples do not identify what allocated this memory.
+A longer outage or a full queue can still block audio production.
 
 | Chromium Happiness on CPUs 0,1 | Longest video gap | Minimum audio reserve | Missing stereo frames |
 | --- | ---: | ---: | ---: |

@@ -294,9 +294,11 @@ const delay = (ms) => new Promise((r) => setTimeout(r, ms));
   const other = await browser.newPage();
   await other.goto("about:blank");
   await other.bringToFront();
+  // Hidden Chromium tabs suspend animation callbacks. Poll the actual
+  // acknowledgement independently of the display clock.
   await page.waitForFunction(
     () => document.hidden && Module.paused && Module._ps2web_pause_ready(),
-    { timeout: 15000 },
+    { polling: 50, timeout: 15000 },
   );
   v = await query("hidden-tab-guest-stopped");
   for (const port of [0, 1]) assert.deepEqual(v.pads[port], [0, 128, 128, 128, 128],

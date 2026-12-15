@@ -5,13 +5,17 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../web/game-runtime-worker.js'), 'utf8');
-async function exercise(userAgent, splitPresenter, expected, failProducer = false, assetUrls) {
+async function exercise(userAgent, splitPresenter, expected, failProducer = false, assetUrls, failDownload = false) {
   let initialize, methods, producerUrl, installs = 0, closes = 0, fatals = 0, terminated = 0;
-  let imported = false, firstPoll;
+  let imported = false, firstPoll, poll, delay;
+  const snapshots = [];
   const firefoxPresenter = splitPresenter && /Firefox\//.test(userAgent);
   const scope = {
     navigator: userAgent === undefined ? undefined : { userAgent },
-    ENV: {}, URL, Float64Array, clearInterval, Response, WebAssembly, OffscreenCanvas: class {},
+    ENV: {}, URL, Float64Array, Response, WebAssembly, OffscreenCanvas: class {},
+    GL: { offscreenCanvases: {} }, wasmMemory: {}, FS: { analyzePath: () => ({ exists: false }) },
+    setInterval(fn, ms) { poll = fn; delay = ms; return 1; },
+    clearInterval(id) { assert.equal(id, failDownload ? undefined : 1); poll = null; },
     importScripts(url) {
       if (!url.endsWith('/ps2web.js')) return;
       assert.equal(scope.PThread.unusedWorkers.length, 0);
@@ -21,9 +25,10 @@ async function exercise(userAgent, splitPresenter, expected, failProducer = fals
     ps2WorkerRuntime: {
       fields: Array(14),
       makeStatus() { return {}; },
+      publishStatus(_, values) { snapshots.push(values[11]); },
       installHost(worker, session, handlers) {
         methods = handlers;
-        return { fatal() { ++fatals; }, event() {} };
+        return { ready() {}, fatal() { ++fatals; }, event() {} };
       },
     },
     ps2ReadbackProgress: {
@@ -101,14 +106,34 @@ async function exercise(userAgent, splitPresenter, expected, failProducer = fals
         assert.equal(streamed, type === 'application/wasm');
         assert(instance instanceof WebAssembly.Instance && module instanceof WebAssembly.Module);
       }
+    } else {
+      assert.equal(load, undefined);
+    }
+    if (failDownload) {
       scope.fetch = async () => new Response(null, { status: 403 });
       load({}, assert.fail);
       await new Promise(resolve => setImmediate(resolve));
       assert.equal(fatals, 1);
     } else {
-      assert.equal(load, undefined);
+      for (const name of ['frames', 'primitives', 'gpu_ms', 'idle_ms', 'vu_interpreted', 'pause_ready',
+          'card_pending', 'rumble', 'audio_queued_ms', 'audio_ring', 'card_pending_address', 'pause'])
+        scope.Module['_ps2web_' + name] = () => 0;
+      await scope.Module.onRuntimeInitialized();
+      assert.equal(delay, splitPresenter ? 50 : 16);
+      scope.Module.onPresent();
+      assert.deepEqual(snapshots, splitPresenter ? [0, 1] : [0]);
+      poll();
+      assert.deepEqual(snapshots, [0, 1], 'No redundant sample after a release');
+      poll();
+      assert.deepEqual(snapshots, [0, 1, 1], 'Keep status current without releases');
+      scope.Module.onPresent();
+      methods.pause(true, 1);
+      const before = snapshots.length;
+      poll();
+      assert.equal(snapshots.length, before + 1, 'A recent release cannot suppress pause acknowledgement');
     }
     methods.stop();
+    assert.equal(poll, null);
     assert.equal(closes, expected);
     assert.equal(terminated, 1);
   }
@@ -146,10 +171,11 @@ async function exercise(userAgent, splitPresenter, expected, failProducer = fals
     await exercise(agent, true, expected);
     await exercise(agent, false, 0);
   }
+  await exercise('Chrome/156.0', true, 0, false, undefined, true);
   await exercise('Chrome/156.0', true, 0, true);
   await exercise('Firefox/159.0', true, 1, true);
   const mapped = { 'ps2web.wasm': '/release/hash.wasm', 'pixel-presenter-worker.js': '/releases/presentation/pixel-presenter-worker.js' };
   await exercise('Chrome/156.0', true, 0, false, mapped);
   await exercise('Firefox/159.0', true, 1, false, mapped);
-  console.log('PASS: 22 worker readback-policy cases; mapped/legacy presenter URLs, Chromium uncached Wasm streaming, MIME fallback and HTTP failures, Firefox/WebKit preservation, direct path and partial-startup cleanup');
+  console.log('PASS: 23 worker cases including status polling and pause acknowledgement; mapped/legacy presenter URLs, Chromium uncached Wasm streaming, MIME fallback and HTTP failures, Firefox/WebKit preservation, direct path and partial-startup cleanup');
 })().catch(error => { console.error(error); process.exitCode = 1; });
