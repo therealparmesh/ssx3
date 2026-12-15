@@ -67,6 +67,7 @@ async function exercise(userAgent, splitPresenter, expected, failProducer = fals
     assert.equal(closes, expected, 'A partial startup closes only an installed workaround');
   } else {
     if (splitPresenter) assert.equal(producerUrl, new URL(assetUrls?.['pixel-presenter-worker.js'] || 'pixel-presenter-worker.js', 'https://example.test/releases/player/').href);
+    assert.equal(scope.Module.batchRenderWakes, splitPresenter && /Chrom(?:e|ium)\//.test(userAgent));
     assert(imported);
     scope.Module.preRun[0]();
     assert.equal(scope.ENV.PS2_GPU_SUBMIT_COMMANDS, firefoxPresenter ? '64' : undefined,

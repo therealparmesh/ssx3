@@ -167,6 +167,30 @@ async function exercise(firefox, hasScheduler=false){
   tick();assert.equal(shown,base+4);
   assert.deepEqual(pixels.slice(-4),[base+1,base+2,base+3,base+4]);
 
+  // A larger shift leaves the next display callback almost 25 ms away.
+  // The previous timer fired at 19 ms and the callback arrived 7.94 ms
+  // later with a stamp 7.32 ms after that draw.
+  producer.pause(true);await deliver();producer.pause(false);await deliver();
+  await publish(shown+1);await publish(shown+2);
+  for(let i=0;i<18;i++){await publish(shown+3);tick();prepare()}
+  tick();prepare();tick();prepare();
+  const shifted=shown;
+  for(let i=1;i<=3;i++)await publish(shifted+i);
+  tick();prepare();
+  const beforeShift=stamp;
+  await publish(shifted+4);
+  stamp=beforeShift+19;prepare();prepare();
+  assert.equal(shown,shifted+2);
+  await publish(shifted+5);
+  stamp+=7.94;raf(beforeShift+19+7.32);prepare();
+  assert.equal(shown,shifted+2,'A shifted callback cannot present in a burst');
+  stamp=beforeShift+19+19;prepare();
+  assert.equal(shown,shifted+3,'Leave headroom for a late timer after a large phase shift');
+  stamp=beforeShift+19+24;raf(stamp);prepare();
+  assert.equal(shown,shifted+3,'The real tick must not duplicate the timer draw');
+  tick();prepare();tick();prepare();
+  assert.equal(shown,shifted+5);
+
   // Snow Jam skipped two callbacks in a 50 ms display interval. Permit
   // the second draw only when both released slots have been refilled.
   for(const scenario of ['partial','full','expired']){

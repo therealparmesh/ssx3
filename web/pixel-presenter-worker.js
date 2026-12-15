@@ -375,9 +375,10 @@ importScripts('./frame-clock.js');
           // A backup can land just before the next real refresh. If the
           // display phase moved forward, follow it again on the next tick
           // instead of letting the timer win every subsequent refresh.
-          // Limit the correction so the backup, including its grace
-          // period, remains due within 24 ms of the last draw.
-          if (covered && coveredUntil && stamp > lastSubmit)
+          // A shift that puts the next refresh beyond 23 ms leaves less
+          // than 2 ms for dispatch and submission. Keep the existing
+          // deadline in that case and resync on a later callback.
+          if (covered && coveredUntil && stamp > lastSubmit && stamp + interval <= lastSubmit + 23)
             nextStamp = Math.min(stamp, lastSubmit + (firefox ? 6 : 5)) + interval;
           if (coveredUntil) cancelBackup();
           extended = false;

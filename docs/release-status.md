@@ -35,6 +35,46 @@ all 157 retained files matched their input checksums. Game data and generated
 game binaries stay private. The site retains authentication and its
 non-affiliation notice; that notice does not grant rights to game assets.
 
+## Graphics wakeups and late refreshes on December 15
+
+Chromium split presentation now wakes a sleeping renderer on each 256 KiB
+boundary of GIF traffic. Active consumers see each packet immediately.
+Display, download and other control packets still signal immediately, as
+do growth and space waits. In a 40-second Chromium baseline the renderer
+entered 11,303 asynchronous waits (283/s). The new 90-second runs recorded
+3,573 (40/s) and 13,466 (150/s). These samples differ in duration and browser
+state. Firefox rarely waited for individual packets in the baseline, so it
+keeps the existing wake policy.
+
+After a timer draw, a shifted display callback can move the next deadline
+too far out. A Firefox trace showed a callback stamped 7.32 ms after the
+draw and a timer targeting 23.17 ms that ran at 27.12 ms. The presenter
+keeps the existing deadline if resynchronizing would put the next refresh
+beyond 23 ms. The new regression test fails on the previous presenter.
+It also checks that a covered callback cannot submit twice.
+
+| Snow Jam, CPUs 0,1, 90 seconds | Submissions/s | p99 gap | Max gap | Over 25 ms | Audio underruns |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Chromium fresh profile | 59.979 | 19.64 ms | 27.09 ms | 1 | 0 |
+| Chromium returning profile | 59.988 | 20.40 ms | 22.93 ms | 0 | 0 |
+| Firefox fresh profile | 59.977 | 19.56 ms | 29.32 ms | 4 | 0 |
+
+Firefox loopback matched 4,320,256 stereo frames. The Chromium race tests
+measured audio at the worklet. A separate Firefox buffered upload experiment
+had five late submissions and a 35.92 ms maximum. It was discarded.
+
+A forced Chromium GPU process crash on Happiness interrupted video for
+690.30 ms. The race resumed, the minimum audio reserve was 80 ms, and all
+1,295,872 captured stereo frames matched the worklet output.
+
+An earlier diagnostic Chromium run with DevTools task tracing had 61 late
+submissions and 58,848 missing stereo frames. All late submissions clustered
+between 28.75 and 36.15 seconds, just after trace collection stopped.
+The browser also spent 55.69 ms unpacking an update during that run and
+51.15 ms doing the same work in a blank tab. The update did not coincide
+with a late frame in the traced race. The ordinary runs above kept updates
+enabled and omitted DevTools task tracing. The two-thread limit remains open.
+
 ## Playback status on December 15
 
 The split renderer now publishes status on frame releases in all browsers.

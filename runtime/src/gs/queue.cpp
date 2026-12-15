@@ -30,6 +30,20 @@ constexpr std::uint64_t align16(std::uint64_t n) { return (n + 15) & ~15ull; }
 // The full counter remains the futex predicate, including across wrap.
 constexpr std::uint32_t wait_token(std::uint32_t seen) { return seen | 0x80000000u; }
 
+#ifdef __EMSCRIPTEN__
+// Set on the runtime thread before either producer starts.
+bool g_batch_render_wakes = false;
+constexpr bool defer_render_wake(Type type, std::uint64_t begin, std::uint64_t end) {
+    constexpr std::uint64_t batch = 256u << 10;
+    return type == kGif && begin / batch == end / batch;
+}
+
+static_assert(defer_render_wake(kGif, 0, 16));
+static_assert(!defer_render_wake(kGif, 262128, 262144));
+static_assert(!defer_render_wake(kGif, 32, 524320));
+static_assert(!defer_render_wake(kPresent, 0, 16) && !defer_render_wake(kDownload, 0, 16));
+#endif
+
 Ring g_render, g_vu;
 thread_local Role g_role = Role::Emulation;
 #if defined(__EMSCRIPTEN__) && defined(PS2_RENDER_PROXY_WAKE)
@@ -137,6 +151,9 @@ void Ring::start(std::size_t capacity, std::size_t maximum) {
     reader_ = std::make_unique<Segment>(capacity);
     writer_ = reader_.get();
     maximum_ = maximum;
+#ifdef __EMSCRIPTEN__
+    if (this == &g_render) g_batch_render_wakes = EM_ASM_INT({ return Module.batchRenderWakes ? 1 : 0; });
+#endif
     capacity_.store(capacity, std::memory_order_release);
 }
 
@@ -164,7 +181,15 @@ void Ring::post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *d
     const std::uint64_t need = sizeof(Header) + align16(bytes);
     std::uint64_t head = head_.load(std::memory_order_relaxed);
     std::uint64_t capacity = capacity_.load(std::memory_order_relaxed);
-    if (need > capacity) capacity = grow_for(need, head);
+    if (need > capacity) {
+#ifdef __EMSCRIPTEN__
+        wake(); // Drain any deferred packets before waiting for an empty ring.
+#endif
+        capacity = grow_for(need, head);
+    }
+#ifdef __EMSCRIPTEN__
+    const auto start = head;
+#endif
     std::uint8_t *at;
     for (;;) {
         const std::uint64_t pos = head % capacity;
@@ -211,7 +236,12 @@ void Ring::post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *d
         }
         const std::uint32_t seen = freed_.load(std::memory_order_acquire);
         producer_waiting_.store(wait_token(seen));
-        if (head + reservation - tail_.load() > capacity) wait(freed_, seen);
+        if (head + reservation - tail_.load() > capacity) {
+#ifdef __EMSCRIPTEN__
+            wake();
+#endif
+            wait(freed_, seen);
+        }
         producer_waiting_.store(0);
     }
     const Header h{type, bytes, arg0, arg1};
@@ -226,6 +256,12 @@ void Ring::post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *d
 #endif
     if (bytes) std::memcpy(at + sizeof h, data, bytes);
     head_.store(head + need, std::memory_order_release);
+#ifdef __EMSCRIPTEN__
+    // Publish each packet for an active renderer. A sleeping renderer only
+    // needs one wake per 256 KiB of consecutive GIF traffic. Control packets
+    // (including downloads and presents) always flush the pending wake.
+    if (g_batch_render_wakes && this == &g_render && defer_render_wake(type, start, head + need)) return;
+#endif
     const auto previous = posted_.fetch_add(1);
     // Only the first publication after the observed counter needs to wake
     // this wait. A late publisher must never disarm a subsequent wait.

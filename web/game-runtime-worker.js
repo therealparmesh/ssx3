@@ -131,6 +131,9 @@ if (self.name !== 'em-pthread') self.addEventListener('message', async function 
     stateUrl: config.stateUrl, fastBoot: config.fastBoot, fullEffects: config.fullEffects,
     noCard: config.noCard, noSurface: false, presentCopy: !!producer, bufferedSurface: !producer,
     prepareCopyFrames: !!producer,
+    // Chromium frequently drains the graphics queue mid-frame. Coalesce
+    // packet wakes there. Firefox rarely waits for individual packets.
+    batchRenderWakes: chromium && !!producer,
     yieldForBufferedFrames: true, stagedUploads: config.stagedUploads,
     print: text => host.event('log', text), printErr: text => host.event('log', text),
     setStatus: text => host.event('status', text),
