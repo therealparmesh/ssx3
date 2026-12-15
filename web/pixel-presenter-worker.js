@@ -170,7 +170,12 @@ importScripts('./frame-clock.js');
             uploadViews[message.id] = undefined;
           }
         }
-        schedulePreparation();
+        // The first publication after an empty refresh has a short window.
+        // Its message is already a task outside the display callback.
+        if (missedStamp && !paused && !prepared) {
+          cancelPreparation();
+          prepareNext();
+        } else schedulePreparation();
       } else if (message?.type === 'pause') {
         paused = !!message.value; clock?.reset();
         cancelBackup(); missedStamp = coveredUntil = nextStamp = 0;
@@ -196,7 +201,7 @@ importScripts('./frame-clock.js');
   const interval = 1000 / 60;
   let backup = null, missedStamp = 0, nextStamp = 0, lastSubmit = 0, coveredUntil = 0;
   function cancelBackup() {
-    if (backup !== null && typeof backup !== "function") clearTimeout(backup);
+    if (backup !== null) clearTimeout(backup);
     backup = null;
   }
   function armBackup() {
@@ -216,11 +221,9 @@ importScripts('./frame-clock.js');
         submitFrame(nextStamp);
       } catch (error) { failure(error); }
     };
-    if (scope.scheduler?.postTask) {
-      backup = cover;
-      scope.scheduler.postTask(() => { if (backup === cover) cover(); },
-        { priority: 'user-blocking', delay }).catch(failure);
-    } else backup = setTimeout(cover, delay);
+    // Most deadlines are met by the display callback. Cancel the timer
+    // there instead of running a redundant high-priority task every frame.
+    backup = setTimeout(cover, delay);
   }
   function submitFrame(stamp) {
     const uploaded = prepared !== null;

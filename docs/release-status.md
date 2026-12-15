@@ -2,9 +2,9 @@
 
 ## Readiness and known failures
 
-Publication remains on hold. The two-thread tests missed three deadlines
-and four-thread Firefox missed one during loading. The longest gap was
-64.97 ms in two-thread Chromium. All six runs passed the audio checks.
+Publication remains on hold. Five of six local runs passed. Two consecutive
+two-thread Chromium submissions took 26.44 and 25.33 ms between draws,
+above the 25 ms release limit. All six runs passed audio checks.
 Mac-specific qualification is out of scope.
 
 The iPhone 14 Firefox report of slow play and tab restarts with touch controls is
@@ -31,6 +31,34 @@ The compact pack is 2,107,113,488 bytes. Opening movies and padding were removed
 all 157 retained files matched their input checksums. Game data and generated
 game binaries stay private. The site retains authentication and its
 non-affiliation notice; that notice does not grant rights to game assets.
+
+## Presenter timer cancellation on December 15
+
+The local presenter cancels each unused backup when the real refresh arrives.
+It also handles the first frame after an empty refresh directly in its message
+handler, keeping the six-millisecond recovery window. The regression test
+checks delivery before any extra timer runs, pause cancellation and frame order.
+The runtime, audio worklet and data files are unchanged.
+
+| Browser and course | CPUs | Seconds | Submissions/s | p99 gap | Max gap | Over 25 ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Chromium Snow Jam | 0,1 | 90 | 59.979 | 19.27 ms | 26.44 ms | 2 |
+| Firefox Snow Jam | 0,1 | 90 | 59.989 | 19.84 ms | 24.20 ms | 0 |
+| Firefox Happiness | 0,1 | 90 | 60.000 | 20.14 ms | 24.78 ms | 0 |
+| Firefox Metro-City | 0,1,8,9 | 90 | 60.000 | 17.64 ms | 20.38 ms | 0 |
+| Chromium Snow Jam | 0,1,8,9 | 120 | 59.999 | 18.51 ms | 20.51 ms | 0 |
+| Firefox Snow Jam | 0,1,8,9 | 120 | 60.000 | 17.52 ms | 22.60 ms | 0 |
+
+The two late draws occurred at 18.61 and 18.63 seconds with one image at
+each sampled refresh. The first callback arrived 10.75 ms late. These are
+GPU submission times and cannot establish physical display cadence.
+Two alternatives allowing a deferred refresh to release the last image
+were discarded. The first had seven two-thread misses. The Chromium-only
+variant had two two-thread misses and one four-thread miss.
+
+All 302 clock checks passed. Firefox loopback matched 18,720,768 stereo
+frames exactly. Chromium measurement ended at the worklet. There were no
+underruns, clipping, frame replacements, failed reads or Wasm heap growth.
 
 ## Audio worklet on December 15
 
