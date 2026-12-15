@@ -3,7 +3,7 @@
 // owning queue. Buffers created before installation keep their native path.
 (function(root) {
   'use strict';
-  function install(scope = globalThis, onFailure = () => {}) {
+  function install(scope = globalThis, onFailure = () => {}, firstPollMs = 1) {
     const device = scope.GPUDevice.prototype, buffer = scope.GPUBuffer.prototype;
     const createBuffer = device.createBuffer, mapAsync = buffer.mapAsync;
     const owners = new WeakMap(), queues = new Map();
@@ -38,7 +38,9 @@
       let state = queues.get(queue);
       if (!state) { state = { pending: 0, timer: null }; queues.set(queue, state); }
       ++state.pending;
-      schedule(queue, state, 1);
+      // Give larger command batches time to complete before the first
+      // progress submission. Outstanding reads share the original deadline.
+      schedule(queue, state, firstPollMs);
       return result.finally(() => {
         if (--state.pending || queues.get(queue) !== state) return;
         if (state.timer !== null) { scope.clearTimeout(state.timer); timers.delete(state.timer); }

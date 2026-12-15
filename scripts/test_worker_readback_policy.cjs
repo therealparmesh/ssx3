@@ -7,10 +7,11 @@ const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../web/game-runtime-worker.js'), 'utf8');
 async function exercise(userAgent, splitPresenter, expected, failProducer = false, assetUrls) {
   let initialize, methods, producerUrl, installs = 0, closes = 0, fatals = 0, terminated = 0;
-  let imported = false;
+  let imported = false, firstPoll;
+  const firefoxPresenter = splitPresenter && /Firefox\//.test(userAgent);
   const scope = {
     navigator: userAgent === undefined ? undefined : { userAgent },
-    URL, Float64Array, clearInterval, Response, WebAssembly, OffscreenCanvas: class {},
+    ENV: {}, URL, Float64Array, clearInterval, Response, WebAssembly, OffscreenCanvas: class {},
     importScripts(url) {
       if (!url.endsWith('/ps2web.js')) return;
       assert.equal(scope.PThread.unusedWorkers.length, 0);
@@ -26,7 +27,7 @@ async function exercise(userAgent, splitPresenter, expected, failProducer = fals
       },
     },
     ps2ReadbackProgress: {
-      install() { ++installs; return { close() { ++closes; } }; },
+      install(worker, failure, delay) { firstPoll = delay; ++installs; return { close() { ++closes; } }; },
     },
     ps2PixelProducer: {
       create(options) {
@@ -50,10 +51,11 @@ async function exercise(userAgent, splitPresenter, expected, failProducer = fals
     closed: false, close() { this.closed = true; },
   })) : undefined;
   await initialize({ data: { type: 'init', session: 'fixture', config: {
-    splitPresenter, threadPorts, runtimeUrl: 'https://example.test/releases/player/ps2web.js',
+    splitPresenter, threadPorts, noCard: true, runtimeUrl: 'https://example.test/releases/player/ps2web.js',
     assetBase: 'https://example.test/releases/player/', assetUrls,
   } } });
   assert.equal(installs, expected, `Incorrect polling setup for ${userAgent}`);
+  if (expected) assert.equal(firstPoll, firefoxPresenter ? 3 : 1, 'Unexpected GPU polling delay');
   if (failProducer) {
     assert.equal(scope.Module.failed, true);
     assert.equal(fatals, 1);
@@ -61,6 +63,9 @@ async function exercise(userAgent, splitPresenter, expected, failProducer = fals
   } else {
     if (splitPresenter) assert.equal(producerUrl, new URL(assetUrls?.['pixel-presenter-worker.js'] || 'pixel-presenter-worker.js', 'https://example.test/releases/player/').href);
     assert(imported);
+    scope.Module.preRun[0]();
+    assert.equal(scope.ENV.PS2_GPU_SUBMIT_COMMANDS, firefoxPresenter ? '64' : undefined,
+      'Only Firefox split presentation should use larger command batches');
     assert.equal(fatals, 0);
     assert.equal(scope.PThread.unusedWorkers.length, /Firefox\//.test(userAgent) ? 2 : 0);
     if (threadPorts) {

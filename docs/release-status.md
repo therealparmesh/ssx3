@@ -2,10 +2,9 @@
 
 ## Readiness and known failures
 
-Firefox and Chromium passed local 90-second race checks on two cores with
-four hardware threads. With only two threads Chromium passed and Firefox
-missed four 25 ms deadlines. Publication remains on hold. Mac-specific
-qualification is out of scope.
+Publication remains on hold. Both browsers missed the 25 ms deadline on
+two hardware threads in the latest runs. Firefox passed on Metro-City with
+four threads. Mac-specific qualification is out of scope.
 
 The iPhone 14 Firefox report of slow play and tab restarts with touch controls is
 unverified. Physical phone testing was waived. Keyboard and virtual-controller
@@ -31,6 +30,37 @@ The compact pack is 2,107,113,488 bytes. Opening movies and padding were removed
 all 157 retained files matched their input checksums. Game data and generated
 game binaries stay private. The site retains authentication and its
 non-affiliation notice; that notice does not grant rights to game assets.
+
+## Firefox GPU submissions on December 14
+
+Firefox split presentation submits pending work at a 64-command threshold
+and waits 3 ms before the first readback progress check. Subsequent checks
+remain 4 ms apart. Other paths keep their previous settings. The Wasm and
+presenter files are unchanged from the sessions below.
+
+In instrumented 90-second Snow Jam runs on CPUs 0,1, the game worker made
+29,127 nonempty and 12,244 empty submissions, down from 54,271 and 12,946.
+The routes used automated input and varied slightly in frames and workload.
+Changing only the delay or only the batch size still missed three deadlines
+each. The combined probe missed one at 25.24 ms. These counts exclude the
+separate display worker.
+
+The following 90-second Linux runs used the normal timing harness without
+the extra game-worker submission counters.
+
+| Browser and course | CPUs | Submissions/s | p99 gap | Max gap | Over 25 ms | Sync |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Firefox Snow Jam | 0,1 | 60.000 | 20.14 ms | 26.78 ms | 2 | 45/45 |
+| Firefox Happiness | 0,1 | 60.000 | 21.56 ms | 26.58 ms | 3 | 45/45 |
+| Firefox Metro-City | 0,1,8,9 | 60.000 | 18.58 ms | 20.56 ms | 0 | 45/45 |
+| Chromium Snow Jam | 0,1 | 59.957 | 19.44 ms | 43.34 ms | 3 | 46/46 |
+
+All Firefox misses occurred within the first 13 seconds. All four runs
+recorded zero underruns, clipping, replacements or disc errors. Firefox
+loopback matched 12,960,768 stereo frames exactly. Chromium audio coverage
+ends at the worklet. Chromium missed three deadlines despite passing an
+earlier run with the same graphics settings. A separate Chromium trial at
+64 commands still had a 40.14 ms gap, so the change remains Firefox-only.
 
 ## Presentation deadlines on December 14
 

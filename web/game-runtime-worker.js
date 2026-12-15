@@ -108,12 +108,13 @@ if (self.name !== 'em-pthread') self.addEventListener('message', async function 
   }, { onNotifyError: failure });
   self.addEventListener('unhandledrejection', event => { event.preventDefault(); failure(event.reason); });
   const chromium = /(?:Chrom(?:e|ium)|Edg)\//.test(self.navigator?.userAgent || '');
+  const firefoxPresenter = config.splitPresenter && /Firefox\//.test(self.navigator?.userAgent || '');
   if (config.splitPresenter) {
     try {
       importScripts('./pixel-producer.js', './readback-progress.js');
       // Chromium progresses READ mappings without extra empty submissions.
       // Keep the polling workaround for engines that need it, including Firefox.
-      if (!chromium) readbackProgress = ps2ReadbackProgress.install(self, failure);
+      if (!chromium) readbackProgress = ps2ReadbackProgress.install(self, failure, firefoxPresenter ? 3 : 1);
       producer = ps2PixelProducer.create({ canvas: config.canvas, port: config.presenterPort,
         primeFrames: 3, slotBytes: 4,
         url: assetUrl('pixel-presenter-worker.js'), lowPower: config.lowPower,
@@ -145,6 +146,9 @@ if (self.name !== 'em-pthread') self.addEventListener('message', async function 
     onPresent() { ++shown; },
     onFrame() {},
     preRun: [() => {
+      // Amortize Firefox GPU process traffic across more commands.
+      // The display copy still flushes the last partial batch each frame.
+      if (firefoxPresenter) ENV.PS2_GPU_SUBMIT_COMMANDS = '64';
       ENV.PS2_SCALE = config.scale;
       ENV.PS2_GPU_TIMESTAMPS = config.debug ? '1' : '0';
       if (config.lowPower) ENV.PS2_GPU_LOW_POWER = '1';

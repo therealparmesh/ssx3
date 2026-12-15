@@ -18,7 +18,9 @@ const read=(device,job,...args)=>device.createBuffer({job}).mapAsync(1,...args);
   const control=install(f.scope),device=await new f.scope.GPUAdapter().requestDevice();
   const a=deferred(),b=deferred(),pa=read(device,a),pb=read(device,b);
   assert.equal(control.pendingTimers,1,'READ mappings on one device must share a progress timer');assert.equal(f.timers.size,1);
+  assert.equal(f.timers.values().next().value.ms,1,'Default first poll remains unchanged');
   f.tick();assert.deepEqual(f.submitted,[{device:device.id,count:0}]);assert.equal(control.pendingTimers,1);
+  assert.equal(f.timers.values().next().value.ms,4);
   a.resolve();await pa;assert.equal(control.pendingTimers,1,'One completed map must not retire another map');
   const late=f.timers.values().next().value.fn;control.close();control.close();late();assert.equal(f.timers.size,0);assert.equal(control.pendingTimers,0);
   assert.equal(f.scope.GPUBuffer.prototype.mapAsync,original);assert.equal(f.scope.GPUDevice.prototype.createBuffer,originalCreate);b.resolve();await pb;
@@ -36,6 +38,16 @@ const read=(device,job,...args)=>device.createBuffer({job}).mapAsync(1,...args);
   const w=fixture(),writeControl=install(w.scope),wd=await new w.scope.GPUAdapter().requestDevice(),write=deferred(),writeBuffer=wd.createBuffer({job:write}),writePromise=writeBuffer.mapAsync(2,4,8);
   assert.equal(writePromise,write.promise,'Upload maps retain their original promise');assert.deepEqual(writeBuffer.args,[2,4,8]);assert.equal(writeControl.pendingTimers,0);assert.deepEqual(w.submitted,[]);write.resolve();await writePromise;
   const rp=deferred(),up=deferred(),readPromise=read(wd,rp),uploadPromise=wd.createBuffer({job:up}).mapAsync(2);assert.equal(writeControl.pendingTimers,1);assert.equal(uploadPromise,up.promise);up.resolve();await uploadPromise;assert.equal(writeControl.pendingTimers,1);rp.resolve();await readPromise;assert.equal(writeControl.pendingTimers,0);writeControl.close();
+
+  const delayed=fixture(),delayedControl=install(delayed.scope,assert.fail,3);
+  const gpu=await new delayed.scope.GPUAdapter().requestDevice();
+  const request=deferred(),delayedRead=read(gpu,request);
+  assert.equal(delayed.timers.values().next().value.ms,3);
+  delayed.tick();
+  assert.equal(delayed.timers.values().next().value.ms,4,'Only the initial delay changes');
+  request.resolve();await delayedRead;
+  assert.equal(delayedControl.pendingTimers,0);
+  delayedControl.close();
 
   const stale=fixture(),staleControl=install(stale.scope),sd=await new stale.scope.GPUAdapter().requestDevice(),old=deferred(),oldPromise=read(sd,old),oldTimer=stale.timers.values().next().value.fn;
   old.resolve();await oldPromise;const fresh=deferred(),freshPromise=read(sd,fresh);oldTimer();assert.deepEqual(stale.submitted,[],'A retired poll must not submit or disturb a newer map');assert.equal(staleControl.pendingTimers,1);stale.tick();fresh.resolve();await freshPromise;staleControl.close();
