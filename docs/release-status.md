@@ -2,10 +2,10 @@
 
 ## Readiness and known failures
 
-Publication remains on hold. All three four-thread runs passed. Two-thread
-Firefox missed one deadline on Happiness at 37.52 ms in the six-run set.
-A separate two-thread Chromium run with the same presenter missed two
-deadlines, reaching 49.46 ms.
+Publication remains on hold. Five of six timing runs passed. Two-thread
+Firefox on Happiness had a 28.12 ms gap. Both browsers recovered from
+a controlled loss of the display device during a race. Recovery from a
+simultaneous loss of the game's compute device remains unsupported.
 All Firefox loopbacks matched in the six-run set. The earlier intermittent
 512-frame shift remains unexplained.
 Mac-specific qualification is out of scope.
@@ -34,6 +34,53 @@ The compact pack is 2,107,113,488 bytes. Opening movies and padding were removed
 all 157 retained files matched their input checksums. Game data and generated
 game binaries stay private. The site retains authentication and its
 non-affiliation notice; that notice does not grant rights to game assets.
+
+## Display device recovery on December 15
+
+The presenter makes one replacement attempt per session with a five-second
+timeout. It retains the shared queue and reuploads any pinned frame before
+resuming. The game and audio workers stay alive. Shutdown cancels recovery.
+Another loss or an unavailable adapter triggers the existing failure path.
+The original cause of Chromium's device loss remains unknown.
+
+Destroying the display device in the browser fixture exercised a new device
+and a pixel comparison, followed by a second loss to check the failure path.
+Separate game tests forced loss at about 1,800 displayed frames. Chromium
+and Firefox continued beyond 2,000 frames and passed 31 simulated controller
+checks each. During 45-second two-thread Happiness tests, the display
+device was destroyed after submission 900. The next submission arrived
+15.76 ms later in Chromium and 17.14 ms later in Firefox. Other gaps
+exceeded 25 ms once in Chromium and three times in Firefox. Both races
+continued without audio underruns or replaced frames.
+
+Firefox now rounds its backup delay to the nearest timer tick after adding
+the half-millisecond grace period. At an on-time 60 Hz refresh the timer
+targets 17 ms instead of 18 ms. These runs had no induced device loss.
+
+| Browser and course | CPUs | Seconds | Submissions/s | p99 gap | Max gap | Over 25 ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Chromium Snow Jam | 0,1 | 90 | 59.990 | 19.18 ms | 24.78 ms | 0 |
+| Firefox Snow Jam | 0,1 | 90 | 60.000 | 19.78 ms | 23.44 ms | 0 |
+| Firefox Happiness | 0,1 | 90 | 60.000 | 20.00 ms | 28.12 ms | 1 |
+| Firefox Metro-City | 0,1,8,9 | 90 | 60.000 | 18.58 ms | 20.00 ms | 0 |
+| Chromium Snow Jam | 0,1,8,9 | 120 | 59.999 | 18.81 ms | 20.09 ms | 0 |
+| Firefox Snow Jam | 0,1,8,9 | 120 | 60.000 | 18.54 ms | 21.12 ms | 0 |
+
+At 15.41 seconds on Happiness the refresh handler started 17.50 ms after
+the prior submission. Another 10.58 ms elapsed before the GPU call, which
+took 0.04 ms. The trace cannot distinguish browser scheduling from command
+preparation in that interval. Alternating textures and allocating the
+encoder earlier both failed timing and were discarded.
+
+All 302 clock checks passed. Firefox loopback matched 18,720,384 stereo
+frames. Chromium audio coverage ends at the worklet. There were no
+underruns, clipping, image replacements, read failures or heap growth.
+A separate instrumented 90-second two-thread Firefox Happiness run had
+a 23.26 ms maximum gap and exact audio. One texture write took 18.84 ms
+between draws. The maximum time inside canvas acquisition was 3.04 ms
+and the maximum submission call took 4.80 ms. This run did not reproduce
+the earlier stall. All 14 layout and touch checks and 34 native tests
+passed. The default local player and private deployment are unchanged.
 
 ## Recovery after two missed refreshes on December 15
 

@@ -26,12 +26,12 @@ importScripts('./frame-clock.js');
     prepareTimer = null;
   }
   function schedulePreparation() {
-    if (prepareUploads && !stopped && !paused && primed && !prepared && prepareTimer === null)
+    if (prepareUploads && !stopped && !recovering && !paused && primed && !prepared && prepareTimer === null)
       prepareTimer = setTimeout(prepareNext, 0);
   }
   function prepareNext() {
     prepareTimer = null;
-    if (stopped || paused || prepared) return;
+    if (stopped || recovering || paused || prepared) return;
     try {
       const frame = acquireFrame();
       if (!frame) return;
@@ -111,6 +111,69 @@ importScripts('./frame-clock.js');
       transport.start();
     } catch (error) { failure(error); }
   };
+  let powerPreference, recovering = false, retried = false, recoveryTimeout = null;
+  async function initializeGraphics() {
+    const adapter = await navigator.gpu.requestAdapter({ powerPreference });
+    if (stopped) return;
+    if (!adapter) throw new Error('No graphics adapter is available for presentation.');
+    const requestedDevice = await adapter.requestDevice();
+    if (stopped) { requestedDevice.destroy(); return; }
+    if (requestedDevice === device) throw new Error('The lost GPU device was returned again.');
+    device = requestedDevice;
+    let lost = false;
+    device.lost.then(info => {
+      lost = true;
+      if (stopped || requestedDevice !== device) return;
+      if (retried) {
+        failure(new Error('The graphics connection was lost. ' + info.message));
+        return;
+      }
+      restoreGraphics().catch(failure);
+    });
+    device.addEventListener('uncapturederror', event => {
+      if (requestedDevice === device && !lost) failure(event.error);
+    });
+    context = canvas.getContext('webgpu'); format = navigator.gpu.getPreferredCanvasFormat();
+    context.configure({ device, format, alphaMode: 'opaque' });
+    const shader = device.createShaderModule({ code: `
+      @group(0) @binding(0) var image: texture_2d<f32>;
+      @group(0) @binding(1) var filtering: sampler;
+      struct Vertex { @builtin(position) position: vec4f, @location(0) uv: vec2f };
+      @vertex fn vs(@builtin(vertex_index) index: u32) -> Vertex {
+        let uv = array<vec2f, 3>(vec2f(0, 0), vec2f(2, 0), vec2f(0, 2))[index];
+        var out: Vertex; out.uv = uv; out.position = vec4f(uv.x * 2 - 1, 1 - uv.y * 2, 0, 1); return out;
+      }
+      @fragment fn fs(vertex: Vertex) -> @location(0) vec4f {
+        return textureSample(image, filtering, vertex.uv);
+      }` });
+    pipeline = device.createRenderPipeline({ layout: 'auto', vertex: { module: shader, entryPoint: 'vs' },
+      fragment: { module: shader, entryPoint: 'fs', targets: [{ format }] }, primitive: { topology: 'triangle-list' } });
+    sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
+  }
+  async function restoreGraphics() {
+    // The canvas device is independent of the game's compute device. Keep
+    // the producer port, shared pixels and single refresh loop alive.
+    recovering = retried = true;
+    cancelBackup(); cancelPreparation();
+    extended = false; missedStamp = coveredUntil = nextStamp = lastSubmit = 0;
+    clock.reset();
+    context.unconfigure();
+    uploadBuffer = uploadSource = uploadDestination = texture = bundle = bundles[0] = undefined;
+    textureWidth = textureHeight = 0;
+    recoveryTimeout = setTimeout(() => failure(new Error('Graphics recovery timed out.')), 5000);
+    try {
+      await initializeGraphics();
+      if (stopped) return;
+      // A prepared frame still owns its shared slot. Recreate its upload
+      // before any draw can use the new device, even while paused.
+      if (prepared) upload(prepared);
+      recovering = false;
+      schedulePreparation();
+    } finally {
+      clearTimeout(recoveryTimeout);
+      recoveryTimeout = null;
+    }
+  }
   async function receive({ data: message }) {
     try {
       if (stopped) return;
@@ -129,30 +192,9 @@ importScripts('./frame-clock.js');
           return new Uint8Array(buffer);
         });
         clock = ps2webFrameClock();
-        const adapter = await navigator.gpu.requestAdapter({ powerPreference: message.lowPower ? 'low-power' : 'high-performance' });
+        powerPreference = message.lowPower ? 'low-power' : 'high-performance';
+        await initializeGraphics();
         if (stopped) return;
-        if (!adapter) throw new Error('No graphics adapter is available for presentation.');
-        const requestedDevice = await adapter.requestDevice();
-        if (stopped) { requestedDevice.destroy(); return; }
-        device = requestedDevice;
-        device.lost.then(info => failure(new Error('The graphics connection was lost. ' + info.message)));
-        device.addEventListener('uncapturederror', event => failure(event.error));
-        context = canvas.getContext('webgpu'); format = navigator.gpu.getPreferredCanvasFormat();
-        context.configure({ device, format, alphaMode: 'opaque' });
-        const shader = device.createShaderModule({ code: `
-          @group(0) @binding(0) var image: texture_2d<f32>;
-          @group(0) @binding(1) var filtering: sampler;
-          struct Vertex { @builtin(position) position: vec4f, @location(0) uv: vec2f };
-          @vertex fn vs(@builtin(vertex_index) index: u32) -> Vertex {
-            let uv = array<vec2f, 3>(vec2f(0, 0), vec2f(2, 0), vec2f(0, 2))[index];
-            var out: Vertex; out.uv = uv; out.position = vec4f(uv.x * 2 - 1, 1 - uv.y * 2, 0, 1); return out;
-          }
-          @fragment fn fs(vertex: Vertex) -> @location(0) vec4f {
-            return textureSample(image, filtering, vertex.uv);
-          }` });
-        pipeline = device.createRenderPipeline({ layout: 'auto', vertex: { module: shader, entryPoint: 'vs' },
-          fragment: { module: shader, entryPoint: 'fs', targets: [{ format }] }, primitive: { topology: 'triangle-list' } });
-        sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
         running = true; requestAnimationFrame(present);
         send({ type: 'ready', version: VERSION, notifyFrames: prepareUploads, wakeOnEmpty: true });
       } else if (message?.type === 'frame' && !stopped) {
@@ -190,6 +232,7 @@ importScripts('./frame-clock.js');
       } else if (message?.type === 'stop') {
         stopped = true; running = false; paused = true;
         cancelBackup(); cancelPreparation(); prepared = null;
+        if (recoveryTimeout !== null) clearTimeout(recoveryTimeout);
         uploadBuffer?.destroy(); texture?.destroy(); device?.destroy(); context?.unconfigure();
         if (transport !== scope) transport.close();
       }
@@ -215,7 +258,11 @@ importScripts('./frame-clock.js');
     // Allow more delivery time on the buffered upload path.
     const deadline = firefox ? Math.max(nextStamp + 0.5, lastSubmit + 12)
                              : Math.max(nextStamp + 2, lastSubmit + 14);
-    const delay = Math.max(0, Math.ceil(deadline - performance.now()));
+    // Round Firefox's half-millisecond grace to the nearest timer tick.
+    // This still targets the refresh or later without adding a second
+    // half-tick of latency before the browser can submit the draw.
+    const remaining = deadline - performance.now();
+    const delay = Math.max(0, firefox ? Math.round(remaining) : Math.ceil(remaining));
     const cover = () => {
       backup = null;
       // When the previous draw emptied the queue, a prepared image
@@ -269,7 +316,7 @@ importScripts('./frame-clock.js');
   function present(stamp) {
     if (stopped) return;
     try {
-      if (paused) clock.reset();
+      if (paused || recovering) clock.reset();
       else {
         if (pending.length >= primeFrames) primed = true;
         if (primed && clock.due(stamp)) {

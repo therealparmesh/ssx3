@@ -26,7 +26,7 @@ async function exercise(usePort){
  const gpuContext={configure(){},unconfigure(){++unconfigured},getCurrentTexture(){return{createView(){return{}}}}};
  const dimensions={width:64,height:32},canvasWrites=[];
  const canvas={get width(){return dimensions.width},set width(value){canvasWrites.push(['width',value]);dimensions.width=value},get height(){return dimensions.height},set height(value){canvasWrites.push(['height',value]);dimensions.height=value},getContext(){return gpuContext}};
- const sandbox={Uint8Array,Int32Array,Uint32Array,SharedArrayBuffer,Atomics:atomics,navigator:{gpu:{requestAdapter:async()=>({requestDevice:async()=>device}),getPreferredCanvasFormat:()=> 'bgra8unorm'}},GPUBufferUsage:{COPY_SRC:4,COPY_DST:8},GPUTextureUsage:{COPY_DST:1,TEXTURE_BINDING:2},requestAnimationFrame(fn){nextRaf=fn;return 1},addEventListener(){},postMessage(value){worker.emit(structuredClone(value))}};
+ const sandbox={setTimeout,clearTimeout,Uint8Array,Int32Array,Uint32Array,SharedArrayBuffer,Atomics:atomics,navigator:{gpu:{requestAdapter:async()=>({requestDevice:async()=>device}),getPreferredCanvasFormat:()=> 'bgra8unorm'}},GPUBufferUsage:{COPY_SRC:4,COPY_DST:8},GPUTextureUsage:{COPY_DST:1,TEXTURE_BINDING:2},requestAnimationFrame(fn){nextRaf=fn;return 1},addEventListener(){},postMessage(value){worker.emit(structuredClone(value))}};
  class Port {start(){this.started=true}close(){this.closed=true}postMessage(message){worker.emit(structuredClone(message))}}
  sandbox.MessagePort=Port;sandbox.self=sandbox;const context=vm.createContext(sandbox);sandbox.importScripts=()=>vm.runInContext(fs.readFileSync(temp+'/frame-clock.js','utf8'),context);
  vm.runInContext(fs.readFileSync(path.join(root,'web/pixel-presenter-worker.js'),'utf8'),context);
@@ -131,7 +131,9 @@ async function exercise(usePort){
  producer.resize(80,60);await deliver();assert.equal(canvasWrites.length,beforeWrites,'Duplicate resize must not reset the canvas');
  producer.resize(80,61);await deliver();assert.deepEqual(canvasWrites.slice(beforeWrites),[['height',61]],'Height-only resize must not reset width');
  producer.resize(81,61);await deliver();assert.deepEqual(canvasWrites.slice(beforeWrites+1),[['width',81]],'Width-only resize must not reset height');
- lose({message:'QA device loss'});await Promise.resolve();await Promise.resolve();assert.equal(failures.length,1);const before=uploads.length;tick();assert.equal(uploads.length,before);producer.close();assert.equal(worker.terminated,1);
+ sandbox.navigator.gpu.requestAdapter=async()=>null;
+ lose({message:'QA device loss'});await new Promise(setImmediate);
+ assert.equal(failures.length,1);assert.match(failures[0],/No graphics adapter/);const before=uploads.length;tick();assert.equal(uploads.length,before);producer.close();assert.equal(worker.terminated,1);
 }
 async function exerciseInitializationStop(phase){
  let adapterResolve,deviceResolve,deviceCalls=0,destroyed=0,configured=0,rafs=0,closed=0;const messages=[];

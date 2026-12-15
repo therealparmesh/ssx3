@@ -38,6 +38,8 @@ window.releaseHeldFrames=()=>{
   for(const message of heldFrames.splice(0))postFrame(message);
 };
 window.fixtureWorker=new Worker('/fixture-worker.js');
+window.deviceCount=0;
+fixtureWorker.addEventListener('message',e=>{if(e.data?.qaDevice)++window.deviceCount});
 fixtureWorker.addEventListener('error',e=>{window.workerError=e.message});
 fixtureWorker.postMessage({type:'connect',port:link.port2},[link.port2]);
 window.producer=ps2PixelProducer.create({canvas:canvas.transferControlToOffscreen(),port:link.port1,slotBytes:4,onPresent:()=>++shown,onFailure:e=>failures.push(e.message)});
@@ -47,7 +49,7 @@ const rgb=solid||[(x*13+y*7)%256,(x*3+y*19)%256,(x*23+y*5)%256];bytes.set([...rg
 </script>`;
 const worker = `const stats={bufferWrites:0,textureWrites:0,bufferCopies:0};
 const request=GPUAdapter.prototype.requestDevice,writeBuffer=GPUQueue.prototype.writeBuffer,writeTexture=GPUQueue.prototype.writeTexture,copy=GPUCommandEncoder.prototype.copyBufferToTexture;
-GPUAdapter.prototype.requestDevice=async function(...args){const device=await request.apply(this,args);self.fixtureDevice=device;return device};
+GPUAdapter.prototype.requestDevice=async function(...args){const device=await request.apply(this,args);self.fixtureDevice=device;self.postMessage({qaDevice:true});return device};
 GPUQueue.prototype.writeBuffer=function(...args){++stats.bufferWrites;return writeBuffer.apply(this,args)};
 GPUQueue.prototype.writeTexture=function(...args){++stats.textureWrites;return writeTexture.apply(this,args)};
 GPUCommandEncoder.prototype.copyBufferToTexture=function(...args){++stats.bufferCopies;return copy.apply(this,args)};
@@ -182,7 +184,14 @@ async function verify(page, label, frame, width = 129, height = 97) {
   assert.equal(stats.bufferCopies, stats.bufferWrites, 'Each staged frame must encode its texture copy');
   assert.deepEqual(await page.evaluate(() => failures), []); assert.deepEqual(errors, []);
   await page.evaluate(() => fixtureWorker.postMessage({ qa: 'destroy' }));
+  await page.waitForFunction(() => deviceCount === 2 || failures.length, { timeout: 10000 });
+  assert.deepEqual(await page.evaluate(() => failures), []);
+  await publish(first); await waitShown(15);
+  await verify(page, 'device-replacement', first, 161, 91);
+  assert.equal(await page.evaluate(() => producer.free.length), 3);
+  await page.evaluate(() => fixtureWorker.postMessage({ qa: 'destroy' }));
   await page.waitForFunction(() => failures.length === 1, { timeout: 10000 });
+  assert.equal(await page.evaluate(() => deviceCount), 2);
   const frozen = await page.evaluate(() => shown); await sleep(100); assert.equal(await page.evaluate(() => shown), frozen);
   assert.equal(await page.evaluate(() => window.workerError || null), null); assert.deepEqual(errors, []);
   await page.evaluate(() => { producer.close(); fixtureWorker.terminate(); });

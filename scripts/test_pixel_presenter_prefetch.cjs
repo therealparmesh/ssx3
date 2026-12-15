@@ -65,6 +65,38 @@ async function exercise(usePort){
  tick();assert.equal(uploads.at(-1).first,71);assert.equal(sandbox.ps2PixelPresenter.shown,heldStart+1);
  runTimers();assert.equal(uploads.at(-1).first,72);assert.equal(sandbox.ps2PixelPresenter.shown,heldStart+1,'Preparation must not present the next image');
  assert.equal(sandbox.ps2PixelPresenter.pendingFrames.length,1);const held=Array.from({length:3},(_,id)=>id).find(id=>Atomics.load(state,id*(state.length/3))===2);assert.notEqual(held,undefined);assert.equal(producer.free.length,2);
+ if(['recover','stop-recovery','timeout'].includes(usePort)){
+  let supply, loseReplacement, disposed=0;
+  const replacement={...device,lost:new Promise(resolve=>loseReplacement=resolve),destroy(){++disposed}};
+  sandbox.navigator.gpu.requestAdapter=async()=>({requestDevice:()=>new Promise(resolve=>supply=resolve)});
+  producer.pause(true);await deliver();
+  const before=uploads.length;
+  lose({message:'Interrupted display'});await new Promise(setImmediate);
+  tick();assert.equal(uploads.length,before);
+  assert.equal(timers.size,1,'Only the recovery timeout may remain');
+  if(usePort==='stop-recovery')await receive({data:{type:'stop'}});
+  if(usePort==='timeout')runTimers();
+  supply(replacement);await new Promise(setImmediate);
+  assert.equal(timers.size,0);
+  if(usePort!=='recover'){
+   assert.equal(disposed,1,'A late replacement must be destroyed');
+   assert.equal(uploads.length,before);
+   if(usePort==='timeout')assert.match(failures[0],/timed out/);
+   else assert.deepEqual(failures,[]);
+   producer.close();return;
+  }
+  assert.equal(uploads.length,before+1);
+  assert.equal(uploads.at(-1).first,72,'Re-upload the pinned pixels on the replacement device');
+  assert.equal(producer.free.length,2);
+  tick();assert.equal(sandbox.ps2PixelPresenter.shown,heldStart+1,'Recovery cannot unpause');
+  producer.pause(false);await deliver();tick();
+  assert.equal(sandbox.ps2PixelPresenter.shown,heldStart+2);
+  assert.equal(producer.free.length,3);
+  assert.deepEqual(failures,[]);
+  loseReplacement({message:'Repeated loss'});await new Promise(setImmediate);
+  assert.equal(failures.length,1);assert.match(failures[0],/Repeated loss/);
+  producer.close();return;
+ }
  producer.publish(new Uint8Array(64*4).fill(73),64,1,false);await deliver();const beforePreparedDraw=uploads.length;tick();assert.equal(uploads.length,beforePreparedDraw,'A prepared frame must not upload again in RAF');assert.equal(sandbox.ps2PixelPresenter.shown,heldStart+2);
  runTimers();assert.equal(uploads.at(-1).first,73);producer.pause(true);await deliver();tick();assert.equal(sandbox.ps2PixelPresenter.shown,heldStart+2);producer.pause(false);await deliver();tick();assert.equal(sandbox.ps2PixelPresenter.shown,heldStart+3);assert.equal(producer.free.length,3);
  if(usePort==='stop-prepared'||usePort==='prepare-failure') {
@@ -79,7 +111,8 @@ async function exercise(usePort){
   }
   const count=uploads.length;tick();runTimers();assert.equal(uploads.length,count);assert.equal(sandbox.ps2PixelPresenter.running,false);producer.close();return;
  }
- lose({message:'QA device loss'});await Promise.resolve();await Promise.resolve();assert.equal(failures.length,1);const before=uploads.length;tick();assert.equal(uploads.length,before);producer.close();assert.equal(worker.terminated,1);
+ lose({message:'QA device loss'});await new Promise(setImmediate);
+ assert.equal(failures.length,1);assert.match(failures[0],/lost GPU device/);const before=uploads.length;tick();assert.equal(uploads.length,before);producer.close();assert.equal(worker.terminated,1);
 }
 async function exerciseInitializationStop(phase){
  let adapterResolve,deviceResolve,deviceCalls=0,destroyed=0,configured=0,rafs=0,closed=0;const messages=[];
@@ -100,6 +133,6 @@ async function exerciseInitializationStop(phase){
 }
 (async()=>{
  for(const phase of ['adapter','device'])await exerciseInitializationStop(phase);
- for(const mode of [false,true,'stop','stop-active','stop-prepared','prepare-failure'])await exercise(mode);
+ for(const mode of [false,true,'stop','stop-active','stop-prepared','prepare-failure','recover','stop-recovery','timeout'])await exercise(mode);
  console.log('PASS: Firefox preparation, worker/port transport, pixel ownership, upload order, resource cleanup, initialization cancellation, pause, resize and device loss');
 })().catch(error=>{console.error(error);process.exitCode=1}).finally(()=>fs.rmSync(temp,{recursive:true,force:true}));

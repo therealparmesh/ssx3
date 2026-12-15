@@ -176,8 +176,11 @@ async function exercise(firefox, hasScheduler=false){
    for(let i=1;i<=3;i++)await publish(start+i);
    tick();
    const origin=stamp;
-   if(firefox)assert([...timers.values()].some(t=>t.due>stamp+10),
-    'Start the deadline before Firefox runs the upload task');
+   if(firefox){
+    const deadlines=[...timers.values()].filter(t=>t.due>stamp+10);
+    assert.equal(deadlines.length,1,'Arm Firefox before running the upload task');
+    assert.equal(deadlines[0].due,stamp+17,'Allow the 60 Hz refresh without rounding the backup up to 18 ms');
+   }
    prepare();
    await publish(start+4);
    stamp=origin+19.1;prepare();prepare();
