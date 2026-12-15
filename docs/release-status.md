@@ -3,7 +3,7 @@
 ## Readiness and known failures
 
 Publication remains on hold. The local player passed all three four-thread
-runs below. The three two-thread runs still missed six deadlines in total.
+runs below. The three two-thread runs still missed five deadlines in total.
 Mac-specific qualification is out of scope.
 
 The iPhone 14 Firefox report of slow play and tab restarts with touch controls is
@@ -30,6 +30,36 @@ The compact pack is 2,107,113,488 bytes. Opening movies and padding were removed
 all 157 retained files matched their input checksums. Game data and generated
 game binaries stay private. The site retains authentication and its
 non-affiliation notice; that notice does not grant rights to game assets.
+
+## WebGPU page ranges on December 14
+
+Local Wasm SHA-256 `0acf1c0653b8c3766a5fe35d6ebf6e3ebf6e021b5364efb3428fc5c8f3c19a66`.
+The renderer uses shifts for page coordinates and reuses framebuffer and
+depth bounds across snapshot and write tracking. The old and new bounds
+matched for 2,097,152 rectangles across all 64 format codes. A Wasm
+microbenchmark of 100 passes over 32,768 mixed rectangles took 22.6–23.1 ms,
+down from 28–29 ms. The binary shrank by 417 bytes. Both browsers passed
+all 11 GPU checks.
+
+| Browser and course | CPUs | Seconds | Submissions/s | p99 gap | Max gap | Over 25 ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Chromium Snow Jam | 0,1 | 90 | 59.964 | 19.06 ms | 46.18 ms | 2 |
+| Firefox Snow Jam | 0,1 | 90 | 59.989 | 20.02 ms | 27.02 ms | 2 |
+| Firefox Happiness | 0,1 | 90 | 59.987 | 19.64 ms | 32.02 ms | 1 |
+| Firefox Metro-City | 0,1,8,9 | 90 | 60.000 | 18.30 ms | 21.18 ms | 0 |
+| Chromium Snow Jam | 0,1,8,9 | 120 | 59.997 | 19.11 ms | 21.19 ms | 0 |
+| Firefox Snow Jam | 0,1,8,9 | 120 | 60.000 | 18.18 ms | 19.82 ms | 0 |
+
+The browser tests measure GPU submissions. Actual display timing can differ.
+All 302 audio clock checks passed. Firefox loopback matched 18,720,768
+stereo frames exactly. Chromium coverage ended at the worklet. There were
+no underruns, clipping, frame replacements, failed reads or heap growth.
+
+Four of the five late draws had three images at the last sampled refresh.
+Two Firefox submissions took 8.00 and 10.16 ms inside GPUQueue.submit.
+The longest Chromium gap followed a timer recovery. A second recovery
+after a full refill passed a timing replay but never fired in the three
+two-thread races. Those runs missed eight deadlines. The change was discarded.
 
 ## Recovery after an empty refresh on December 14
 

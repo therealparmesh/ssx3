@@ -297,7 +297,7 @@ struct Batch {
     std::uint32_t fbp = 0, fbw = 0, fpsm = 0, zbp = 0, zpsm = 0;
     bool zte = false, zwrite = false;
     std::uint32_t texflushes = 0;
-    int rx0 = 0, ry0 = 0, rx1 = -2, ry1 = -2;
+    int rx1 = -2, ry1 = -2;
     Range fb_range, z_range;
 } g_batch;
 
@@ -361,25 +361,37 @@ void submit_copy(WGPUBuffer source, WGPUBuffer target, std::uint64_t bytes, std:
     wgpuCommandEncoderRelease(enc);
 }
 
-void page_size(std::uint32_t psm, std::uint32_t &pw, std::uint32_t &ph) {
-    switch (psm) {
-    case PSMCT16: case PSMCT16S: case PSMZ16: case PSMZ16S: pw = 64; ph = 64; break;
-    case PSMT8: pw = 128; ph = 64; break;
-    case PSMT4: pw = 128; ph = 128; break;
-    default: pw = 64; ph = 32; break;
-    }
+struct PageLayout {
+    std::uint8_t x_shift, y_shift;
+};
+
+PageLayout page_layout(std::uint32_t psm) {
+    static constexpr auto layouts = [] {
+        std::array<PageLayout, 64> table{};
+        table.fill({6, 5});
+        for (auto format : {PSMCT16, PSMCT16S, PSMZ16, PSMZ16S}) table[format] = {6, 6};
+        table[PSMT8] = {7, 6};
+        table[PSMT4] = {7, 7};
+        return table;
+    }();
+    return psm < layouts.size() ? layouts[psm] : PageLayout{6, 5};
 }
 
-Range region(std::uint32_t bp, std::uint32_t bw, std::uint32_t psm, int x0, int y0, int x1, int y1) {
-    std::uint32_t pw, ph;
-    page_size(psm, pw, ph);
-    const std::uint64_t per_row = std::max<std::uint32_t>(1, bw * 64 / pw);
+Range pages(std::uint32_t bp, std::uint32_t bw, std::uint32_t psm, int x0, int y0, int x1, int y1) {
+    const auto [xs, ys] = page_layout(psm);
+    const std::uint64_t per_row = std::max(1u, (bw * 64) >> xs);
     const auto page = [&](int x, int y) {
-        return static_cast<std::uint64_t>(bp) * 256 + (static_cast<std::uint64_t>(std::max(x, 0)) / pw + static_cast<std::uint64_t>(std::max(y, 0)) / ph * per_row) * 8192;
+        const auto column = std::max(x, 0) >> xs;
+        const auto row = std::max(y, 0) >> ys;
+        return static_cast<std::uint64_t>(bp) * 256 + (column + row * per_row) * 8192;
     };
-    Range r;
-    r.add(std::min(page(x0, y0), static_cast<std::uint64_t>(bp) * 256), page(x1, y1) + 8192);
-    return r;
+    return {page(x0, y0), page(x1, y1) + 8192};
+}
+
+// Hazard checks conservatively cover everything from the buffer base
+// through the last page. Moving the lower corner cannot change that range.
+Range region(std::uint32_t bp, std::uint32_t bw, std::uint32_t psm, int x1, int y1) {
+    return pages(bp, bw, psm, 0, 0, x1, y1);
 }
 
 std::uint32_t z_max(std::uint32_t psm) {
@@ -606,19 +618,7 @@ Range read_range(const std::uint32_t *rec, const std::uint32_t *setup, const Ran
     const int v0 = static_cast<int>(std::floor(std::min(uv[1], uv[4]) / 16.0f)) - 1, v1 = static_cast<int>(std::ceil(std::max(uv[1], uv[4]) / 16.0f)) + 1;
     const int tw = std::max(1 << (setup[15] & 0xFFu), static_cast<int>(setup[18] >> 16) + 1), th = std::max(1 << (setup[15] >> 8), static_cast<int>(setup[19] >> 16) + 1);
     if (u0 < 0 || v0 < 0 || u1 >= tw || v1 >= th) return whole;
-    return region(setup[12], setup[13], setup[14], u0, v0, u1, v1);
-}
-
-Range pages(std::uint32_t bp, std::uint32_t bw, std::uint32_t psm, int x0, int y0, int x1, int y1) {
-    std::uint32_t pw, ph;
-    page_size(psm, pw, ph);
-    const std::uint64_t per_row = std::max<std::uint32_t>(1, bw * 64 / pw);
-    const auto page = [&](int x, int y) {
-        return static_cast<std::uint64_t>(bp) * 256 + (static_cast<std::uint64_t>(std::max(x, 0)) / pw + static_cast<std::uint64_t>(std::max(y, 0)) / ph * per_row) * 8192;
-    };
-    Range r;
-    r.add(page(x0, y0), page(x1, y1) + 8192);
-    return r;
+    return region(setup[12], setup[13], setup[14], u1, v1);
 }
 
 void mark_rendered(const Range &r) {
@@ -671,12 +671,10 @@ void plan_decodes(std::uint32_t prims) {
     }
 }
 
-std::uint32_t snapshot_batch(std::uint32_t prims, std::uint32_t &lo, std::uint32_t &hi) {
+std::uint32_t snapshot_batch(std::uint32_t prims, const Range &fb, const Range &z, std::uint32_t &lo, std::uint32_t &hi) {
     Batch &b = g_batch;
     lo = hi = 0;
     if (g_batch_reads.empty()) return 0;
-    const Range fb = pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy);
-    const Range z = pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy);
     const auto written = [&](const Range &t) { return t.overlaps(fb.lo, fb.hi) || (b.zwrite && t.overlaps(z.lo, z.hi)); };
     bool any = false;
     for (const Range &t : g_batch_reads) any = any || written(t);
@@ -687,7 +685,7 @@ std::uint32_t snapshot_batch(std::uint32_t prims, std::uint32_t &lo, std::uint32
         const std::uint32_t *setup = b.setups.data() + rec[0] * kSetupWords;
         if (!(setup[0] & 2u) || reads_own_word(rec, setup)) continue;
         const int tw = std::max(1 << (setup[15] & 0xFFu), static_cast<int>(setup[18] >> 16) + 1), th = std::max(1 << (setup[15] >> 8), static_cast<int>(setup[19] >> 16) + 1);
-        const Range t = read_range(rec, setup, region(setup[12], setup[13], setup[14], 0, 0, tw - 1, th - 1));
+        const Range t = read_range(rec, setup, region(setup[12], setup[13], setup[14], tw - 1, th - 1));
         for (const Range *w : {&fb, b.zwrite ? &z : nullptr})
             if (w && t.overlaps(w->lo, w->hi)) shared.add(std::max(t.lo, w->lo), std::min(t.hi, w->hi));
     }
@@ -754,13 +752,15 @@ void flush_batch() {
     for (const Span &span : g_spans)
         for (auto t = span.first; t < span.first + span.length; ++t)
             std::memcpy(halves + 2u * g_tile_fill[t]++, &span.primitive, 2);
+    const Range fb = pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy);
+    const Range z = b.zwrite ? pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy) : Range{};
     std::uint32_t snapshot_lo, snapshot_hi;
-    const std::uint32_t snapshot = snapshot_batch(prims, snapshot_lo, snapshot_hi);
+    const std::uint32_t snapshot = snapshot_batch(prims, fb, z, snapshot_lo, snapshot_hi);
     const std::uint32_t param = push_params({tile_offset, prim_offset, setup_offset, tiles, list_offset, snapshot_lo, snapshot_hi});
     note_raster(prims, tiles, total, snapshot);
     g_commands.push_back({kRaster, std::min(tiles, 1024u), (tiles + 1023) / 1024, param});
-    mark_rendered(pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy));
-    if (b.zwrite) mark_rendered(pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy));
+    mark_rendered(fb);
+    if (b.zwrite) mark_rendered(z);
     b.prims.clear();
     b.setups.clear();
     b.boxes.clear();
@@ -772,13 +772,11 @@ void flush_batch() {
 
 void batch_ranges() {
     Batch &b = g_batch;
-    if (b.rx0 == b.minx && b.ry0 == b.miny && b.rx1 == b.maxx && b.ry1 == b.maxy) return;
-    b.rx0 = b.minx;
-    b.ry0 = b.miny;
+    if (b.rx1 == b.maxx && b.ry1 == b.maxy) return;
     b.rx1 = b.maxx;
     b.ry1 = b.maxy;
-    b.fb_range = region(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy);
-    b.z_range = region(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy);
+    b.fb_range = region(b.fbp, b.fbw, b.fpsm, b.maxx, b.maxy);
+    b.z_range = region(b.zbp, b.fbw, b.zpsm, b.maxx, b.maxy);
 }
 
 bool batch_conflict(const Range &r, bool clut) {
@@ -856,7 +854,7 @@ std::uint64_t queue_upload(const std::uint8_t *bytes, std::size_t size, std::uin
     const std::uint32_t rec[11] = {im.dbp, im.dbw, im.dpsm, im.dsax, im.dsay, im.rrw, im.done, pixels, offset, lead_bits, im.bpp | source};
     std::memcpy(op.rec, rec, sizeof rec);
     const std::uint32_t first = im.done / im.rrw, last = (im.done + pixels - 1) / im.rrw;
-    op.range = region(im.dbp, im.dbw, im.dpsm, static_cast<int>(im.dsax), static_cast<int>(im.dsay + first), static_cast<int>(im.dsax + im.rrw - 1),
+    op.range = region(im.dbp, im.dbw, im.dpsm, static_cast<int>(im.dsax + im.rrw - 1),
                       static_cast<int>(im.dsay + last));
     op.x0 = im.dsax;
     op.x1 = im.dsax + im.rrw - 1;
@@ -875,8 +873,8 @@ void finish_image_if_done() {
     im.pending.clear();
     const std::uint32_t psm = im.dpsm;
     if (psm != PSMCT32 && psm != PSMCT16 && psm != PSMCT16S && psm != PSMT8 && psm != PSMT4 && psm != PSMZ32 && psm != PSMZ16 && psm != PSMZ16S) return;
-    std::uint32_t pw, ph;
-    page_size(psm, pw, ph);
+    const auto [xs, ys] = page_layout(psm);
+    const std::uint32_t pw = 1u << xs, ph = 1u << ys;
     const std::uint32_t per_row = std::max<std::uint32_t>(1, im.dbw * 64 / pw), rows = im.rrw ? im.total / im.rrw : 0;
     for (std::uint32_t py = (im.dsay + ph - 1) / ph; py < (im.dsay + rows) / ph; ++py)
         for (std::uint32_t px = (im.dsax + pw - 1) / pw; px < (im.dsax + im.rrw) / pw; ++px)
@@ -1539,7 +1537,7 @@ void draw(const State &st, const Vertex *v, int count) {
         if (cache.flags & 2u) {
             const std::uint32_t tw = w[15] & 0xFFu, th = w[15] >> 8;
             const int tex_w = std::max(1 << tw, static_cast<int>(w[18] >> 16) + 1), tex_h = std::max(1 << th, static_cast<int>(w[19] >> 16) + 1);
-            cache.tex = region(w[12], w[13], w[14], 0, 0, tex_w - 1, tex_h - 1);
+            cache.tex = region(w[12], w[13], w[14], tex_w - 1, tex_h - 1);
         }
     }
     const std::uint32_t *setup = cache.setup;
@@ -1659,7 +1657,7 @@ void draw(const State &st, const Vertex *v, int count) {
                 if (!texel_rect(setup, v, count, prim, fst, rect)) {
                     emit_all();
                 } else {
-                    const Range used = region(setup[12], setup[13], setup[14], rect[0], rect[1], rect[2], rect[3]);
+                    const Range used = region(setup[12], setup[13], setup[14], rect[2], rect[3]);
                     const bool small = rect[2] - rect[0] < 64 && rect[3] - rect[1] < 64;
                     const bool cached = b.texflushes == g_texflushes && small && shares_frame(setup, b);
                     const bool frame = !cached && (shares_frame(setup, b) ? drawn_under(b, rect) : used.overlaps(b.fb_range.lo, b.fb_range.hi));
@@ -1775,8 +1773,8 @@ void load_clut(std::uint64_t tex0, std::uint64_t texclut) {
     op.clut = true;
     const std::uint32_t rec[10] = {g_clut_slot, next, cbp, cpsm, csm, static_cast<std::uint32_t>(tex0 >> 56) & 0x1Fu, (psm == PSMT8 || psm == PSMT8H) ? 1u : 0u, cbw, cou, cov};
     std::memcpy(op.rec, rec, sizeof rec);
-    op.range = csm ? region(cbp, cbw, cpsm, static_cast<int>(cou * 16), static_cast<int>(cov), static_cast<int>(cou * 16 + 255), static_cast<int>(cov))
-                   : region(cbp, 1, cpsm, 0, 0, 15, 15);
+    op.range = csm ? region(cbp, cbw, cpsm, static_cast<int>(cou * 16 + 255), static_cast<int>(cov))
+                   : region(cbp, 1, cpsm, 15, 15);
     queue_pre(op);
     g_clut_slot = next;
     ++g_clut_loads;
