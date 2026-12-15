@@ -87,7 +87,7 @@ bool present();
 bool present(const DisplayRegs &regs);
 void start_thread();
 void flush_and_wait();
-void post_present();
+void post_present(bool audio_paced = false);
 Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_present, double budget_ms);
 double gpu_busy_ms();
 std::uint64_t primitives_drawn();

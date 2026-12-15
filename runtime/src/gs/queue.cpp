@@ -134,7 +134,8 @@ void Ring::start(std::size_t capacity, std::size_t maximum) {
     if (maximum < capacity || maximum % 16)
         throw std::invalid_argument("GS queue maximum must hold the initial capacity");
     // Each header and payload is written before head_ publishes it.
-    buffer_ = std::make_unique_for_overwrite<std::uint8_t[]>(capacity);
+    reader_ = std::make_unique<Segment>(capacity);
+    writer_ = reader_.get();
     maximum_ = maximum;
     capacity_.store(capacity, std::memory_order_release);
 }
@@ -154,8 +155,7 @@ std::uint64_t Ring::grow_for(std::uint64_t need, std::uint64_t head) {
     std::uint64_t next = capacity_.load(std::memory_order_relaxed);
     while (next < need) next = next > maximum_ / 2 ? maximum_ : next * 2;
     // Allocate before replacing: failure leaves the original empty ring usable.
-    auto buffer = std::make_unique_for_overwrite<std::uint8_t[]>(next);
-    buffer_ = std::move(buffer);
+    writer_->bytes = std::make_unique_for_overwrite<std::uint8_t[]>(next);
     capacity_.store(next, std::memory_order_relaxed);
     return next;
 }
@@ -173,12 +173,30 @@ void Ring::post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *d
         const std::uint64_t reservation = pad + (split ? 0 : need);
         // A stale tail only underestimates free space. Refresh it when the
         // current reservation (including wrap padding) would exceed it.
-        if (head + reservation - acquired_tail_ > capacity)
-            acquired_tail_ = tail_.load(std::memory_order_acquire);
+        if (head + reservation - acquired_tail_ >= capacity) {
+            const auto tail = tail_.load(std::memory_order_acquire);
+            // Until the reader crosses the link, this segment starts empty.
+            if (tail > acquired_tail_) acquired_tail_ = tail;
+            if (backlog_ && head + reservation - acquired_tail_ >= capacity &&
+                head - acquired_tail_ < capacity && head - tail < backlog_ &&
+                reservation < capacity) {
+                // One aligned header links the next segment. Publish the
+                // link and its first packet together with the head release.
+                // The consumer keeps exclusive ownership of older storage.
+                writer_->next = std::make_unique<Segment>(capacity);
+                const Header link{kWrap, 0, 1, 0};
+                std::memcpy(writer_->bytes.get() + pos, &link, sizeof link);
+                writer_ = writer_->next.get();
+                head += capacity - pos;
+                acquired_tail_ = head;
+                at = writer_->bytes.get();
+                break;
+            }
+        }
         if (head + reservation - acquired_tail_ <= capacity) {
             if (pad) {
                 const Header wrap{kWrap, 0, 0, 0};
-                std::memcpy(buffer_.get() + pos, &wrap, sizeof wrap);
+                std::memcpy(writer_->bytes.get() + pos, &wrap, sizeof wrap);
                 head += pad;
                 if (split) {
                     // Only oversized combinations need a separate wake. Small
@@ -188,7 +206,7 @@ void Ring::post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *d
                     continue;
                 }
             }
-            at = buffer_.get() + (pad ? 0 : pos);
+            at = writer_->bytes.get() + (pad ? 0 : pos);
             break;
         }
         const std::uint32_t seen = freed_.load(std::memory_order_acquire);
@@ -228,10 +246,14 @@ bool Ring::peek(Header &header, const std::uint8_t *&payload) {
         }
         const std::uint64_t capacity = capacity_.load(std::memory_order_relaxed);
         const std::uint64_t pos = tail % capacity;
-        std::memcpy(&header, buffer_.get() + pos, sizeof header);
+        std::memcpy(&header, reader_->bytes.get() + pos, sizeof header);
         if (header.type != kWrap) {
-            payload = buffer_.get() + pos + sizeof header;
+            payload = reader_->bytes.get() + pos + sizeof header;
             return true;
+        }
+        if (header.arg0) {
+            auto next = std::move(reader_->next);
+            reader_ = std::move(next);
         }
         tail += capacity - pos;
         release_tail(tail);

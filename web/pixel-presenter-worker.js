@@ -40,8 +40,14 @@ importScripts('./frame-clock.js');
       ++preparedUploads;
       // A producer can publish just after an empty refresh. Use that refresh
       // once, leaving at least 10 ms before the next nominal display tick.
-      if (missedStamp && performance.now() - missedStamp <= 6) submitFrame(missedStamp);
-      else armBackup();
+      const now = performance.now();
+      if (missedStamp && now - missedStamp <= 6) submitFrame(missedStamp);
+      else {
+        // If upload completion already crossed the deadline, the timer
+        // can be queued behind this task. Run its checks here exactly once.
+        if (backup !== null && now >= backupDeadline) cancelBackup();
+        armBackup(true);
+      }
     } catch (error) { failure(error); }
   }
   function acquireFrame() {
@@ -251,7 +257,7 @@ importScripts('./frame-clock.js');
         }
         // The first publication after an empty refresh has a short window.
         // Its message is already a task outside the display callback.
-        if (missedStamp && !paused && !prepared) {
+        if ((missedStamp || (drained && nextStamp && performance.now() >= nextStamp)) && !paused && !prepared) {
           cancelPreparation();
           prepareNext();
         } else schedulePreparation();
@@ -281,12 +287,12 @@ importScripts('./frame-clock.js');
   // chain further deadlines until the display callback returns.
   const interval = 1000 / 60;
   let drained = false, extended = false;
-  let backup = null, missedStamp = 0, nextStamp = 0, lastSubmit = 0, coveredUntil = 0;
+  let backupDeadline = 0, backup = null, missedStamp = 0, nextStamp = 0, lastSubmit = 0, coveredUntil = 0;
   function cancelBackup() {
     if (backup !== null) clearTimeout(backup);
     backup = null;
   }
-  function armBackup() {
+  function armBackup(afterUpload = false) {
     const refill = !!coveredUntil;
     if (fallbackTick || !nextStamp || backup !== null || (refill && (extended || !prepared)) ||
         (!prepared && pending.length < 2) ||
@@ -295,10 +301,11 @@ importScripts('./frame-clock.js');
     // refresh usually arrives within half a millisecond of the timestamp.
     // Allow more delivery time on the buffered upload path.
     const deadline = firefox ? Math.max(nextStamp + 0.5, lastSubmit + 12)
-                             : Math.max(nextStamp + 2, lastSubmit + 14);
+                             : Math.max(nextStamp + 1.5, lastSubmit + 14);
     // Round Firefox's half-millisecond grace to the nearest timer tick.
     // This still targets the refresh or later without adding a second
     // half-tick of latency before the browser can submit the draw.
+    backupDeadline = deadline;
     const remaining = deadline - performance.now();
     const delay = Math.max(0, firefox ? Math.round(remaining) : Math.ceil(remaining));
     const cover = () => {
@@ -319,7 +326,8 @@ importScripts('./frame-clock.js');
     };
     // Most deadlines are met by the display callback. Cancel the timer
     // there instead of running a redundant high-priority task every frame.
-    backup = setTimeout(cover, delay);
+    if (afterUpload && remaining <= 0) cover();
+    else backup = setTimeout(cover, delay);
   }
   function submitFrame(stamp) {
     const uploaded = prepared !== null;

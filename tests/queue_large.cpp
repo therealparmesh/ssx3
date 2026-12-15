@@ -135,6 +135,41 @@ void failed_growth() {
     ring.pop(header);
 }
 
+void recovery_backlog() {
+    const auto baseline = array_bytes.load();
+    Ring ring;
+    ring.start(256, 512);
+    ring.allow_backlog(768);
+    Header h{};
+    const std::uint8_t *p = nullptr;
+    const auto post = [&](std::uint32_t i) {
+        std::uint32_t data[12];
+        std::fill_n(data, 12, i);
+        ring.post(kGif, i, i + 1, data, sizeof data);
+    };
+    post(0);
+    check(ring.peek(h, p), "Initial packet");
+    const auto *held = p;
+    for (unsigned i = 1; i < 12; ++i) post(i);
+    check(array_bytes.load() == baseline + 4 * 256, "Use bounded overflow segments");
+    check(held[0] == 0 && held[47] == 0, "Held packet overwritten");
+    std::thread producer([&] {
+        for (unsigned i = 12; i < 4096; ++i) post(i);
+    });
+    for (unsigned i = 0; i < 4096; ++i) {
+        while (!ring.peek(h, p)) std::this_thread::yield();
+        check(h.type == kGif && h.arg0 == i && h.arg1 == i + 1 && h.bytes == 48, "Backlog order");
+        for (unsigned j = 0; j < 12; ++j) {
+            std::uint32_t value;
+            std::memcpy(&value, p + j * 4, 4);
+            check(value == i, "Backlog payload");
+        }
+        ring.pop(h);
+    }
+    producer.join();
+    check(!ring.peek(h, p) && array_bytes.load() == baseline + 256, "Release consumed segments");
+}
+
 void allocation_bounds() {
     constexpr std::size_t initial = 16u << 20, maximum = 32u << 20;
     const auto before = array_bytes.load();
@@ -192,6 +227,7 @@ int main() {
     delayed_growth();
     failed_growth();
     allocation_bounds();
+    recovery_backlog();
     for (const std::size_t capacity : {0, 1, 15, 17, 255}) {
         Ring ring;
         bool rejected = false;

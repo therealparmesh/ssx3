@@ -22,6 +22,7 @@
 #include <vector>
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
+#include <emscripten/threading.h>
 #endif
 
 namespace ps2::gs {
@@ -960,7 +961,7 @@ bool copy_frame(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uin
 }
 
 std::atomic<std::uint32_t> g_presented{0};
-std::uint32_t g_posted_presents = 0;
+std::atomic<std::uint32_t> g_posted_presents{0};
 
 void flush_and_wait() {
 #ifdef PS2_GPU
@@ -968,13 +969,34 @@ void flush_and_wait() {
 #endif
 }
 
-void start_thread() { queue::render().start(queue::kInitialCapacity, queue::kMaximumCapacity); }
+void start_thread() {
+    queue::render().start(queue::kInitialCapacity, queue::kMaximumCapacity);
+#ifdef __EMSCRIPTEN__
+    // Allocate spill storage only on demand. At normal scale a one-second
+    // device outage can accumulate more than 80 MiB of GIF packets.
+    queue::render().allow_backlog(112u << 20);
+#endif
+}
 
-void post_present() {
+void post_present(bool audio_paced) {
     const DisplayRegs regs = display_regs();
+    const auto posted = g_posted_presents.fetch_add(1) + 1;
     queue::post(queue::kPresent, 0, 0, &regs, sizeof regs);
-    ++g_posted_presents;
-    for (std::uint32_t done = g_presented.load(); g_posted_presents - done > 2; done = g_presented.load()) queue::wait(g_presented, done);
+    for (auto done = g_presented.load(); posted - done > 2; done = g_presented.load()) {
+#ifdef __EMSCRIPTEN__
+        // A GPU process restart can take far longer than the PCM reserve.
+        // The audio clock still paces emulation. Let it fill the existing
+        // bounded graphics queue while the renderer rebuilds its device.
+        if (audio_paced && posted - done <= 120) {
+            if (posted - done > 3) break;
+            emscripten_futex_wait(&g_presented, done, 32.0);
+            break;
+        }
+#else
+        (void)audio_paced;
+#endif
+        queue::wait(g_presented, done);
+    }
 }
 
 Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_present, double budget_ms) {
@@ -1009,6 +1031,18 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
 #endif
             break;
         case queue::kPresent: {
+#ifdef __EMSCRIPTEN__
+            // Process every GS command, but avoid copying obsolete images
+            // from a reset backlog. The normal producer can post at most three.
+            if (g_posted_presents.load() - g_presented.load() > 3) {
+#ifdef PS2_GPU
+                if (gpu_on()) gpu::service_recovery();
+#endif
+                g_presented.fetch_add(1);
+                queue::notify(g_presented);
+                break;
+            }
+#endif
             DisplayRegs regs;
             std::memcpy(&regs, payload, sizeof regs);
             on_present(regs);

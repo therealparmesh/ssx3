@@ -549,7 +549,7 @@ void run_vu_thread() {
         g_vu_idle_ms.store(g_vu_idle_ms.load() + std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
     }
 }
-void post_present() { gs::post_present(); }
+void post_present(bool audio_paced) { gs::post_present(audio_paced); }
 
 Rendered render_pending(bool surface, const std::function<void(const std::uint32_t *, std::uint32_t, std::uint32_t)> &copy,
                         const std::function<void()> &before_present, double budget_ms, bool *displayed) {

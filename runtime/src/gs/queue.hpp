@@ -27,6 +27,9 @@ public:
     // One producer and one consumer. Start before either begins accessing it.
     // A nonzero maximum permits growth for individual oversized commands.
     void start(std::size_t capacity, std::size_t maximum = 0);
+    // Configure before starting the producer and consumer. No extra storage
+    // is allocated unless the current buffer fills.
+    void allow_backlog(std::size_t bytes) { backlog_ = bytes; }
     bool active() const { return capacity_.load(std::memory_order_relaxed) != 0; }
     void post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes);
     bool peek(Header &header, const std::uint8_t *&payload);
@@ -37,10 +40,17 @@ public:
 private:
     std::uint64_t grow_for(std::uint64_t need, std::uint64_t head);
     void release_tail(std::uint64_t tail);
-    std::unique_ptr<std::uint8_t[]> buffer_;
+    struct Segment {
+        explicit Segment(std::size_t size) : bytes(std::make_unique_for_overwrite<std::uint8_t[]>(size)) {}
+        std::unique_ptr<std::uint8_t[]> bytes;
+        std::unique_ptr<Segment> next;
+    };
+    std::unique_ptr<Segment> reader_;
     std::atomic<std::uint64_t> capacity_{0};
     std::uint64_t maximum_ = 0;
     alignas(64) std::atomic<std::uint64_t> head_{0};
+    Segment *writer_ = nullptr;
+    std::uint64_t backlog_ = 0;
     std::uint64_t acquired_tail_ = 0; // Producer only.
     alignas(64) std::atomic<std::uint64_t> tail_{0};
     // Only the consumer reads this boundary. Refresh it after consuming the

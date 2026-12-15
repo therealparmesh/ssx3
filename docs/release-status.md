@@ -2,12 +2,12 @@
 
 ## Readiness and known failures
 
-Publication remains on hold. Both Firefox Happiness repeats met the 25 ms
-limit. The latest two-thread Snow Jam runs missed it once in Chromium and
-twice in Firefox. Both browsers recovered from a combined loss of the
-compute and display devices. Crashing Chromium's GPU process interrupted
-video and audio before the race resumed. The cause of the spontaneous
-reset remains unknown.
+Publication remains on hold. Two-thread Snow Jam still intermittently
+exceeds the 25 ms submission limit. Both Firefox Happiness repeats met it.
+Both browsers recovered from combined compute and display device loss.
+Three forced Chromium GPU process crashes preserved audio after the queue
+changes below. Video still freezes during recovery. The cause of the
+spontaneous reset remains unknown.
 Mac-specific qualification is out of scope.
 
 The iPhone 14 Firefox report of slow play and tab restarts with touch controls is
@@ -34,6 +34,55 @@ The compact pack is 2,107,113,488 bytes. Opening movies and padding were removed
 all 157 retained files matched their input checksums. Game data and generated
 game binaries stay private. The site retains authentication and its
 non-affiliation notice; that notice does not grant rights to game assets.
+
+## Audio continuity during graphics recovery on December 15
+
+The split player used to block emulation after two queued images. A GPU
+process restart could exhaust the 96 ms audio reserve before rendering
+resumed. With active audio the producer now waits up to 32 ms at the third
+image, then continues at audio speed within a 120-image limit. The renderer
+processes all GS packets and skips obsolete image copies while more than
+three are outstanding. It continues to service device recovery.
+
+The queue starts at 16 MiB. On exhaustion it can add segments while the
+backlog is below 112 MiB. This threshold is not a cap on total allocation.
+On one forced restart the Wasm heap grew from 256 to about 369 MiB. Draining
+the queue releases segments for reuse inside Wasm. The heap stays enlarged.
+Ordinary races showed no such growth. A longer outage or a full queue can
+still block audio production.
+
+| Chromium Happiness on CPUs 0,1 | Longest video gap | Minimum audio reserve | Missing stereo frames |
+| --- | ---: | ---: | ---: |
+| GPU crash 1 | 704.91 ms | 58.67 ms | 0 |
+| GPU crash 2 | 896.47 ms | 70.00 ms | 0 |
+| GPU crash 3 with presenter changes | 683.54 ms | 82.00 ms | 0 |
+
+Each run used a fresh session and one injected crash. In the third run
+1,296,384 stereo frames captured from the browser audio stream matched
+the worklet output. This checks software delivery up to the sound server.
+The earlier 41,984-frame interruption below predates these changes.
+
+The presenter now checks overdue deadlines as soon as texture preparation
+completes. A freshly published frame can cover a missed deadline after the
+queue drains. The regression test checks that a late callback cannot submit
+the same frame twice.
+
+| Snow Jam, 90 seconds | CPUs | Submissions/s | p99 gap | Max gap | Over 25 ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Chromium | 0,1 | 59.984 | 19.43 ms | 32.57 ms | 1 |
+| Firefox | 0,1 | 59.966 | 18.68 ms | 34.74 ms | 5 |
+| Chromium repeat | 0,1 | 59.970 | 18.80 ms | 46.75 ms | 1 |
+| Firefox repeat | 0,1 | 59.997 | 20.12 ms | 25.48 ms | 1 |
+| Chromium | 0,1,8,9 | 59.997 | 18.56 ms | 21.02 ms | 0 |
+| Firefox | 0,1,8,9 | 60.000 | 19.08 ms | 21.00 ms | 0 |
+
+All six runs had zero worklet underruns. All three Firefox loopbacks
+matched exactly. The two-thread repeat in Chromium had three frames
+queued when the display callback arrived 46.64 ms after the previous
+submission. In Firefox the overdue draw began after 16.30 ms and spent
+9.18 ms in submission. Advancing the second backup deadline left three
+gaps in each browser and was discarded. The four-thread results do not
+establish a reliable improvement under two-thread contention.
 
 ## Compute recovery and stalled presentation on December 15
 
@@ -71,8 +120,8 @@ and checks six more releases and the final pixels.
 All five races continued without reloading. The first combined Firefox test
 missed 288 stereo frames. Starting the recovery clock at the first safe
 deadline removed the extra 40 ms wait. The final Firefox combined test
-matched 1,248,256 captured stereo frames. Chromium audio checks end at the
-worklet. Process recovery cannot provide uninterrupted playback.
+matched 1,248,256 captured stereo frames. These initial Chromium audio checks ended
+at the worklet. The process crash interrupted playback in this build.
 
 Firefox publishes status on frame releases, with a 50 ms fallback for
 stopped presentation and pauses. The following tests used ordinary play

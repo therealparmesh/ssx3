@@ -31,6 +31,9 @@ void image_data(const std::uint8_t *data, std::size_t bytes);
 void local_copy(const State &s);
 void load_clut(std::uint64_t tex0, std::uint64_t texclut);
 void flush();
+#ifdef __EMSCRIPTEN__
+void service_recovery();
+#endif
 bool flush_pending();
 void texflush();
 void wait_idle();

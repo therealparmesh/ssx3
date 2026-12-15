@@ -354,6 +354,7 @@ std::atomic<double> g_audio_rate_stats[10]{};
 std::uint64_t g_audio_source_frames = 0, g_audio_output_frames = 0, g_audio_clipped_frames = 0, g_audio_capacity_waits = 0;
 double g_audio_ratio = 1.0, g_audio_peak_deviation = 0.0;
 double g_audio_target_frames = 1920.0;
+bool g_split_presenter = false;
 std::atomic<bool> g_paused{false};
 std::atomic<std::uint32_t> g_pause_request{0}, g_pause_acknowledged{0};
 std::atomic<bool> g_emulation_active{false};
@@ -541,6 +542,7 @@ void configure_audio_reserve(bool surface, bool split_presenter) {
     // packet margin. The split presenter can also hold up the producer for
     // two further refreshes while its three queued images drain. Keep the
     // smaller legacy budget when neither presentation path is active.
+    g_split_presenter = split_presenter;
     g_audio_target_frames = split_presenter ? 4608.0 : surface ? 3072.0 : 1920.0;
 }
 
@@ -616,7 +618,7 @@ double g_next_frame = 0.0;
 std::atomic<double> g_emulation_idle{0.0}, g_render_idle{0.0};
 
 void pace() {
-    ps2::post_present();
+    ps2::post_present(g_split_presenter && g_audio.active.load());
     if (g_paused.load()) {
         wait_while_paused();
         g_next_frame = 0.0;

@@ -14,9 +14,12 @@ std::atomic<bool> g_paused{false};
 std::atomic<unsigned> g_pause_request{0}, g_pause_acknowledged{0}, sleeps{0};
 double g_next_frame = 0;
 double g_audio_target_frames = 1920;
+bool g_split_presenter = false;
 namespace ps2 {
 struct { bool pal = false; } g_options;
-void post_present() {}
+void post_present(bool allow_backlog) {
+    if (allow_backlog != (g_audio.active.load() && g_split_presenter)) std::abort();
+}
 }
 double emscripten_get_now() { return 1; }
 void audio_test_sleep(unsigned microseconds) {

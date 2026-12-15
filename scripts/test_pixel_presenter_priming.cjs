@@ -199,6 +199,26 @@ async function exercise(firefox, hasScheduler=false){
    assert.equal(producer.free.length,3);
    assert.deepEqual(pixels.slice(start),Array.from({length:shown-start},(_,i)=>start+i+1));
   }
+
+  // Snow Jam can finish a late upload before the queued deadline task
+  // is dispatched. Use the remaining headroom without another timer turn.
+  producer.pause(true);await deliver();producer.pause(false);await deliver();
+  const previousShown=shown;
+  for(let i=1;i<=3;++i)await publish(previousShown+i);
+  tick();
+  const time=stamp;
+  const [id,upload]=[...timers].find(([,task])=>task.due===time);
+  timers.delete(id);stamp=time+22;upload.fn();
+  assert.equal(shown,previousShown+2,'Finish an overdue prepared frame in the upload turn');
+  prepare();raf(time+1000/60);
+  assert.equal(shown,previousShown+2,'Retire the old timer and delayed display tick');
+  tick();assert.equal(shown,previousShown+3);
+  const drainedAt=stamp;
+  stamp+=22;await publish(previousShown+4);
+  assert.equal(shown,previousShown+4,'Use the first overdue publication after draining without another timer');
+  prepare();raf(drainedAt+1000/60);
+  assert.equal(shown,previousShown+4,'Do not repeat the fresh frame on a late callback');
+  assert.equal(producer.free.length,3);
  }
  assert.equal(producer.replacements,0);assert.deepEqual(failures,[]);producer.close();
 }

@@ -2274,6 +2274,14 @@ bool restore_device() {
 }
 #endif
 
+#ifdef __EMSCRIPTEN__
+// A missed display must not defer recovery until the journal overflows.
+void service_recovery() {
+    wgpuInstanceProcessEvents(g_instance);
+    check_device();
+}
+#endif
+
 bool display_async(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) {
 #ifdef __EMSCRIPTEN__
     wgpuInstanceProcessEvents(g_instance);
