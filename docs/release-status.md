@@ -3,7 +3,9 @@
 ## Readiness and known failures
 
 Publication remains on hold. All three four-thread runs passed. Two-thread
-runs had three gaps above 25 ms. The worst was 31.54 ms in Chromium.
+Firefox missed one deadline on Happiness at 37.52 ms in the six-run set.
+A separate two-thread Chromium run with the same presenter missed two
+deadlines, reaching 49.46 ms.
 All Firefox loopbacks matched in the six-run set. The earlier intermittent
 512-frame shift remains unexplained.
 Mac-specific qualification is out of scope.
@@ -32,6 +34,47 @@ The compact pack is 2,107,113,488 bytes. Opening movies and padding were removed
 all 157 retained files matched their input checksums. Game data and generated
 game binaries stay private. The site retains authentication and its
 non-affiliation notice; that notice does not grant rights to game assets.
+
+## Recovery after two missed refreshes on December 15
+
+Firefox now arms its deadline before scheduling texture preparation. A
+timer can draw only after that upload is ready. Both browsers can cover
+a second consecutive missing callback when the producer has refilled all
+three slots. The second opportunity expires after 24 ms. A third timer
+draw requires a new real refresh first. The replay checks a partial queue,
+a full queue, an expired deadline, return to display callbacks and FIFO
+order. The Wasm and audio files are unchanged from the short batch build.
+
+| Browser and course | CPUs | Seconds | Submissions/s | p99 gap | Max gap | Over 25 ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Chromium Snow Jam | 0,1 | 90 | 60.002 | 19.35 ms | 24.59 ms | 0 |
+| Firefox Snow Jam | 0,1 | 90 | 60.000 | 18.24 ms | 23.38 ms | 0 |
+| Firefox Happiness | 0,1 | 90 | 59.987 | 19.96 ms | 37.52 ms | 1 |
+| Firefox Metro-City | 0,1,8,9 | 90 | 59.999 | 17.68 ms | 19.82 ms | 0 |
+| Chromium Snow Jam | 0,1,8,9 | 120 | 59.999 | 19.00 ms | 20.31 ms | 0 |
+| Firefox Snow Jam | 0,1,8,9 | 120 | 60.000 | 17.68 ms | 22.16 ms | 0 |
+
+At 60.96 seconds on Happiness, the presenter entered GPU submission after
+19.12 ms and returned 18.40 ms later. The last sampled refresh had three
+images queued. All 302 clock checks passed. Firefox loopback matched
+18,720,768 stereo frames. Chromium audio coverage ended at the worklet.
+No underruns, clipping, replacements, read failures or heap growth occurred.
+
+A separate experiment delayed Firefox GPU readback polling when video and
+audio reserves were high. In instrumented Happiness runs it reduced empty
+submissions from 11,827 to 8,592. The six-run experiment still had three
+late Firefox Snow Jam frames, so the polling change was discarded.
+Chromium bypasses that polling path. During this second set its two-thread
+run covered two consecutive missed refreshes with submission intervals of
+18.41, 16.82 and 14.77 ms. Elsewhere gaps reached 32.74 and 49.46 ms.
+The latter spent 49.44 ms before entering the GPU call. These measurements
+do not isolate the source of the delay or establish physical display cadence.
+
+One Chromium controller test stopped with a lost WebGPU device before
+input checks began. A diagnostic rerun and the full rerun passed. The
+cause is unresolved. Each browser completed 31 simulated controller
+checks. All 14 touch and layout checks and 34 native tests passed.
+Neither the default local player nor the private site was updated.
 
 ## Short graphics batches on December 15
 

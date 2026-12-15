@@ -178,7 +178,7 @@ importScripts('./frame-clock.js');
         } else schedulePreparation();
       } else if (message?.type === 'pause') {
         paused = !!message.value; clock?.reset();
-        cancelBackup(); missedStamp = coveredUntil = nextStamp = 0;
+        cancelBackup(); extended = false; missedStamp = coveredUntil = nextStamp = 0;
         if (paused && primeFrames === COUNT) primed = false;
         if (paused) cancelPreparation(); else schedulePreparation();
       } else if (message?.type === 'resize') {
@@ -196,17 +196,19 @@ importScripts('./frame-clock.js');
     } catch (error) { failure(error); }
   }
   // Firefox can deliver a worker refresh late even with the next texture
-  // uploaded. Cover one overdue 60 Hz refresh only. Wait for a real refresh
-  // before rearming so a throttled tab cannot drain the queue on timers.
+  // uploaded. A second missing refresh needs a complete refill. Never
+  // chain further deadlines until the display callback returns.
   const interval = 1000 / 60;
-  let drained = false;
+  let drained = false, extended = false;
   let backup = null, missedStamp = 0, nextStamp = 0, lastSubmit = 0, coveredUntil = 0;
   function cancelBackup() {
     if (backup !== null) clearTimeout(backup);
     backup = null;
   }
   function armBackup() {
-    if (!nextStamp || coveredUntil || backup !== null || (!prepared && (firefox || pending.length < 2)) ||
+    const refill = !!coveredUntil;
+    if (!nextStamp || backup !== null || (refill && (extended || !prepared)) ||
+        (!prepared && pending.length < 2) ||
         Math.abs(clock.refreshInterval() - interval) > 0.3) return;
     // Firefox prepares texture writes outside display callbacks. Its
     // refresh usually arrives within half a millisecond of the timestamp.
@@ -218,7 +220,13 @@ importScripts('./frame-clock.js');
       backup = null;
       // When the previous draw emptied the queue, a prepared image
       // necessarily arrived after it. Keep the usual spare in all other cases.
-      if (stopped || paused || pending.length < (drained && prepared ? 1 : 2)) return;
+      if (stopped || paused || (firefox && !prepared)) return;
+      // One draw leaves at most two slots occupied. A full queue proves
+      // that the producer has published again since the first backup.
+      if (refill) {
+        if (pending.length !== COUNT || performance.now() - lastSubmit > 24) return;
+        extended = true;
+      } else if (pending.length < (drained && prepared ? 1 : 2)) return;
       try {
         coveredUntil = nextStamp + interval / 2;
         submitFrame(nextStamp);
@@ -254,7 +262,7 @@ importScripts('./frame-clock.js');
     // can still use the synchronous upload path when both tasks run late.
     if (prepareUploads) {
       drained = pending.length === 0;
-      if (!firefox) armBackup();
+      armBackup();
     }
     schedulePreparation();
   }
@@ -277,6 +285,8 @@ importScripts('./frame-clock.js');
           // period, remains due within 24 ms of the last draw.
           if (covered && coveredUntil && stamp > lastSubmit)
             nextStamp = Math.min(stamp, lastSubmit + (firefox ? 6 : 5)) + interval;
+          if (coveredUntil) cancelBackup();
+          extended = false;
           coveredUntil = 0;
           if (covered) armBackup();
           else {

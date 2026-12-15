@@ -45,7 +45,7 @@ async function exercise(firefox, hasScheduler=false){
   stamp=delayedStamp+3;prepare();
   assert.equal(shown,8,'One overdue refresh should use the prepared upload');
   await publish(10);prepare();prepare();
-  assert.equal(shown,8,'No more timer submissions without a real refresh');
+  assert.equal(shown,8,'Do not consume a partial refill on a timer');
   raf(delayedStamp);assert.equal(shown,8,'Delayed callback must not present twice');
   tick();assert.equal(shown,9);
   prepare();stamp+=20;prepare();assert.equal(shown,9,'Preserve the last queued frame');
@@ -166,6 +166,36 @@ async function exercise(firefox, hasScheduler=false){
   assert.equal(shown,base+3,'Return to the display callback after one backup');
   tick();assert.equal(shown,base+4);
   assert.deepEqual(pixels.slice(-4),[base+1,base+2,base+3,base+4]);
+
+  // Snow Jam skipped two callbacks in a 50 ms display interval. Permit
+  // the second draw only when both released slots have been refilled.
+  for(const scenario of ['partial','full','expired']){
+   const refill=scenario!=='partial', covered=scenario==='full';
+   producer.pause(true);await deliver();producer.pause(false);await deliver();
+   const start=shown;
+   for(let i=1;i<=3;i++)await publish(start+i);
+   tick();
+   const origin=stamp;
+   if(firefox)assert([...timers.values()].some(t=>t.due>stamp+10),
+    'Start the deadline before Firefox runs the upload task');
+   prepare();
+   await publish(start+4);
+   stamp=origin+19.1;prepare();prepare();
+   assert.equal(shown,start+2);
+   if(refill)await publish(start+5);
+   stamp=origin+(scenario==='expired'?44:36.5);prepare();prepare();
+   const expected=start+(covered?3:2);
+   assert.equal(shown,expected,'Only a full refill may cover another missing callback');
+   if(covered)await publish(start+6);
+   stamp=origin+55;prepare();prepare();
+   assert.equal(shown,expected,'No third draw without a display callback');
+   raf(origin+50);
+   assert.equal(shown,expected+1,'Return to the next real refresh');
+   tick();prepare();
+   if(refill)tick();
+   assert.equal(producer.free.length,3);
+   assert.deepEqual(pixels.slice(start),Array.from({length:shown-start},(_,i)=>start+i+1));
+  }
  }
  assert.equal(producer.replacements,0);assert.deepEqual(failures,[]);producer.close();
 }
