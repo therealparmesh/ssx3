@@ -128,6 +128,23 @@ async function exercise(firefox, hasScheduler=false){
   assert.equal(shown,before+1,'The deferred frame must keep its deadline');
   assert.equal(pixels.at(-1),before+1,'Recovery must preserve FIFO order');
  }
+ if(!firefox && hasScheduler){
+  tick();prepare();tick();prepare();
+  assert.equal(producer.free.length,3);
+  const last=shown, start=stamp;
+  // Replay the sparse queue in Chromium Snow Jam. The producer sends
+  // just one fresh image before each late display callback.
+  stamp=start+14;await publish(last+1);prepare();
+  stamp=start+20;prepare();
+  assert.equal(shown,last+1,'Use a fresh upload when the last draw drained the queue');
+  stamp=start+26.44;raf(start+16.67);
+  assert.equal(shown,last+1,'The late refresh must not submit twice');
+  stamp=start+31;await publish(last+2);prepare();
+  stamp=start+37;prepare();
+  assert.equal(shown,last+2,'The following fresh image should also meet its deadline');
+  stamp=start+51.77;raf(start+50);
+  assert.deepEqual(pixels.slice(-2),[last+1,last+2]);
+ }
  assert.equal(producer.replacements,0);assert.deepEqual(failures,[]);producer.close();
 }
 (async()=>{await exercise(false);await exercise(true);await exercise(true,true);await exercise(false,true);console.log('PASS: full-depth startup/resume; two-frame wait; prepared-frame ownership/order; recovered slots; invalid-depth side-effect guard; Firefox, Chromium, with and without the scheduling API.');})().catch(e=>{console.error(e);process.exitCode=1}).finally(()=>fs.rmSync(temp,{recursive:true,force:true}));

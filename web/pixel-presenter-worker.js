@@ -199,6 +199,7 @@ importScripts('./frame-clock.js');
   // uploaded. Cover one overdue 60 Hz refresh only. Wait for a real refresh
   // before rearming so a throttled tab cannot drain the queue on timers.
   const interval = 1000 / 60;
+  let drained = false;
   let backup = null, missedStamp = 0, nextStamp = 0, lastSubmit = 0, coveredUntil = 0;
   function cancelBackup() {
     if (backup !== null) clearTimeout(backup);
@@ -215,7 +216,9 @@ importScripts('./frame-clock.js');
     const delay = Math.max(0, Math.ceil(deadline - performance.now()));
     const cover = () => {
       backup = null;
-      if (stopped || paused || pending.length < 2) return;
+      // When the previous draw emptied the queue, a prepared image
+      // necessarily arrived after it. Keep the usual spare in all other cases.
+      if (stopped || paused || pending.length < (drained && prepared ? 1 : 2)) return;
       try {
         coveredUntil = nextStamp + interval / 2;
         submitFrame(nextStamp);
@@ -249,7 +252,10 @@ importScripts('./frame-clock.js');
       shown, refresh: clock.refreshInterval() });
     // Start the deadline before the upload task can be delayed. The backup
     // can still use the synchronous upload path when both tasks run late.
-    if (prepareUploads && !firefox) armBackup();
+    if (prepareUploads && !firefox) {
+      drained = pending.length === 0;
+      armBackup();
+    }
     schedulePreparation();
   }
   function present(stamp) {

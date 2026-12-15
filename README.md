@@ -23,24 +23,24 @@ The default SSX 3 build uses the dedicated Asyncify game worker and a separate W
 
 ## Controls
 
-Connect a standard USB/Bluetooth controller, click Play to enable sound, and press a controller button to activate it. Browser gamepad mappings support two controller slots, both sticks, analog trigger pressure and stable player assignments when a controller disconnects. Start/Options is the game's Start button. After returning from a hidden tab, use Resume to continue. See the [browser gamepad checks](tests/browser_gamepad/README.md) for reproducible native-worker verification. Touch controls appear on phones and can be enabled with `?touch` for layout testing.
+Pair a DualSense or Bluetooth Xbox controller in the device settings, then click **Play** to enable sound. Keep the tab focused and press a face button so the browser can detect the controller. Use **Resume** after switching tabs. The player supports two standard gamepads, analog triggers and independent sticks. The innermost 6% of each controller axis stays neutral to prevent drift.
 
-Keyboard positions follow [PCSX2's layout](https://github.com/PCSX2/pcsx2/blob/master/pcsx2/Input/InputManager.cpp), with Space added for jump/select:
+Touch controls appear on phones. Use `?touch` for layout testing. Keyboard positions follow [PCSX2's layout](https://github.com/PCSX2/pcsx2/blob/master/pcsx2/Input/InputManager.cpp) with Space added for jump/select.
 
-| Action | Keys |
-| --- | --- |
-| Left stick (steer / air adjustment) | WASD |
-| D-pad (steer / prewind / spins) | Arrows |
-| Crouch / jump / select (Cross) | Space or K |
-| Back (Triangle) | I |
-| Square / Circle | J / L |
-| L1 / R1 | Q / E |
-| L2 / R2 | 1 / 3 |
-| Left / right stick click | 2 / 4 |
-| Right stick | T / F / G / H |
-| Game Start / Select | Enter (including numpad Enter) / Backspace |
-| Player pause / resume | Escape |
-| Fullscreen | Alt+Enter or double-click the game |
+| Action | DualSense | Xbox | Keyboard |
+| --- | --- | --- | --- |
+| Steer / air adjustment | Left stick | Left stick | WASD |
+| Steer / prewind / spins | D-pad | D-pad | Arrows |
+| Crouch / jump / select | Cross | A | Space or K |
+| Back | Triangle | Y | I |
+| Square / Circle | Square / Circle | X / B | J / L |
+| Shoulders | L1 / R1 | LB / RB | Q / E |
+| Triggers | L2 / R2 | LT / RT | 1 / 3 |
+| Stick clicks | L3 / R3 | LS / RS | 2 / 4 |
+| Right stick | Right stick | Right stick | T / F / G / H |
+| Game Start / Select | Options / Create | Menu / View | Enter (including numpad Enter) / Backspace |
+| Player pause / resume | — | — | Escape |
+| Fullscreen | — | — | Alt+Enter or double-click the game |
 
 Z/X remain Cross/Circle aliases. WASD and arrows operate independently; opposing directions on the same stick cancel to neutral. Browser shortcuts and focused form controls do not become game inputs. Browsers can consume Escape while leaving native fullscreen. Losing window focus or hiding the tab pauses play; use Resume after returning.
 

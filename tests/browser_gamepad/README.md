@@ -33,14 +33,14 @@ fails before Play. Run with `SSX3_TEST_DENY_GAMEPAD=1` as a negative control;
 it must exit unsuccessfully with `Native browser Gamepad API access failed`.
 This prevents simulated inputs from hiding a browser permission failure.
 
-Each browser checks 27 checkpoints: independent keyboard stick/D-pad channels;
-all sixteen standard controller buttons against fixed PS2 bit assignments;
-both sticks and analog trigger pressure; two-player input; disconnect,
-reconnect and reordered snapshots; temporary API denial and recovery; actual
-tab hiding; neutral input after native pause acknowledgement and return to focus; restoration of
-held controls before native resume; and neutral input after all controllers
-disconnect. Native frame progress must continue and application errors fail
-the run.
+Each browser checks 31 checkpoints covering keyboard controls, all sixteen
+standard controller buttons, both sticks, analog trigger pressure, haptics
+failure, two-player input, disconnection, reordered snapshots and API denial.
+The DualSense and Xbox fixtures check small center offsets, a Steam mirror,
+unplugging a held pad and standalone virtual input. Hiding the tab must
+neutralize both ports after pause acknowledgement. Resume must restore held
+controls before native play continues. The driver checks native frame
+progress and fails on application errors.
 
 The test supplies standard Gamepad API snapshots and observes calls to the
 actual native worker exports after forwarding them unchanged. It does not

@@ -325,6 +325,42 @@ const delay = (ms) => new Promise((r) => setTimeout(r, ms));
   v = await query("all-disconnected-neutral");
   assert.deepEqual(v.pads["0"], [0, 128, 128, 128, 128]);
   assert.deepEqual(v.connected["1"], [0]);
+  assert.deepEqual(v.pads["1"], [0, 128, 128, 128, 128]);
+  // Browser snapshots observed with Linux Bluetooth-bus virtual devices.
+  await page.evaluate(() => {
+    const sony = qaMakePad(2), xbox = qaMakePad(4), steam = qaMakePad(1);
+    sony.id = "Sony Interactive Entertainment Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)";
+    xbox.id = "045e-0b13-Xbox Wireless Controller";
+    steam.id = "28de-11ff-Microsoft X-Box 360 pad 0";
+    sony.axes = [0.008, -0.008, 0.004, 0.008];
+    sony.buttons[0] = { pressed: true, value: 1 };
+    sony.buttons[9] = { pressed: true, value: 1 };
+    xbox.axes = [-1, 0.01, 0.5, 1];
+    xbox.buttons[7] = { pressed: true, value: 0.75 };
+    xbox.buttons[12] = { pressed: true, value: 1 };
+    qaPads = [null, steam, sony, null, xbox];
+    pollInput();
+  });
+  v = await query("dualsense-xbox-with-steam-mirror");
+  assert.deepEqual(v.pads["0"], [0x4008, 128, 128, 128, 128]);
+  assert.deepEqual(v.pads["1"], [0x210, 0, 128, 191, 255]);
+  assert.equal((v.pressure["1"][2] >>> 8) & 255, 191);
+  await page.evaluate(() => {
+    qaPads[2] = null;
+    pollInput();
+  });
+  v = await query("dualsense-detach-keeps-xbox");
+  assert.deepEqual(v.pads["0"], [0, 128, 128, 128, 128]);
+  assert.equal(v.pads["1"][0], 0x210);
+  await page.evaluate(() => {
+    qaPads = [qaPads[1]];
+    qaPads[0].buttons[0] = { pressed: true, value: 1 };
+    pollInput();
+  });
+  v = await query("standalone-virtual-controller");
+  assert.equal(v.pads["0"][0], 0x4000);
+  assert.deepEqual(v.pads["1"], [0, 128, 128, 128, 128]);
+  await page.evaluate(() => { qaPads = []; pollInput(); });
   const f = v.frame;
   await delay(1000);
   assert((await query()).frame > f);

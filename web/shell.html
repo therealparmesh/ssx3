@@ -928,6 +928,9 @@ const padButtons = [[0, 14], [1, 13], [2, 15], [3, 12], [4, 10], [5, 11], [6, 8]
                     [12, 4], [13, 6], [14, 7], [15, 5]];
 const noGamepads = [];
 const axis = (v) => Number.isFinite(v) ? Math.max(0, Math.min(255, Math.round((v + 1) * 127.5))) : 128;
+// Bluetooth sticks can rest slightly off center. Keep touch input and
+// controller travel outside the dead zone at their original resolution.
+const stickAxis = value => Math.abs(value) < 0.06 ? 128 : axis(value);
 document.getElementById('settings').addEventListener('toggle', (e) => {
   if (!e.target.open && Module.running) canvas.focus();
 });
@@ -983,7 +986,13 @@ function pollPlayer(port, gamepad, own) {
     player.plugged = plugged;
     Module._ps2web_pad_connected(port, plugged ? 1 : 0);
   }
-  if (!plugged) { player.pad = -1; return; }
+  if (!plugged) {
+    if (player.pad !== -1) Module._ps2web_pad(port, 0, 128, 128, 128, 128);
+    player.pad = -1;
+    player.rumbleController = null;
+    player.rumblePending = null;
+    return;
+  }
   let buttons = 0, lx = 128, ly = 128, rx = 128, ry = 128;
   const pressure = player.values;
   pressure.fill(255);
@@ -1010,12 +1019,12 @@ function pollPlayer(port, gamepad, own) {
       if (!(full & (1 << bit))) pressure[bit] = Math.max(1, Math.round((b.value > 0 ? b.value : 1) * 255));
     }
     if (gamepad.axes.length >= 2) {
-      if (lx === 128) lx = axis(gamepad.axes[0]);
-      if (ly === 128) ly = axis(gamepad.axes[1]);
+      if (lx === 128) lx = stickAxis(gamepad.axes[0]);
+      if (ly === 128) ly = stickAxis(gamepad.axes[1]);
     }
     if (gamepad.axes.length >= 4) {
-      if (rx === 128) rx = axis(gamepad.axes[2]);
-      if (ry === 128) ry = axis(gamepad.axes[3]);
+      if (rx === 128) rx = stickAxis(gamepad.axes[2]);
+      if (ry === 128) ry = stickAxis(gamepad.axes[3]);
     }
   }
   const state = buttons + lx * 65536 + ly * 16777216 + rx * 4294967296 + ry * 1099511627776;
@@ -1073,8 +1082,31 @@ function showControllerStatus(pads, unavailable = false) {
     label.classList.toggle('connected', state > 0);
   }
 }
+// On Linux, Steam can expose an idle Xbox 360 mirror alongside the
+// Bluetooth Xbox pad. Prefer the physical pad even if the mirror came
+// first. Keep a standalone virtual controller usable.
+const steamMirror = /^28de-11ff-|Vendor: 28de Product: 11ff/i;
+const wirelessXbox = /Xbox Wireless Controller/i;
+const directPads = [];
+function connectedPads() {
+  const pads = navigator.getGamepads ? navigator.getGamepads() : noGamepads;
+  let mirror = false, xbox = false;
+  for (let i = 0; i < pads.length; ++i) {
+    const pad = pads[i];
+    if (!pad?.connected) continue;
+    if (steamMirror.test(pad.id)) mirror = true;
+    else if (wirelessXbox.test(pad.id)) xbox = true;
+  }
+  directPads.length = 0;
+  if (!mirror || !xbox) return pads;
+  for (let i = 0; i < pads.length; ++i) {
+    const pad = pads[i];
+    if (pad?.connected && !steamMirror.test(pad.id)) directPads.push(pad);
+  }
+  return directPads;
+}
 function refreshControllerStatus() {
-  try { showControllerStatus(navigator.getGamepads ? navigator.getGamepads() : noGamepads, !navigator.getGamepads); }
+  try { showControllerStatus(connectedPads(), !navigator.getGamepads); }
   catch (error) { showControllerStatus(noGamepads, true); }
 }
 window.addEventListener('gamepadconnected', refreshControllerStatus);
@@ -1088,7 +1120,7 @@ function pollInput() {
   if (document.hidden || !inputFocused || Module.failed) return;
   let pads = noGamepads, controllerUnavailable = false;
   try {
-    pads = navigator.getGamepads ? navigator.getGamepads() : noGamepads;
+    pads = connectedPads();
     // Keep each connected controller on its port when another disconnects.
     // Scan the browser snapshot directly without copying or filtering it.
     for (let port = 0; port < players.length; ++port) {

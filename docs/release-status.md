@@ -2,9 +2,9 @@
 
 ## Readiness and known failures
 
-Publication remains on hold. Five of six local runs passed. Two consecutive
-two-thread Chromium submissions took 26.44 and 25.33 ms between draws,
-above the 25 ms release limit. All six runs passed audio checks.
+Publication remains on hold. All three four-thread runs passed. Two-thread
+runs had 11 gaps above 25 ms. The worst was 38.95 ms in Chromium. All audio
+checks passed.
 Mac-specific qualification is out of scope.
 
 The iPhone 14 Firefox report of slow play and tab restarts with touch controls is
@@ -31,6 +31,36 @@ The compact pack is 2,107,113,488 bytes. Opening movies and padding were removed
 all 157 retained files matched their input checksums. Game data and generated
 game binaries stay private. The site retains authentication and its
 non-affiliation notice; that notice does not grant rights to game assets.
+
+## Sparse frame delivery and controllers on December 15
+
+When a Chromium draw empties the queue, the presenter can use one newly
+uploaded image at the next backup deadline. An image already in reserve
+still requires a spare. Replaying the two consecutive late refreshes from
+the previous build now passes without a duplicate. The browser runs below
+had more late submissions overall, all with at least two images at the
+last sampled refresh. The replay does not establish a general timing gain.
+
+| Browser and course | CPUs | Seconds | Submissions/s | p99 gap | Max gap | Over 25 ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Chromium Snow Jam | 0,1 | 90 | 59.978 | 19.67 ms | 38.95 ms | 4 |
+| Firefox Snow Jam | 0,1 | 90 | 59.977 | 20.04 ms | 28.62 ms | 4 |
+| Firefox Happiness | 0,1 | 90 | 59.999 | 19.94 ms | 28.32 ms | 3 |
+| Firefox Metro-City | 0,1,8,9 | 90 | 60.000 | 17.94 ms | 19.78 ms | 0 |
+| Chromium Snow Jam | 0,1,8,9 | 120 | 59.997 | 18.67 ms | 22.55 ms | 0 |
+| Firefox Snow Jam | 0,1,8,9 | 120 | 60.000 | 17.66 ms | 20.28 ms | 0 |
+
+All 302 clock checks passed. Firefox loopback matched 18,720,768 stereo
+frames exactly. Chromium measurement ended at the worklet. There were no
+underruns, clipping, frame replacements, failed reads or Wasm heap growth.
+
+Each browser passed 31 controller checks with synthetic snapshots. Separate
+Linux virtual Bluetooth-bus tests delivered DualSense inputs to both browsers
+and Xbox inputs to Firefox. Chromium exposed only an idle Steam virtual pad
+during the direct Xbox test. A separate simulated Steam Xbox 360 device
+delivered the full standard controls to Chromium. Each browser passed 59
+virtual-device checks including disconnection while held. Physical pairing
+and latency remain unverified.
 
 ## Presenter timer cancellation on December 15
 
@@ -664,7 +694,7 @@ including immediate neutral input while hidden and held input on resume.
 Use [building](building.md) and [validation](validation.md) for reproducible local
 commands. Current native coverage has 34 checks. The current renderer checks exercise
 11 fixture modes per browser, including negative shader/decode and failed-readback
-cases. The 600-image native comparisons apply to earlier builds. Controller checks cover 28
+cases. The 600-image native comparisons apply to earlier builds. Controller checks cover 31
 keyboard/virtual-controller checkpoints per browser; they are separate from
 physical-device qualification.
 
