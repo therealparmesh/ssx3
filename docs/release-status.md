@@ -31,6 +31,30 @@ all 157 retained files matched their input checksums. Game data and generated
 game binaries stay private. The site retains authentication and its
 non-affiliation notice; that notice does not grant rights to game assets.
 
+## Recovery after an empty refresh on December 14
+
+Presenter SHA-256 `8761acef398a60edf60f5de93c791dd3bda7601a7a4507b916cf96a521036676`.
+The Wasm file is unchanged from the disc cache build. During Snow Jam loading
+in Chromium, a frame was ready for display 19.42 ms after the previous draw
+but waited until 35.53 ms. The presenter now accepts one upload within 6 ms
+of the first empty 60 Hz refresh. The timing replay fails on the prior worker
+and passes with recovery, including the following frame and pause handling.
+
+| Browser and course | CPUs | Seconds | Submissions/s | p99 gap | Max gap | Over 25 ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Chromium Snow Jam | 0,1 | 90 | 59.983 | 19.31 ms | 32.40 ms | 2 |
+| Firefox Snow Jam | 0,1 | 90 | 59.966 | 19.24 ms | 35.50 ms | 3 |
+| Firefox Happiness | 0,1 | 90 | 59.999 | 19.90 ms | 29.32 ms | 1 |
+| Firefox Metro-City | 0,1,8,9 | 90 | 60.000 | 18.36 ms | 21.74 ms | 0 |
+| Chromium Snow Jam | 0,1,8,9 | 120 | 59.999 | 18.63 ms | 20.46 ms | 0 |
+| Firefox Snow Jam | 0,1,8,9 | 120 | 60.000 | 18.44 ms | 23.36 ms | 0 |
+
+Five of six late draws had three queued images at the last observed refresh.
+The two-thread miss count was unchanged. No draws were less than 9 ms apart.
+All 302 clock comparisons passed. Firefox loopback matched 18,720,768 stereo
+frames. Chromium coverage ended at the worklet. The heap stayed at 256 MiB
+with zero underruns, clipping, replacements or read failures.
+
 ## Disc cache lookup on December 14
 
 Local Wasm SHA-256 `de6f6907a8841b0f91315a233491f8e933586ae128ac21a652fa24d30a253c72`.

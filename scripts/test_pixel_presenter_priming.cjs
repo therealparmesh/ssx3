@@ -101,6 +101,25 @@ async function exercise(firefox, prioritized=false){
   prepare();tick();
   assert.equal(shown,18);
   assert.deepEqual(pixels.slice(-3),[16,17,18]);
+  // Replay the Snow Jam trace in milliseconds from the previous draw.
+  // Its empty tick was between two display stamps 33.33 ms apart.
+  const previous=stamp;
+  prepare();stamp=previous+16.67;raf(previous+15.32);
+  stamp=previous+17.675;await publish(19);
+  stamp=previous+19.42;prepare();
+  assert.equal(shown,19,'A slightly late image should use the empty refresh');
+  stamp=previous+31.26;await publish(20);prepare();
+  assert.equal(shown,19,'A recovered refresh must release only one image');
+  stamp=previous+35.125;raf(previous+31.985);prepare();
+  assert.equal(shown,20,'Recovery must preserve the next real refresh');
+  tick();stamp+=9;await publish(21);prepare();
+  assert.equal(shown,20,'An expired refresh must not trigger a late draw');
+  tick();prepare();assert.equal(shown,21);
+  tick();producer.pause(true);await deliver();producer.pause(false);await deliver();
+  await publish(22);await publish(23);await publish(24);prepare();
+  assert.equal(shown,21,'Pause must invalidate the unused refresh');
+  tick();prepare();tick();prepare();tick();
+  assert.equal(shown,24);assert.deepEqual(pixels.slice(-6),[19,20,21,22,23,24]);
  }
  assert.equal(producer.replacements,0);assert.deepEqual(failures,[]);producer.close();
 }

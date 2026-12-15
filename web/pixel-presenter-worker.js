@@ -34,7 +34,14 @@ importScripts('./frame-clock.js');
     if (stopped || paused || prepared) return;
     try {
       const frame = acquireFrame();
-      if (frame) { upload(frame); prepared = frame; ++preparedUploads; armBackup(); }
+      if (!frame) return;
+      upload(frame);
+      prepared = frame;
+      ++preparedUploads;
+      // A producer can publish just after an empty refresh. Use that refresh
+      // once, leaving at least 10 ms before the next nominal display tick.
+      if (missedStamp && performance.now() - missedStamp <= 6) submitFrame(missedStamp);
+      else armBackup();
     } catch (error) { failure(error); }
   }
   function acquireFrame() {
@@ -166,7 +173,7 @@ importScripts('./frame-clock.js');
         schedulePreparation();
       } else if (message?.type === 'pause') {
         paused = !!message.value; clock?.reset();
-        cancelBackup(); coveredUntil = nextStamp = 0;
+        cancelBackup(); missedStamp = coveredUntil = nextStamp = 0;
         if (paused && primeFrames === COUNT) primed = false;
         if (paused) cancelPreparation(); else schedulePreparation();
       } else if (message?.type === 'resize') {
@@ -187,7 +194,7 @@ importScripts('./frame-clock.js');
   // uploaded. Cover one overdue 60 Hz refresh only. Wait for a real refresh
   // before rearming so a throttled tab cannot drain the queue on timers.
   const interval = 1000 / 60;
-  let backup = null, nextStamp = 0, lastSubmit = 0, coveredUntil = 0;
+  let backup = null, missedStamp = 0, nextStamp = 0, lastSubmit = 0, coveredUntil = 0;
   function cancelBackup() {
     if (backup !== null && typeof backup !== "function") clearTimeout(backup);
     backup = null;
@@ -218,9 +225,15 @@ importScripts('./frame-clock.js');
   function submitFrame(stamp) {
     const uploaded = prepared !== null;
     const frame = prepared || acquireFrame(); prepared = null;
-    // A drained queue no longer has a valid deadline. Let the first new
-    // image re-establish the timeline on a real refresh.
-    if (!frame) { nextStamp = 0; return; }
+    missedStamp = 0;
+    if (!frame) {
+      // Only the first empty 60 Hz refresh can be recovered. A timer,
+      // a longer stall or a different refresh rate needs a new real tick.
+      if (nextStamp && !coveredUntil && Math.abs(clock.refreshInterval() - interval) <= 0.3)
+        missedStamp = stamp;
+      nextStamp = 0;
+      return;
+    }
     if (!uploaded) { upload(frame); if (prepareUploads) ++fallbackUploads; }
     draw(frame);
     ++shown; clock.presented(stamp);
