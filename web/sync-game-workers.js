@@ -7,6 +7,6 @@ addToLibrary({
   $ps2SyncWorkerExports__postset: 'ps2SyncWorkerExports();',
   $ps2SyncWorkerExports: () => {
     if (!ENVIRONMENT_IS_PTHREAD) return;
-    Asyncify.instrumentWasmExports = exports => exports;
+    Asyncify.instrumentWasmExports = (exports) => exports;
   },
 });

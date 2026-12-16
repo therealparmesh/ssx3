@@ -37,7 +37,7 @@ std::string offset(std::int32_t imm) {
 }
 
 class Layout {
-public:
+  public:
     Layout(const Program &p, std::uint32_t bits) : bits_(bits) {
         origin_ = p.base & ~(size() - 1);
         count_ = ((p.end - origin_) + size() - 1) >> bits;
@@ -49,7 +49,7 @@ public:
     std::uint32_t unit_of(std::uint32_t a) const { return (a - origin_) >> bits_; }
     std::uint32_t base_of(std::uint32_t u) const { return origin_ + (u << bits_); }
 
-private:
+  private:
     std::uint32_t bits_;
     std::uint32_t origin_{};
     std::uint32_t count_{};
@@ -72,7 +72,7 @@ struct UnitRow {
 };
 
 class Generator {
-public:
+  public:
     Generator(const Translation &t, const CodegenOptions &options)
         : image_(*t.image), p_(*t.program), links_(t.links), prefix_(t.prefix), relocatable_(t.relocatable), options_(options),
           layout_(*t.program, options.unit_bits) {}
@@ -89,7 +89,7 @@ public:
         return rows;
     }
 
-private:
+  private:
     std::string unit_name(std::uint32_t u) const { return std::format("{}unit_{:04X}", prefix_, u); }
     std::string table_name(std::uint32_t u) const { return std::format("{}entries_{:04X}", prefix_, u); }
     std::string pc(std::uint32_t a) const { return relocatable_ ? std::format("(B + {})", hex(a)) : hex(a); }
@@ -139,8 +139,7 @@ private:
             }
             const std::uint32_t next = a + 4;
             if (layout_.unit_of(next) != layout_.unit_of(a) && p_.is_code(next)) p_.entries.insert(next);
-            if (has_delay_slot(i.op) && layout_.unit_of(a + 8) != layout_.unit_of(a) && p_.is_code(a + 8))
-                p_.entries.insert(a + 8);
+            if (has_delay_slot(i.op) && layout_.unit_of(a + 8) != layout_.unit_of(a) && p_.is_code(a + 8)) p_.entries.insert(a + 8);
         }
     }
 
@@ -235,8 +234,10 @@ private:
                 falls = fl != Flow::Jump && fl != Flow::JumpRegister;
                 skip = true;
                 if (falls && (labels_.count(a + 4) || !in_unit(a + 4))) {
-                    if (in_unit(a + 8)) line("goto " + label(a + 8) + ";");
-                    else exit_to(a + 8);
+                    if (in_unit(a + 8))
+                        line("goto " + label(a + 8) + ";");
+                    else
+                        exit_to(a + 8);
                     falls = false;
                 }
             }
@@ -247,8 +248,10 @@ private:
     }
 
     void line(const std::string &text) {
-        if (capture_) *capture_ += text + " ";
-        else out_ << "    " << text << "\n";
+        if (capture_)
+            *capture_ += text + " ";
+        else
+            out_ << "    " << text << "\n";
     }
 
     void flush() {
@@ -274,23 +277,23 @@ private:
         if (in_unit(t) && p_.is_code(t)) return check + "goto " + label(t) + ";";
         if (!options_.tail_calls) return check + std::format("c.pc = {}; return;", pc(t));
         if (p_.is_code(t))
-            return check + std::format("{}[[clang::musttail]] return {}(c, {}u, depth);", rebase(), unit_name(layout_.unit_of(t)), id_of(t));
+            return check +
+                   std::format("{}[[clang::musttail]] return {}(c, {}u, depth);", rebase(), unit_name(layout_.unit_of(t)), id_of(t));
         return std::format("c.pc = {}; [[clang::musttail]] return dispatch(c, 0u, depth);", pc(t));
     }
 
     // Returning a guest PC lets the outer execution loop dispatch the next
     // unit without growing the host stack on targets without tail calls.
-    std::string tail_dispatch() const {
-        return options_.tail_calls ? "[[clang::musttail]] return dispatch(c, 0u, depth);" : "return;";
-    }
+    std::string tail_dispatch() const { return options_.tail_calls ? "[[clang::musttail]] return dispatch(c, 0u, depth);" : "return;"; }
 
     std::string call_to(std::uint32_t t, std::uint32_t ret) {
         std::string invoke;
         if (p_.is_code(t))
-            invoke = relocatable_ ? std::format("if (depth < kMaxDepth) {{ c.base = B; {}(c, {}u, depth + 1u); }} else {{ c.pc = {}; return; }}",
-                                                unit_name(layout_.unit_of(t)), id_of(t), pc(t))
-                                  : std::format("if (depth < kMaxDepth) {}(c, {}u, depth + 1u); else {{ c.pc = {}; return; }}",
-                                                unit_name(layout_.unit_of(t)), id_of(t), pc(t));
+            invoke = relocatable_
+                         ? std::format("if (depth < kMaxDepth) {{ c.base = B; {}(c, {}u, depth + 1u); }} else {{ c.pc = {}; return; }}",
+                                       unit_name(layout_.unit_of(t)), id_of(t), pc(t))
+                         : std::format("if (depth < kMaxDepth) {}(c, {}u, depth + 1u); else {{ c.pc = {}; return; }}",
+                                       unit_name(layout_.unit_of(t)), id_of(t), pc(t));
         else
             invoke = std::format("call(c, {}, depth + 1u);", pc(t));
         return invoke + std::format(" if (c.pc != {}) [[unlikely]] return;", pc(ret));
@@ -298,18 +301,34 @@ private:
 
     std::string condition(const Insn &i) {
         switch (i.op) {
-        case Beq: case Beql: return d(i.rs()) + " == " + d(i.rt());
-        case Bne: case Bnel: return d(i.rs()) + " != " + d(i.rt());
-        case Blez: case Blezl: return sd(i.rs()) + " <= 0";
-        case Bgtz: case Bgtzl: return sd(i.rs()) + " > 0";
-        case Bltz: case Bltzl: case Bltzal: case Bltzall: return sd(i.rs()) + " < 0";
-        case Bgez: case Bgezl: case Bgezal: case Bgezall: return sd(i.rs()) + " >= 0";
-        case Bc0f: case Bc0fl: return "!cpcond0(c)";
-        case Bc0t: case Bc0tl: return "cpcond0(c)";
-        case Bc1f: case Bc1fl: return "!(c.fcr31 & kFpuCondition)";
-        case Bc1t: case Bc1tl: return "(c.fcr31 & kFpuCondition) != 0";
-        case Bc2f: case Bc2fl: return "!vu0_busy(c)";
-        case Bc2t: case Bc2tl: return "vu0_busy(c)";
+        case Beq:
+        case Beql: return d(i.rs()) + " == " + d(i.rt());
+        case Bne:
+        case Bnel: return d(i.rs()) + " != " + d(i.rt());
+        case Blez:
+        case Blezl: return sd(i.rs()) + " <= 0";
+        case Bgtz:
+        case Bgtzl: return sd(i.rs()) + " > 0";
+        case Bltz:
+        case Bltzl:
+        case Bltzal:
+        case Bltzall: return sd(i.rs()) + " < 0";
+        case Bgez:
+        case Bgezl:
+        case Bgezal:
+        case Bgezall: return sd(i.rs()) + " >= 0";
+        case Bc0f:
+        case Bc0fl: return "!cpcond0(c)";
+        case Bc0t:
+        case Bc0tl: return "cpcond0(c)";
+        case Bc1f:
+        case Bc1fl: return "!(c.fcr31 & kFpuCondition)";
+        case Bc1t:
+        case Bc1tl: return "(c.fcr31 & kFpuCondition) != 0";
+        case Bc2f:
+        case Bc2fl: return "!vu0_busy(c)";
+        case Bc2t:
+        case Bc2tl: return "vu0_busy(c)";
         default: throw std::runtime_error(std::string("no condition for ") + name(i.op));
         }
     }
@@ -332,52 +351,46 @@ private:
         const std::string link = std::format("c.r[31].sd[0] = static_cast<std::int32_t>({});", pc(ret));
         const std::uint32_t t = i.branch_target_of();
         if (dynamic_jump(a)) {
-            const std::string target = std::format("const std::uint32_t t = (({} + 4u) & 0xF0000000u) | ((ld32({}) & 0x03FFFFFFu) << 2);", pc(a), pc(a));
+            const std::string target =
+                std::format("const std::uint32_t t = (({} + 4u) & 0xF0000000u) | ((ld32({}) & 0x03FFFFFFu) << 2);", pc(a), pc(a));
             if (i.op == Jal)
-                line(std::format("{{ {} {} {} call(c, t, depth + 1u); if (c.pc != {}) [[unlikely]] return; }}", target, link, slot, pc(ret)));
+                line(std::format("{{ {} {} {} call(c, t, depth + 1u); if (c.pc != {}) [[unlikely]] return; }}", target, link, slot,
+                                 pc(ret)));
             else
                 line(std::format("{{ {} {} c.pc = t; {} }}", target, slot, tail_dispatch()));
             return;
         }
         switch (i.op) {
-        case Jal:
-            line(std::format("{{ {} {} {} }}", link, slot, call_to(t, ret)));
-            return;
-        case Bltzal: case Bgezal:
-            line(std::format("{{ const bool t = {}; {} {} if (t) {{ {} }} }}", condition(i), link, slot, call_to(t, ret)));
-            return;
-        case Bltzall: case Bgezall:
+        case Jal: line(std::format("{{ {} {} {} }}", link, slot, call_to(t, ret))); return;
+        case Bltzal:
+        case Bgezal: line(std::format("{{ const bool t = {}; {} {} if (t) {{ {} }} }}", condition(i), link, slot, call_to(t, ret))); return;
+        case Bltzall:
+        case Bgezall:
             line(std::format("{{ const bool t = {}; {} if (t) {{ {} {} }} }}", condition(i), link, slot, call_to(t, ret)));
             return;
-        default:
-            break;
+        default: break;
         }
         switch (flow(i.op)) {
-        case Flow::Branch:
-            line(std::format("{{ const bool t = {}; {} if (t) {{ {} }} }}", condition(i), slot, jump(t, a)));
-            break;
-        case Flow::BranchLikely:
-            line(std::format("if ({}) {{ {} {} }}", condition(i), slot, jump(t, a)));
-            break;
-        case Flow::Jump:
-            line(std::format("{{ {} {} }}", slot, jump(t, a)));
-            break;
+        case Flow::Branch: line(std::format("{{ const bool t = {}; {} if (t) {{ {} }} }}", condition(i), slot, jump(t, a))); break;
+        case Flow::BranchLikely: line(std::format("if ({}) {{ {} {} }}", condition(i), slot, jump(t, a))); break;
+        case Flow::Jump: line(std::format("{{ {} {} }}", slot, jump(t, a))); break;
         case Flow::JumpRegister:
             if (i.rs() == 31) {
                 line(std::format("{{ const std::uint32_t t = {}; {} c.pc = t; return; }}", w(31), slot));
             } else {
-                line(std::format("{{ const std::uint32_t t = {}; {} c.pc = t; if (t - {} < {}u) {{ entry = {}[(t - {}) >> 2]; if (entry) goto dispatch_entry; }} {} }}",
-                                 w(i.rs()), slot, pc(base_), layout_.size(), table_name(layout_.unit_of(base_)), pc(base_), tail_dispatch()));
+                line(std::format(
+                    "{{ const std::uint32_t t = {}; {} c.pc = t; if (t - {} < {}u) {{ entry = {}[(t - {}) >> 2]; if (entry) goto dispatch_entry; }} {} }}",
+                    w(i.rs()), slot, pc(base_), layout_.size(), table_name(layout_.unit_of(base_)), pc(base_), tail_dispatch()));
             }
             break;
         case Flow::CallRegister: {
             const std::string set = i.rd() ? std::format("c.r[{}].sd[0] = static_cast<std::int32_t>({});", i.rd(), pc(ret)) : "";
-            line(std::format("{{ const std::uint32_t t = {}; {} {} c.pc = t; call(c, t, depth + 1u); if (c.pc != {}) [[unlikely]] return; }}",
-                             w(i.rs()), set, slot, pc(ret)));
+            line(std::format(
+                "{{ const std::uint32_t t = {}; {} {} c.pc = t; call(c, t, depth + 1u); if (c.pc != {}) [[unlikely]] return; }}", w(i.rs()),
+                set, slot, pc(ret)));
             break;
         }
-        default:
-            throw std::runtime_error("unexpected control flow");
+        default: throw std::runtime_error("unexpected control flow");
         }
     }
 
@@ -407,9 +420,7 @@ private:
         line(std::format("vu::{}(c.vu0, {}u, {}u, {}u, {});", op, i.dest(), i.fd(), i.fs(), t));
     }
 
-    void vacc(const char *op, const Insn &i) {
-        line(std::format("vu::{}(c.vu0, {}u, {}u, {}u);", op, i.dest(), i.fs(), i.ft()));
-    }
+    void vacc(const char *op, const Insn &i) { line(std::format("vu::{}(c.vu0, {}u, {}u, {}u);", op, i.dest(), i.fs(), i.ft())); }
 
     void vaccbc(const char *op, const Insn &i, const std::string &t) {
         line(std::format("vu::{}(c.vu0, {}u, {}u, {});", op, i.dest(), i.fs(), t));
@@ -421,20 +432,28 @@ private:
         const std::uint32_t rs = i.rs(), rt = i.rt(), rd = i.rd(), sa = i.sa();
         const std::uint32_t fsf = (i.word >> 21) & 3u, ftf = (i.word >> 23) & 3u;
         switch (i.op) {
-        case Sll: if (i.word) set_w(rd, std::format("{} << {}", w(rt), sa)); break;
+        case Sll:
+            if (i.word) set_w(rd, std::format("{} << {}", w(rt), sa));
+            break;
         case Srl: set_w(rd, std::format("{} >> {}", w(rt), sa)); break;
         case Sra: set_w(rd, std::format("static_cast<std::uint32_t>(static_cast<std::int32_t>({}) >> {})", w(rt), sa)); break;
         case Sllv: set_w(rd, std::format("{} << ({} & 31u)", w(rt), w(rs))); break;
         case Srlv: set_w(rd, std::format("{} >> ({} & 31u)", w(rt), w(rs))); break;
         case Srav: set_w(rd, std::format("static_cast<std::uint32_t>(static_cast<std::int32_t>({}) >> ({} & 31u))", w(rt), w(rs))); break;
-        case Movz: if (rd) line(std::format("if ({} == 0) c.r[{}].d[0] = {};", d(rt), rd, d(rs))); break;
-        case Movn: if (rd) line(std::format("if ({} != 0) c.r[{}].d[0] = {};", d(rt), rd, d(rs))); break;
+        case Movz:
+            if (rd) line(std::format("if ({} == 0) c.r[{}].d[0] = {};", d(rt), rd, d(rs)));
+            break;
+        case Movn:
+            if (rd) line(std::format("if ({} != 0) c.r[{}].d[0] = {};", d(rt), rd, d(rs)));
+            break;
         case Syscall:
             flush();
             line(std::format("c.pc = {}; syscall(c, {}); if (c.pc != {}) return;", pc(i.pc + 4), pc(i.pc), pc(i.pc + 4)));
             break;
         case Break: line(std::format("breakpoint(c, {});", pc(i.pc))); break;
-        case Sync: case Cache: case Pref: break;
+        case Sync:
+        case Cache:
+        case Pref: break;
         case Mfhi: set_d(rd, "c.hi.d[0]"); break;
         case Mflo: set_d(rd, "c.lo.d[0]"); break;
         case Mfhi1: set_d(rd, "c.hi.d[1]"); break;
@@ -446,10 +465,19 @@ private:
         case Dsllv: set_d(rd, std::format("{} << ({} & 63u)", d(rt), w(rs))); break;
         case Dsrlv: set_d(rd, std::format("{} >> ({} & 63u)", d(rt), w(rs))); break;
         case Dsrav: set_d(rd, std::format("static_cast<std::uint64_t>({} >> ({} & 63u))", sd(rt), w(rs))); break;
-        case Mult: case Multu: case Mult1: case Multu1: case Madd: case Maddu: case Madd1: case Maddu1: {
+        case Mult:
+        case Multu:
+        case Mult1:
+        case Multu1:
+        case Madd:
+        case Maddu:
+        case Madd1:
+        case Maddu1: {
             const bool one = i.op == Mult1 || i.op == Multu1 || i.op == Madd1 || i.op == Maddu1;
-            const char *fn = (i.op == Mult || i.op == Mult1) ? "mult" : (i.op == Multu || i.op == Multu1) ? "multu"
-                           : (i.op == Madd || i.op == Madd1) ? "madd" : "maddu";
+            const char *fn = (i.op == Mult || i.op == Mult1)     ? "mult"
+                             : (i.op == Multu || i.op == Multu1) ? "multu"
+                             : (i.op == Madd || i.op == Madd1)   ? "madd"
+                                                                 : "maddu";
             line(std::format("mmi::{}(c, {}, {}, {});", fn, one ? 1 : 0, w(rs), w(rt)));
             set_d(rd, std::format("c.lo.d[{}]", one ? 1 : 0));
             break;
@@ -458,8 +486,10 @@ private:
         case Divu: line(std::format("mmi::divu(c, 0, {}, {});", w(rs), w(rt))); break;
         case Div1: line(std::format("mmi::div(c, 1, {}, {});", w(rs), w(rt))); break;
         case Divu1: line(std::format("mmi::divu(c, 1, {}, {});", w(rs), w(rt))); break;
-        case Add: case Addu: set_w(rd, w(rs) + " + " + w(rt)); break;
-        case Sub: case Subu: set_w(rd, w(rs) + " - " + w(rt)); break;
+        case Add:
+        case Addu: set_w(rd, w(rs) + " + " + w(rt)); break;
+        case Sub:
+        case Subu: set_w(rd, w(rs) + " - " + w(rt)); break;
         case And: set_d(rd, d(rs) + " & " + d(rt)); break;
         case Or: set_d(rd, d(rs) + " | " + d(rt)); break;
         case Xor: set_d(rd, d(rs) + " ^ " + d(rt)); break;
@@ -470,8 +500,10 @@ private:
         case Mtsah: line(std::format("c.sa = (({} ^ {}u) & 7u) * 2u;", w(rs), i.uimm())); break;
         case Slt: set_d(rd, std::format("{} < {} ? 1ull : 0ull", sd(rs), sd(rt))); break;
         case Sltu: set_d(rd, std::format("{} < {} ? 1ull : 0ull", d(rs), d(rt))); break;
-        case Dadd: case Daddu: set_d(rd, d(rs) + " + " + d(rt)); break;
-        case Dsub: case Dsubu: set_d(rd, d(rs) + " - " + d(rt)); break;
+        case Dadd:
+        case Daddu: set_d(rd, d(rs) + " + " + d(rt)); break;
+        case Dsub:
+        case Dsubu: set_d(rd, d(rs) + " - " + d(rt)); break;
         case Tge: line(std::format("if ({} >= {}) trap(c, {});", sd(rs), sd(rt), pc(i.pc))); break;
         case Tgeu: line(std::format("if ({} >= {}) trap(c, {});", d(rs), d(rt), pc(i.pc))); break;
         case Tlt: line(std::format("if ({} < {}) trap(c, {});", sd(rs), sd(rt), pc(i.pc))); break;
@@ -490,7 +522,8 @@ private:
         case Dsll32: set_d(rd, std::format("{} << {}", d(rt), sa + 32)); break;
         case Dsrl32: set_d(rd, std::format("{} >> {}", d(rt), sa + 32)); break;
         case Dsra32: set_d(rd, std::format("static_cast<std::uint64_t>({} >> {})", sd(rt), sa + 32)); break;
-        case Addi: case Addiu: set_w(rt, w(rs) + imm(i)); break;
+        case Addi:
+        case Addiu: set_w(rt, w(rs) + imm(i)); break;
         case Slti: set_d(rt, std::format("{} < {}ll ? 1ull : 0ull", sd(rs), i.simm())); break;
         case Sltiu: set_d(rt, std::format("{} < static_cast<std::uint64_t>({}ll) ? 1ull : 0ull", d(rs), i.simm())); break;
         case Andi: set_d(rt, std::format("{} & {}", d(rs), uimm(i))); break;
@@ -498,33 +531,84 @@ private:
         case Xori: set_d(rt, std::format("{} ^ {}", d(rs), uimm(i))); break;
         case Lui:
             if (!rt) break;
-            if (const auto e = field(i)) line(std::format("c.r[{}].sd[0] = static_cast<std::int32_t>({} << 16);", rt, *e));
-            else line(std::format("c.r[{}].sd[0] = static_cast<std::int32_t>({});", rt, hex(i.uimm() << 16)));
+            if (const auto e = field(i))
+                line(std::format("c.r[{}].sd[0] = static_cast<std::int32_t>({} << 16);", rt, *e));
+            else
+                line(std::format("c.r[{}].sd[0] = static_cast<std::int32_t>({});", rt, hex(i.uimm() << 16)));
             break;
-        case Daddi: case Daddiu:
-            if (const auto e = field(i)) set_d(rt, std::format("{} + static_cast<std::uint64_t>(static_cast<std::int64_t>(static_cast<std::int16_t>({})))", d(rs), *e));
-            else set_d(rt, std::format("{} + static_cast<std::uint64_t>({}ll)", d(rs), i.simm()));
+        case Daddi:
+        case Daddiu:
+            if (const auto e = field(i))
+                set_d(rt,
+                      std::format("{} + static_cast<std::uint64_t>(static_cast<std::int64_t>(static_cast<std::int16_t>({})))", d(rs), *e));
+            else
+                set_d(rt, std::format("{} + static_cast<std::uint64_t>({}ll)", d(rs), i.simm()));
             break;
-        case Ldl: if (rt) line(std::format("ldl({}, {});", reg(rt), address(i))); break;
-        case Ldr: if (rt) line(std::format("ldr({}, {});", reg(rt), address(i))); break;
-        case Lwl: if (rt) line(std::format("lwl({}, {});", reg(rt), address(i))); break;
-        case Lwr: if (rt) line(std::format("lwr({}, {});", reg(rt), address(i))); break;
+        case Ldl:
+            if (rt) line(std::format("ldl({}, {});", reg(rt), address(i)));
+            break;
+        case Ldr:
+            if (rt) line(std::format("ldr({}, {});", reg(rt), address(i)));
+            break;
+        case Lwl:
+            if (rt) line(std::format("lwl({}, {});", reg(rt), address(i)));
+            break;
+        case Lwr:
+            if (rt) line(std::format("lwr({}, {});", reg(rt), address(i)));
+            break;
         case Sdl: line(std::format("sdl({}, {});", reg(rt), address(i))); break;
         case Sdr: line(std::format("sdr({}, {});", reg(rt), address(i))); break;
         case Swl: line(std::format("swl({}, {});", reg(rt), address(i))); break;
         case Swr: line(std::format("swr({}, {});", reg(rt), address(i))); break;
         case Lq:
-            if (rt) line(std::format("ld128({} & ~15u, {});", address(i), reg(rt)));
-            else line(std::format("{{ Reg128 scratch; ld128({} & ~15u, scratch); }}", address(i)));
+            if (rt)
+                line(std::format("ld128({} & ~15u, {});", address(i), reg(rt)));
+            else
+                line(std::format("{{ Reg128 scratch; ld128({} & ~15u, scratch); }}", address(i)));
             break;
         case Sq: line(std::format("st128({} & ~15u, {});", address(i), reg(rt))); break;
-        case Lb: if (rt) line(std::format("c.r[{}].sd[0] = static_cast<std::int8_t>(ld8({}));", rt, address(i))); else line(std::format("(void)ld8({});", address(i))); break;
-        case Lbu: if (rt) line(std::format("c.r[{}].d[0] = ld8({});", rt, address(i))); else line(std::format("(void)ld8({});", address(i))); break;
-        case Lh: if (rt) line(std::format("c.r[{}].sd[0] = static_cast<std::int16_t>(ld16({}));", rt, address(i))); else line(std::format("(void)ld16({});", address(i))); break;
-        case Lhu: if (rt) line(std::format("c.r[{}].d[0] = ld16({});", rt, address(i))); else line(std::format("(void)ld16({});", address(i))); break;
-        case Lw: if (rt) line(std::format("set32(c.r[{}], ld32({}));", rt, address(i))); else line(std::format("(void)ld32({});", address(i))); break;
-        case Lwu: if (rt) line(std::format("c.r[{}].d[0] = ld32({});", rt, address(i))); else line(std::format("(void)ld32({});", address(i))); break;
-        case Ld: if (rt) line(std::format("c.r[{}].d[0] = ld64({});", rt, address(i))); else line(std::format("(void)ld64({});", address(i))); break;
+        case Lb:
+            if (rt)
+                line(std::format("c.r[{}].sd[0] = static_cast<std::int8_t>(ld8({}));", rt, address(i)));
+            else
+                line(std::format("(void)ld8({});", address(i)));
+            break;
+        case Lbu:
+            if (rt)
+                line(std::format("c.r[{}].d[0] = ld8({});", rt, address(i)));
+            else
+                line(std::format("(void)ld8({});", address(i)));
+            break;
+        case Lh:
+            if (rt)
+                line(std::format("c.r[{}].sd[0] = static_cast<std::int16_t>(ld16({}));", rt, address(i)));
+            else
+                line(std::format("(void)ld16({});", address(i)));
+            break;
+        case Lhu:
+            if (rt)
+                line(std::format("c.r[{}].d[0] = ld16({});", rt, address(i)));
+            else
+                line(std::format("(void)ld16({});", address(i)));
+            break;
+        case Lw:
+            if (rt)
+                line(std::format("set32(c.r[{}], ld32({}));", rt, address(i)));
+            else
+                line(std::format("(void)ld32({});", address(i)));
+            break;
+        case Lwu:
+            if (rt)
+                line(std::format("c.r[{}].d[0] = ld32({});", rt, address(i)));
+            else
+                line(std::format("(void)ld32({});", address(i)));
+            break;
+        case Ld:
+            if (rt)
+                line(std::format("c.r[{}].d[0] = ld64({});", rt, address(i)));
+            else
+                line(std::format("(void)ld64({});", address(i)));
+            break;
         case Sb: line(std::format("st8({}, static_cast<std::uint8_t>({}));", address(i), w(rt))); break;
         case Sh: line(std::format("st16({}, static_cast<std::uint16_t>({}));", address(i), w(rt))); break;
         case Sw: line(std::format("st32({}, {});", address(i), w(rt))); break;
@@ -532,20 +616,38 @@ private:
         case Lwc1: line(std::format("{} = ld32({});", f(i.ft()), address(i))); break;
         case Swc1: line(std::format("st32({}, {});", address(i), f(i.ft()))); break;
         case Lqc2:
-            if (i.ft()) line(std::format("ld128({} & ~15u, {});", address(i), vf(i.ft())));
-            else line(std::format("{{ Reg128 scratch; ld128({} & ~15u, scratch); }}", address(i)));
+            if (i.ft())
+                line(std::format("ld128({} & ~15u, {});", address(i), vf(i.ft())));
+            else
+                line(std::format("{{ Reg128 scratch; ld128({} & ~15u, scratch); }}", address(i)));
             break;
         case Sqc2: line(std::format("st128({} & ~15u, {});", address(i), vf(i.ft()))); break;
 
-        case Plzcw: if (rd) line(std::format("mmi::plzcw({}, {});", reg(rd), reg(rs))); break;
-        case Pmfhl: if (rd) line(std::format("mmi::pmfhl(c, {}, {}u);", reg(rd), sa)); break;
+        case Plzcw:
+            if (rd) line(std::format("mmi::plzcw({}, {});", reg(rd), reg(rs)));
+            break;
+        case Pmfhl:
+            if (rd) line(std::format("mmi::pmfhl(c, {}, {}u);", reg(rd), sa));
+            break;
         case Pmthl: line(std::format("mmi::pmthl(c, {});", reg(rs))); break;
-        case Psllh: if (rd) line(std::format("mmi::psllh({}, {}, {}u);", reg(rd), reg(rt), sa)); break;
-        case Psrlh: if (rd) line(std::format("mmi::psrlh({}, {}, {}u);", reg(rd), reg(rt), sa)); break;
-        case Psrah: if (rd) line(std::format("mmi::psrah({}, {}, {}u);", reg(rd), reg(rt), sa)); break;
-        case Psllw: if (rd) line(std::format("mmi::psllw({}, {}, {}u);", reg(rd), reg(rt), sa)); break;
-        case Psrlw: if (rd) line(std::format("mmi::psrlw({}, {}, {}u);", reg(rd), reg(rt), sa)); break;
-        case Psraw: if (rd) line(std::format("mmi::psraw({}, {}, {}u);", reg(rd), reg(rt), sa)); break;
+        case Psllh:
+            if (rd) line(std::format("mmi::psllh({}, {}, {}u);", reg(rd), reg(rt), sa));
+            break;
+        case Psrlh:
+            if (rd) line(std::format("mmi::psrlh({}, {}, {}u);", reg(rd), reg(rt), sa));
+            break;
+        case Psrah:
+            if (rd) line(std::format("mmi::psrah({}, {}, {}u);", reg(rd), reg(rt), sa));
+            break;
+        case Psllw:
+            if (rd) line(std::format("mmi::psllw({}, {}, {}u);", reg(rd), reg(rt), sa));
+            break;
+        case Psrlw:
+            if (rd) line(std::format("mmi::psrlw({}, {}, {}u);", reg(rd), reg(rt), sa));
+            break;
+        case Psraw:
+            if (rd) line(std::format("mmi::psraw({}, {}, {}u);", reg(rd), reg(rt), sa));
+            break;
         case Paddw: mmi3("paddw", i); break;
         case Psubw: mmi3("psubw", i); break;
         case Pcgtw: mmi3("pcgtw", i); break;
@@ -588,27 +690,42 @@ private:
         case Paddub: mmi3("paddub", i); break;
         case Psubub: mmi3("psubub", i); break;
         case Pextub: mmi3("pextub", i); break;
-        case Qfsrv: if (rd) line(std::format("mmi::qfsrv({}, {}, {}, c.sa);", reg(rd), reg(rs), reg(rt))); break;
+        case Qfsrv:
+            if (rd) line(std::format("mmi::qfsrv({}, {}, {}, c.sa);", reg(rd), reg(rs), reg(rt)));
+            break;
         case Psllvw: mmi3("psllvw", i); break;
         case Psrlvw: mmi3("psrlvw", i); break;
         case Psravw: mmi3("psravw", i); break;
-        case Pmaddw: case Pmsubw:
-            line(std::format("{{ Reg128 scratch; mmi::pmaddw(c, {}, {}, {}, {}); }}", dest_reg(i), reg(rs), reg(rt), i.op == Pmsubw ? "true" : "false"));
+        case Pmaddw:
+        case Pmsubw:
+            line(std::format("{{ Reg128 scratch; mmi::pmaddw(c, {}, {}, {}, {}); }}", dest_reg(i), reg(rs), reg(rt),
+                             i.op == Pmsubw ? "true" : "false"));
             break;
         case Pmadduw: line(std::format("{{ Reg128 scratch; mmi::pmadduw(c, {}, {}, {}); }}", dest_reg(i), reg(rs), reg(rt))); break;
         case Pmultw: line(std::format("{{ Reg128 scratch; mmi::pmultw(c, {}, {}, {}); }}", dest_reg(i), reg(rs), reg(rt))); break;
         case Pmultuw: line(std::format("{{ Reg128 scratch; mmi::pmultuw(c, {}, {}, {}); }}", dest_reg(i), reg(rs), reg(rt))); break;
-        case Pmulth: case Pmaddh: case Pmsubh:
-            line(std::format("{{ Reg128 scratch; mmi::pmulth(c, {}, {}, {}, {}); }}", dest_reg(i), reg(rs), reg(rt), i.op == Pmulth ? 0 : i.op == Pmaddh ? 1 : 2));
+        case Pmulth:
+        case Pmaddh:
+        case Pmsubh:
+            line(std::format("{{ Reg128 scratch; mmi::pmulth(c, {}, {}, {}, {}); }}", dest_reg(i), reg(rs), reg(rt),
+                             i.op == Pmulth   ? 0
+                             : i.op == Pmaddh ? 1
+                                              : 2));
             break;
-        case Phmadh: case Phmsbh:
-            line(std::format("{{ Reg128 scratch; mmi::phmadh(c, {}, {}, {}, {}); }}", dest_reg(i), reg(rs), reg(rt), i.op == Phmsbh ? "true" : "false"));
+        case Phmadh:
+        case Phmsbh:
+            line(std::format("{{ Reg128 scratch; mmi::phmadh(c, {}, {}, {}, {}); }}", dest_reg(i), reg(rs), reg(rt),
+                             i.op == Phmsbh ? "true" : "false"));
             break;
         case Pdivw: line(std::format("mmi::pdivw(c, {}, {});", reg(rs), reg(rt))); break;
         case Pdivuw: line(std::format("mmi::pdivuw(c, {}, {});", reg(rs), reg(rt))); break;
         case Pdivbw: line(std::format("mmi::pdivbw(c, {}, {});", reg(rs), reg(rt))); break;
-        case Pmfhi: if (rd) line(std::format("{} = c.hi;", reg(rd))); break;
-        case Pmflo: if (rd) line(std::format("{} = c.lo;", reg(rd))); break;
+        case Pmfhi:
+            if (rd) line(std::format("{} = c.hi;", reg(rd)));
+            break;
+        case Pmflo:
+            if (rd) line(std::format("{} = c.lo;", reg(rd)));
+            break;
         case Pmthi: line(std::format("c.hi = {};", reg(rs))); break;
         case Pmtlo: line(std::format("c.lo = {};", reg(rs))); break;
         case Pinth: mmi3("pinth", i); break;
@@ -631,9 +748,10 @@ private:
         case Mtc0: line(std::format("mtc0(c, {}u, {});", rd, w(rt))); break;
         case Ei: line("set_interrupts(c, true);"); break;
         case Di: line("set_interrupts(c, false);"); break;
-        case Tlbr: case Tlbwi: case Tlbwr: case Tlbp:
-            line(std::format("stop(c, {}, \"{}\");", pc(i.pc), name(i.op)));
-            break;
+        case Tlbr:
+        case Tlbwi:
+        case Tlbwr:
+        case Tlbp: line(std::format("stop(c, {}, \"{}\");", pc(i.pc), name(i.op))); break;
 
         case Mfc1: set_w(rt, f(i.fs())); break;
         case Mtc1: line(std::format("{} = {};", f(i.fs()), w(rt))); break;
@@ -673,12 +791,16 @@ private:
             if (i.fs()) line(std::format("{} = {};", vf(i.fs()), reg(rt)));
             break;
         case Cfc2:
-            if (i.fs() < 16) set_w(rt, vi(i.fs()));
-            else set_w(rt, std::format("cfc2(c, {}u)", i.fs()));
+            if (i.fs() < 16)
+                set_w(rt, vi(i.fs()));
+            else
+                set_w(rt, std::format("cfc2(c, {}u)", i.fs()));
             break;
         case Ctc2:
-            if (i.fs() < 16) line(std::format("vu::set_vi(c.vu0, {}u, {});", i.fs(), w(rt)));
-            else line(std::format("ctc2(c, {}u, {});", i.fs(), w(rt)));
+            if (i.fs() < 16)
+                line(std::format("vu::set_vi(c.vu0, {}u, {});", i.fs(), w(rt)));
+            else
+                line(std::format("ctc2(c, {}u, {});", i.fs(), w(rt)));
             break;
         case Vaddbc: vecbc("addbc", i, bcv(i)); break;
         case Vsubbc: vecbc("subbc", i, bcv(i)); break;
@@ -735,12 +857,18 @@ private:
         case Vsuba: vacc("suba", i); break;
         case Vmsuba: vacc("msuba", i); break;
         case Vopmula: line(std::format("vu::opmula(c.vu0, {}u, {}u);", i.fs(), i.ft())); break;
-        case Vitof0: case Vitof4: case Vitof12: case Vitof15: {
+        case Vitof0:
+        case Vitof4:
+        case Vitof12:
+        case Vitof15: {
             const int frac = i.op == Vitof0 ? 0 : i.op == Vitof4 ? 4 : i.op == Vitof12 ? 12 : 15;
             line(std::format("vu::itof(c.vu0, {}u, {}u, {}u, {});", i.dest(), i.ft(), i.fs(), frac));
             break;
         }
-        case Vftoi0: case Vftoi4: case Vftoi12: case Vftoi15: {
+        case Vftoi0:
+        case Vftoi4:
+        case Vftoi12:
+        case Vftoi15: {
             const int frac = i.op == Vftoi0 ? 0 : i.op == Vftoi4 ? 4 : i.op == Vftoi12 ? 12 : 15;
             line(std::format("vu::ftoi(c.vu0, {}u, {}u, {}u, {});", i.dest(), i.ft(), i.fs(), frac));
             break;
@@ -749,34 +877,48 @@ private:
         case Vmove: line(std::format("vu::move(c.vu0, {}u, {}u, {}u);", i.dest(), i.ft(), i.fs())); break;
         case Vmr32: line(std::format("vu::mr32(c.vu0, {}u, {}u, {}u);", i.dest(), i.ft(), i.fs())); break;
         case Vclip: line(std::format("vu::clip(c.vu0, {}u, {}u);", i.fs(), i.ft())); break;
-        case Vnop: case Vwaitq: break;
-        case Vlqi: line(std::format("lqc2_vu(c, {}u, {}u, {}); vu::set_vi(c.vu0, {}u, {} + 1u);", i.dest(), i.ft(), vi(i.fs()), i.fs(), vi(i.fs()))); break;
-        case Vsqi: line(std::format("sqc2_vu(c, {}u, {}u, {}); vu::set_vi(c.vu0, {}u, {} + 1u);", i.dest(), i.fs(), vi(i.ft()), i.ft(), vi(i.ft()))); break;
-        case Vlqd: line(std::format("vu::set_vi(c.vu0, {}u, {} - 1u); lqc2_vu(c, {}u, {}u, {});", i.fs(), vi(i.fs()), i.dest(), i.ft(), vi(i.fs()))); break;
-        case Vsqd: line(std::format("vu::set_vi(c.vu0, {}u, {} - 1u); sqc2_vu(c, {}u, {}u, {});", i.ft(), vi(i.ft()), i.dest(), i.fs(), vi(i.ft()))); break;
+        case Vnop:
+        case Vwaitq: break;
+        case Vlqi:
+            line(std::format("lqc2_vu(c, {}u, {}u, {}); vu::set_vi(c.vu0, {}u, {} + 1u);", i.dest(), i.ft(), vi(i.fs()), i.fs(),
+                             vi(i.fs())));
+            break;
+        case Vsqi:
+            line(std::format("sqc2_vu(c, {}u, {}u, {}); vu::set_vi(c.vu0, {}u, {} + 1u);", i.dest(), i.fs(), vi(i.ft()), i.ft(),
+                             vi(i.ft())));
+            break;
+        case Vlqd:
+            line(std::format("vu::set_vi(c.vu0, {}u, {} - 1u); lqc2_vu(c, {}u, {}u, {});", i.fs(), vi(i.fs()), i.dest(), i.ft(),
+                             vi(i.fs())));
+            break;
+        case Vsqd:
+            line(std::format("vu::set_vi(c.vu0, {}u, {} - 1u); sqc2_vu(c, {}u, {}u, {});", i.ft(), vi(i.ft()), i.dest(), i.fs(),
+                             vi(i.ft())));
+            break;
         case Vdiv: line(std::format("vu::div(c.vu0, {}.w[{}], {}.w[{}]);", vf(i.fs()), fsf, vf(i.ft()), ftf)); break;
         case Vsqrt: line(std::format("vu::sqrt(c.vu0, {}.w[{}]);", vf(i.ft()), ftf)); break;
         case Vrsqrt: line(std::format("vu::rsqrt(c.vu0, {}.w[{}], {}.w[{}]);", vf(i.fs()), fsf, vf(i.ft()), ftf)); break;
         case Vmtir: line(std::format("vu::set_vi(c.vu0, {}u, {}.w[{}]);", i.ft(), vf(i.fs()), fsf)); break;
         case Vmfir: line(std::format("vu::mfir(c.vu0, {}u, {}u, {}u);", i.dest(), i.ft(), i.fs())); break;
         case Vilwr:
-            line(std::format("{{ std::uint16_t v; __builtin_memcpy(&v, vu0_data() + vu0_addr({}) + 4u * {}u, 2); vu::set_vi(c.vu0, {}u, v); }}",
-                             vi(i.fs()), std::countl_zero(i.dest() << 28), i.ft()));
+            line(std::format(
+                "{{ std::uint16_t v; __builtin_memcpy(&v, vu0_data() + vu0_addr({}) + 4u * {}u, 2); vu::set_vi(c.vu0, {}u, v); }}",
+                vi(i.fs()), std::countl_zero(i.dest() << 28), i.ft()));
             break;
         case Viswr:
-            line(std::format("for (int k = 0; k < 4; ++k) if (vu::lane({}u, k)) {{ const std::uint32_t v = {}; __builtin_memcpy(vu0_data() + vu0_addr({}) + 4u * k, &v, 4); }}",
-                             i.dest(), vi(i.ft()), vi(i.fs())));
+            line(std::format(
+                "for (int k = 0; k < 4; ++k) if (vu::lane({}u, k)) {{ const std::uint32_t v = {}; __builtin_memcpy(vu0_data() + vu0_addr({}) + 4u * k, &v, 4); }}",
+                i.dest(), vi(i.ft()), vi(i.fs())));
             break;
         case Vrnext:
-            line(std::format("c.vu0.r = vu::rand_next(c.vu0.r); vu::apply(c.vu0, {}u, {}u, [&](int) {{ return c.vu0.r | fp::kOne; }});", i.dest(), i.ft()));
+            line(std::format("c.vu0.r = vu::rand_next(c.vu0.r); vu::apply(c.vu0, {}u, {}u, [&](int) {{ return c.vu0.r | fp::kOne; }});",
+                             i.dest(), i.ft()));
             break;
         case Vrget: line(std::format("vu::apply(c.vu0, {}u, {}u, [&](int) {{ return c.vu0.r | fp::kOne; }});", i.dest(), i.ft())); break;
         case Vrinit: line(std::format("c.vu0.r = {}.w[{}] & 0x7FFFFFu;", vf(i.fs()), fsf)); break;
         case Vrxor: line(std::format("c.vu0.r = (c.vu0.r ^ {}.w[{}]) & 0x7FFFFFu;", vf(i.fs()), fsf)); break;
 
-        default:
-            line(std::format("stop(c, {}, \"{}\"); return;", pc(i.pc), name(i.op)));
-            break;
+        default: line(std::format("stop(c, {}, \"{}\"); return;", pc(i.pc), name(i.op))); break;
         }
     }
 
@@ -796,7 +938,7 @@ private:
     std::ostringstream out_;
 };
 
-}
+} // namespace
 
 void generate(const std::vector<Translation> &translations, const CodegenOptions &options) {
     fs::create_directories(options.output);
@@ -815,7 +957,8 @@ void generate(const std::vector<Translation> &translations, const CodegenOptions
         }
         table << "const ps2::UnitInfo " << (t.relocatable || t.fixed_module ? t.prefix + "units" : "kUnits") << "[] = {\n";
         for (const UnitRow &r : rows)
-            table << std::format("    {{{}, {}u, &{}, {}}},\n", hex(t.fixed_module ? r.base - t.fixed_base : r.base), r.size, r.function, r.table);
+            table << std::format("    {{{}, {}u, &{}, {}}},\n", hex(t.fixed_module ? r.base - t.fixed_base : r.base), r.size, r.function,
+                                 r.table);
         table << "};\n\n";
         if (!t.relocatable && !t.fixed_module) {
             main_units = rows.size();
@@ -824,7 +967,8 @@ void generate(const std::vector<Translation> &translations, const CodegenOptions
         table << "const std::uint32_t " << t.prefix << "checks[] = {";
         for (const auto &[at, value] : t.checks) table << std::format("{}, {}, ", hex(at), hex(value));
         table << "};\n\n";
-        modules << std::format("    {{\"{}\", {}, {}, {}checks, {}u, {}units, {}u}},\n", t.name, hex(t.fixed_base), hex(t.size), t.prefix, t.checks.size(), t.prefix, rows.size());
+        modules << std::format("    {{\"{}\", {}, {}, {}checks, {}u, {}units, {}u}},\n", t.name, hex(t.fixed_base), hex(t.size), t.prefix,
+                               t.checks.size(), t.prefix, rows.size());
         ++module_count;
     }
     header << "}\n";
@@ -852,4 +996,4 @@ void generate(const std::vector<Translation> &translations, const CodegenOptions
     std::printf("%zu units written to %s\n", written, options.output.c_str());
 }
 
-}
+} // namespace recomp

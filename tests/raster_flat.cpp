@@ -9,7 +9,7 @@
 #ifdef PS2_RASTER_FLAT_STANDALONE
 namespace ps2::hw {
 void intc_raise(unsigned) { throw std::runtime_error("Unexpected GS interrupt"); }
-}
+} // namespace ps2::hw
 #endif
 
 namespace {
@@ -48,7 +48,9 @@ void test(bool line, bool reverse, bool clip, unsigned mode) {
     // A non-power-of-two triangle area exposes rounding that axis-aligned
     // rectangles hide. Colors differ, so flat shading must select the endpoint.
     const float xy[3][2] = {
-        {3.0625f, 5.9375f}, {59.8125f, 9.125f}, {17.9375f, 55.0625f},
+        {3.0625f, 5.9375f},
+        {59.8125f, 9.125f},
+        {17.9375f, 55.0625f},
     };
     Vertex v[3]{};
     for (unsigned i = 0; i < 3; ++i) {
@@ -56,17 +58,25 @@ void test(bool line, bool reverse, bool clip, unsigned mode) {
         v[i].y = unsigned(xy[i][1] * 16) + 16384;
         v[i].z = depthValue;
         v[i].q = 1;
-        v[i].r = 13 + i * 7; v[i].g = 37 + i * 9;
-        v[i].b = 61 + i * 11; v[i].a = 83 + i * 13;
+        v[i].r = 13 + i * 7;
+        v[i].g = 37 + i * 9;
+        v[i].b = 61 + i * 11;
+        v[i].a = 83 + i * 13;
     }
-    if (line) { v[1].x = v[2].x; v[1].y = v[2].y; }
+    if (line) {
+        v[1].x = v[2].x;
+        v[1].y = v[2].y;
+    }
     if (reverse) std::swap(v[0], v[1]);
     auto &last = v[line ? 1 : 2];
-    last.r = flat & 255; last.g = (flat >> 8) & 255;
-    last.b = (flat >> 16) & 255; last.a = flat >> 24;
+    last.r = flat & 255;
+    last.g = (flat >> 8) & 255;
+    last.b = (flat >> 16) & 255;
+    last.a = flat >> 24;
     if (constantAlpha)
         for (auto &vertex : v) {
-            vertex.r = vertex.g = vertex.b = 0; vertex.a = 128;
+            vertex.r = vertex.g = vertex.b = 0;
+            vertex.a = 128;
         }
     if (mixedColor)
         for (auto &vertex : v) vertex.g = vertex.b = vertex.a = 128;
@@ -80,8 +90,7 @@ void test(bool line, bool reverse, bool clip, unsigned mode) {
                 ++covered;
                 expect(depth == depthValue, "Equal vertex depths must remain constant");
                 if (mixedColor)
-                    expect((rgba & 0xffffff00u) == 0x80808000u,
-                           "Constant channels must survive a varying red component");
+                    expect((rgba & 0xffffff00u) == 0x80808000u, "Constant channels must survive a varying red component");
                 else
                     expect(rgba == ((gouraudDepthOnly || constantAlpha) ? background : flat),
                            "Flat or constant-alpha color must remain exact");
@@ -89,7 +98,7 @@ void test(bool line, bool reverse, bool clip, unsigned mode) {
         }
     expect(covered > 0, "Regression shape must draw pixels");
 }
-}
+} // namespace
 
 int main() {
     try {

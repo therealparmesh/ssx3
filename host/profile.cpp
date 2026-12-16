@@ -40,8 +40,15 @@ void sample(int, siginfo_t *, void *context) {
     if (caller >= g_base && coff < kSlots) ++g_caller_hits[coff];
     const std::uintptr_t key = pc >> 4;
     for (std::size_t i = 0, h = (key * 0x9E3779B97F4A7C15ull) >> 48; i < 64; ++i, h = (h + 1) & (kOutside - 1)) {
-        if (g_outside_pc[h] == key) { ++g_outside_hits[h]; return; }
-        if (!g_outside_pc[h]) { g_outside_pc[h] = key; g_outside_hits[h] = 1; return; }
+        if (g_outside_pc[h] == key) {
+            ++g_outside_hits[h];
+            return;
+        }
+        if (!g_outside_pc[h]) {
+            g_outside_pc[h] = key;
+            g_outside_hits[h] = 1;
+            return;
+        }
     }
     ++g_lost;
 }
@@ -65,7 +72,7 @@ void arm() {
     setitimer(ITIMER_PROF, &timer, nullptr);
 }
 
-}
+} // namespace
 
 void start_profile(std::uint64_t from_frame) {
     dl_iterate_phdr(find_base, nullptr);
@@ -97,8 +104,10 @@ void write_profile(const char *path) {
         Dl_info info{};
         std::string name = "?";
         if (dladdr(reinterpret_cast<void *>(g_outside_pc[i] << 4), &info)) {
-            if (info.dli_sname) name = info.dli_sname;
-            else if (info.dli_fname) name = info.dli_fname;
+            if (info.dli_sname)
+                name = info.dli_sname;
+            else if (info.dli_fname)
+                name = info.dli_fname;
         }
         outside[name] += g_outside_hits[i];
     }

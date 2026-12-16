@@ -1,200 +1,715 @@
 <!doctype html>
 <html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>SSX 3</title>
-<link rel="icon" href="data:,">
-<style>
-  :root { color-scheme: dark; --accent: #9bf4dc; --muted: #a4afbd; }
-  * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; background: #080d12; color: #eef3f8; font: 13px system-ui, sans-serif; }
-  body { display: flex; flex-direction: column; height: 100dvh; overflow: hidden; }
-  #stage { flex: 1; display: flex; align-items: center; justify-content: center; min-height: 0; }
-  canvas { touch-action: none; width: 100%; height: 100%; display: block; background: #000; }
-  #bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px max(12px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)); background: #10171f; border-top: 1px solid #25303d; }
-  #status { flex: 1; min-width: 100px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  #stats { font-variant-numeric: tabular-nums; color: #9ad; }
-  #settings { position: relative; }
-  #settings summary { padding: 9px 12px; border: 1px solid #344353; border-radius: 8px; background: #1b2937; cursor: pointer; }
-  #settings-menu { position: absolute; z-index: 6; right: 0; bottom: calc(100% + 12px); display: grid; gap: 10px; width: 280px; max-width: calc(100vw - 24px); max-height: calc(100dvh - var(--toolbar-height, 60px) - 24px); overflow-y: auto; overscroll-behavior: contain; padding: 20px; border: 1px solid #344353; border-radius: 14px; background: #10171f; box-shadow: 0 6px 30px #0008; }
-  #settings-menu label { display: grid; gap: 4px; }
-  #save-status { margin: 0; max-width: 240px; line-height: 1.4; color: #aab4c4; }
-  #save-status.error { color: #e8c37a; }
-  select { width: 100%; min-height: 40px; background: #1b2937; color: #fff; border: 1px solid #344353; padding: 8px 10px; border-radius: 8px; font: inherit; }
-  button { background: #1b2937; color: #eef3f8; border: 1px solid #344353; padding: 9px 14px; border-radius: 8px; cursor: pointer; font: inherit; font-weight: 600; }
-  button:hover, #settings summary:hover { background: #273b4b; }
-  :is(button,select,summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-  button:disabled { opacity: .55; cursor: default; }
-  #overlay { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: #05090ed9; padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); }
-  #overlay { z-index: 5; }
-  #overlay[hidden], button[hidden] { display: none; }
-  #panel { display: flex; flex-direction: column; align-items: center; gap: 20px; width: min(560px, 100%); max-height: 100%; overflow-y: auto; overscroll-behavior: contain; padding: 36px; text-align: center; background: #101923; border: 1px solid #2c3b4b; border-radius: 20px; box-shadow: 0 24px 80px #0008; }
-  #panel > * { flex-shrink: 0; }
-  .eyebrow { color: var(--accent); font-size: 11px; font-weight: 700; letter-spacing: .16em; text-transform: uppercase; }
-  #panel h1 { margin: 0; font-size: clamp(48px, 10vw, 76px); font-weight: 900; font-style: italic; letter-spacing: -4px; line-height: 1; }
-  #panel p { margin: 0; line-height: 1.5; }
-  #instructions { color: #c4c9d3; }
-  body.touch .keyboard-help { display: none; }
-  #platform-note, .controller-status { color: var(--muted); font-size: 12px; line-height: 1.5; }
-  .controller-status.connected { color: var(--accent); }
-  .panel-actions { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; width: 100%; }
-  #start { min-width: 180px; min-height: 46px; background: var(--accent); border-color: var(--accent); color: #0a201c; }
-  #start:hover { background: #bdfae9; }
-  kbd { font: 11px ui-monospace, monospace; color: #eef3f8; border: 1px solid #425264; border-radius: 4px; padding: 1px 4px; white-space: nowrap; }
-  #affiliation { max-width: 46ch; color: #929ba9; font-size: 11px; }
-  #help { margin: 0; line-height: 1.5; color: #e8c37a; }
-  .controls { display: none; }
-  body.touch { overscroll-behavior: none; touch-action: pan-y; -webkit-user-select: none; user-select: none; }
-  body.touch #stage { touch-action: none; flex: 1; width: 100%; }
-  body.touch .controls {
-    flex: none; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-areas: "mid mid" "left right";
-    gap: 8px; align-content: start; padding: 8px 12px calc(8px + env(safe-area-inset-bottom));
-    touch-action: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
-    --ctl: #151d28; --ctl-on: #3d716c; --ctl-line: #34414b; --ctl-text: #d0d9dd;
-    --stick-size: clamp(76px, 22vw, 96px); --dpad-size: clamp(60px, 18vw, 84px);
-    --face-size: clamp(36px, 11vw, 44px);
-  }
-  .cluster { display: flex; flex-direction: column; align-items: center; gap: 12px; }
-  .cluster.left { grid-area: left; } .cluster.right { grid-area: right; }
-  .cluster.mid { grid-area: mid; flex-direction: row; gap: 10px; justify-self: center; }
-  .movement { display: flex; align-items: center; gap: 8px; height: calc(3 * var(--face-size)); }
-  .shoulders { display: flex; gap: 8px; width: 100%; max-width: 160px; }
-  .ctl {
-    display: flex; align-items: center; justify-content: center; color: var(--ctl-text);
-    background: var(--ctl); border: 1px solid var(--ctl-line); font-weight: 600;
-  }
-  .ctl.on, .dpad span.on { background: var(--ctl-on); }
-  .shoulder { flex: 1; height: 38px; border-radius: 8px; }
-  .small { padding: 0 12px; height: 30px; border-radius: 15px; font-size: 12px; font-weight: 500; }
-  .face { display: grid; grid-template-columns: repeat(3, var(--face-size)); grid-template-rows: repeat(3, var(--face-size)); }
-  .face .ctl { border-radius: 50%; font-size: 20px; }
-  .face .tri { grid-area: 1 / 2; } .face .sq { grid-area: 2 / 1; }
-  .face .ci { grid-area: 2 / 3; } .face .cr { grid-area: 3 / 2; }
-  .dpad { width: var(--dpad-size); height: var(--dpad-size); display: grid; grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(3, 1fr); }
-  .dpad span {
-    display: flex; align-items: center; justify-content: center; font-size: 14px;
-    color: var(--ctl-text); background: var(--ctl); border: 1px solid var(--ctl-line);
-  }
-  .dpad .up { grid-area: 1 / 2; border-radius: 8px 8px 0 0; } .dpad .down { grid-area: 3 / 2; border-radius: 0 0 8px 8px; }
-  .dpad .left { grid-area: 2 / 1; border-radius: 8px 0 0 8px; } .dpad .right { grid-area: 2 / 3; border-radius: 0 8px 8px 0; }
-  .dpad .hub { grid-area: 2 / 2; }
-  .stick { position: relative; box-sizing: border-box; width: var(--stick-size); height: var(--stick-size); border-radius: 50%; background: var(--ctl); border: 1px solid var(--ctl-line); }
-  .knob {
-    position: absolute; left: 50%; top: 50%; width: 44%; height: 44%; margin: -22% 0 0 -22%;
-    border-radius: 50%; background: var(--ctl-on); border: 1px solid var(--ctl-line);
-  }
-  body.touch.hide-controls .controls { display: none; }
-  body.touch.hide-controls #stage { flex: 1; aspect-ratio: auto; max-height: none; }
-  #exit-fullscreen {
-    display: none; position: fixed; z-index: 3; top: calc(8px + env(safe-area-inset-top)); right: calc(8px + env(safe-area-inset-right));
-    padding: 4px 10px; font-size: 12px; background: rgba(255, 255, 255, 0.15); opacity: 0.4;
-  }
-  #exit-fullscreen:hover { opacity: 0.9; }
-  body.fullscreen { background: #000; }
-  body.fullscreen #bar { display: none; }
-  body.fullscreen #exit-fullscreen { display: block; }
-  body.fullscreen.touch #exit-fullscreen { left: 50%; right: auto; transform: translateX(-50%); background: rgba(15, 20, 30, .85); color: #fff; opacity: 1; }
-  @media (max-width: 720px) {
-    #status { flex-basis: calc(100% - 100px); min-width: 0; }
-    #panel { padding: 24px; gap: 16px; border-radius: 16px; }
-    body.touch #bar button, body.touch #bar summary { min-height: 40px; }
-    body.touch #bar button { display: flex; align-items: center; justify-content: center; }
-    #settings-menu { position: fixed; right: max(12px, env(safe-area-inset-right)); bottom: calc(var(--toolbar-height, 60px) + 12px); }
-    body.touch #bar button[hidden] { display: none; }
-    #bar { gap: 6px; }
-    #bar button, #bar summary { padding: 6px; font-size: 12px; }
-    #bar select { padding: 5px; }
-    .cluster { gap: 8px; }
-    body.touch .controls { gap: 6px; }
-  }
-  @media (max-height: 740px) and (orientation: portrait) {
-    body.touch .shoulder { height: 30px; }
-    body.touch .cluster { gap: 6px; }
-  }
-  @media (orientation: landscape) {
-    body.touch #stage { flex: 1; aspect-ratio: auto; max-height: none; }
-    body.touch .controls { position: fixed; inset: 0 0 var(--toolbar-height, 40px); display: block; padding: 0; pointer-events: none; z-index: 1;
-      --ctl: rgba(255, 255, 255, 0.12); --ctl-on: rgba(255, 255, 255, 0.45); --ctl-line: rgba(255, 255, 255, 0.28); --ctl-text: #fff;
-      --pad-size: min(96px, 100dvh - var(--toolbar-height, 40px) - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 84px);
-      --face-size: min(44px, (100dvh - var(--toolbar-height, 40px) - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 68px) / 3); }
-    body.touch .cluster { position: absolute; top: calc(8px + env(safe-area-inset-top)); bottom: calc(8px + env(safe-area-inset-bottom)); justify-content: space-between; pointer-events: auto; opacity: 0.75; }
-    body.touch .cluster.left { left: calc(10px + env(safe-area-inset-left)); }
-    body.touch .cluster.right { right: calc(10px + env(safe-area-inset-right)); }
-    body.touch .cluster.mid { top: auto; left: 50%; transform: translateX(-50%); }
-    body.touch .dpad { flex-shrink: 0; width: calc(var(--pad-size) * .75); height: calc(var(--pad-size) * .75); grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(3, 1fr); }
-    body.touch .stick { flex-shrink: 0; box-sizing: border-box; width: var(--pad-size); height: var(--pad-size); }
-    body.touch .shoulders { flex-shrink: 0; }
-    body.touch .face { grid-template-columns: repeat(3, var(--face-size)); grid-template-rows: repeat(3, var(--face-size)); }
-  }
-
-</style>
-</head>
-<body>
-<div id="stage"><canvas id="canvas" tabindex="0" aria-label="SSX 3 game"></canvas></div>
-<div id="touch" class="controls" aria-hidden="true">
-  <div class="cluster left">
-    <div class="shoulders"><div class="ctl shoulder" data-btn="256">L2</div><div class="ctl shoulder" data-btn="1024">L1</div></div>
-    <div class="movement">
-      <div class="stick" data-stick><div class="knob" id="knob"></div></div>
-      <div class="dpad" data-dpad>
-        <span class="up" data-dir="16">▲</span><span class="left" data-dir="128">◀</span><span class="hub"></span>
-        <span class="right" data-dir="32">▶</span><span class="down" data-dir="64">▼</span>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>SSX 3</title>
+    <link rel="icon" href="data:," />
+    <style>
+      :root {
+        color-scheme: dark;
+        --accent: #9bf4dc;
+        --muted: #a4afbd;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #080d12;
+        color: #eef3f8;
+        font:
+          13px system-ui,
+          sans-serif;
+      }
+      body {
+        display: flex;
+        flex-direction: column;
+        height: 100dvh;
+        overflow: hidden;
+      }
+      #stage {
+        flex: 1;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 0;
+      }
+      canvas {
+        touch-action: none;
+        width: 100%;
+        height: 100%;
+        display: block;
+        background: #000;
+      }
+      #bar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+        padding: 8px max(12px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom))
+          max(12px, env(safe-area-inset-left));
+        background: #10171f;
+        border-top: 1px solid #25303d;
+      }
+      #status {
+        flex: 1;
+        min-width: 100px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      #stats {
+        font-variant-numeric: tabular-nums;
+        color: #9ad;
+      }
+      #settings {
+        position: relative;
+      }
+      #settings summary {
+        padding: 9px 12px;
+        border: 1px solid #344353;
+        border-radius: 8px;
+        background: #1b2937;
+        cursor: pointer;
+      }
+      #settings-menu {
+        position: absolute;
+        z-index: 6;
+        right: 0;
+        bottom: calc(100% + 12px);
+        display: grid;
+        gap: 10px;
+        width: 280px;
+        max-width: calc(100vw - 24px);
+        max-height: calc(100dvh - var(--toolbar-height, 60px) - 24px);
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        padding: 20px;
+        border: 1px solid #344353;
+        border-radius: 14px;
+        background: #10171f;
+        box-shadow: 0 6px 30px #0008;
+      }
+      #settings-menu label {
+        display: grid;
+        gap: 4px;
+      }
+      #save-status {
+        margin: 0;
+        max-width: 240px;
+        line-height: 1.4;
+        color: #aab4c4;
+      }
+      #save-status.error {
+        color: #e8c37a;
+      }
+      select {
+        width: 100%;
+        min-height: 40px;
+        background: #1b2937;
+        color: #fff;
+        border: 1px solid #344353;
+        padding: 8px 10px;
+        border-radius: 8px;
+        font: inherit;
+      }
+      button {
+        background: #1b2937;
+        color: #eef3f8;
+        border: 1px solid #344353;
+        padding: 9px 14px;
+        border-radius: 8px;
+        cursor: pointer;
+        font: inherit;
+        font-weight: 600;
+      }
+      button:hover,
+      #settings summary:hover {
+        background: #273b4b;
+      }
+      :is(button, select, summary):focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 3px;
+      }
+      button:disabled {
+        opacity: 0.55;
+        cursor: default;
+      }
+      #overlay {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: #05090ed9;
+        padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
+          max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+      }
+      #overlay {
+        z-index: 5;
+      }
+      #overlay[hidden],
+      button[hidden] {
+        display: none;
+      }
+      #panel {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 20px;
+        width: min(560px, 100%);
+        max-height: 100%;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        padding: 36px;
+        text-align: center;
+        background: #101923;
+        border: 1px solid #2c3b4b;
+        border-radius: 20px;
+        box-shadow: 0 24px 80px #0008;
+      }
+      #panel > * {
+        flex-shrink: 0;
+      }
+      .eyebrow {
+        color: var(--accent);
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.16em;
+        text-transform: uppercase;
+      }
+      #panel h1 {
+        margin: 0;
+        font-size: clamp(48px, 10vw, 76px);
+        font-weight: 900;
+        font-style: italic;
+        letter-spacing: -4px;
+        line-height: 1;
+      }
+      #panel p {
+        margin: 0;
+        line-height: 1.5;
+      }
+      #instructions {
+        color: #c4c9d3;
+      }
+      body.touch .keyboard-help {
+        display: none;
+      }
+      #platform-note,
+      .controller-status {
+        color: var(--muted);
+        font-size: 12px;
+        line-height: 1.5;
+      }
+      .controller-status.connected {
+        color: var(--accent);
+      }
+      .panel-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+        justify-content: center;
+        width: 100%;
+      }
+      #start {
+        min-width: 180px;
+        min-height: 46px;
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #0a201c;
+      }
+      #start:hover {
+        background: #bdfae9;
+      }
+      kbd {
+        font:
+          11px ui-monospace,
+          monospace;
+        color: #eef3f8;
+        border: 1px solid #425264;
+        border-radius: 4px;
+        padding: 1px 4px;
+        white-space: nowrap;
+      }
+      #affiliation {
+        max-width: 46ch;
+        color: #929ba9;
+        font-size: 11px;
+      }
+      #help {
+        margin: 0;
+        line-height: 1.5;
+        color: #e8c37a;
+      }
+      .controls {
+        display: none;
+      }
+      body.touch {
+        overscroll-behavior: none;
+        touch-action: pan-y;
+        -webkit-user-select: none;
+        user-select: none;
+      }
+      body.touch #stage {
+        touch-action: none;
+        flex: 1;
+        width: 100%;
+      }
+      body.touch .controls {
+        flex: none;
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        grid-template-areas: 'mid mid' 'left right';
+        gap: 8px;
+        align-content: start;
+        padding: 8px 12px calc(8px + env(safe-area-inset-bottom));
+        touch-action: none;
+        -webkit-touch-callout: none;
+        -webkit-tap-highlight-color: transparent;
+        --ctl: #151d28;
+        --ctl-on: #3d716c;
+        --ctl-line: #34414b;
+        --ctl-text: #d0d9dd;
+        --stick-size: clamp(76px, 22vw, 96px);
+        --dpad-size: clamp(60px, 18vw, 84px);
+        --face-size: clamp(36px, 11vw, 44px);
+      }
+      .cluster {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 12px;
+      }
+      .cluster.left {
+        grid-area: left;
+      }
+      .cluster.right {
+        grid-area: right;
+      }
+      .cluster.mid {
+        grid-area: mid;
+        flex-direction: row;
+        gap: 10px;
+        justify-self: center;
+      }
+      .movement {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        height: calc(3 * var(--face-size));
+      }
+      .shoulders {
+        display: flex;
+        gap: 8px;
+        width: 100%;
+        max-width: 160px;
+      }
+      .ctl {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        color: var(--ctl-text);
+        background: var(--ctl);
+        border: 1px solid var(--ctl-line);
+        font-weight: 600;
+      }
+      .ctl.on,
+      .dpad span.on {
+        background: var(--ctl-on);
+      }
+      .shoulder {
+        flex: 1;
+        height: 38px;
+        border-radius: 8px;
+      }
+      .small {
+        padding: 0 12px;
+        height: 30px;
+        border-radius: 15px;
+        font-size: 12px;
+        font-weight: 500;
+      }
+      .face {
+        display: grid;
+        grid-template-columns: repeat(3, var(--face-size));
+        grid-template-rows: repeat(3, var(--face-size));
+      }
+      .face .ctl {
+        border-radius: 50%;
+        font-size: 20px;
+      }
+      .face .tri {
+        grid-area: 1 / 2;
+      }
+      .face .sq {
+        grid-area: 2 / 1;
+      }
+      .face .ci {
+        grid-area: 2 / 3;
+      }
+      .face .cr {
+        grid-area: 3 / 2;
+      }
+      .dpad {
+        width: var(--dpad-size);
+        height: var(--dpad-size);
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        grid-template-rows: repeat(3, 1fr);
+      }
+      .dpad span {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 14px;
+        color: var(--ctl-text);
+        background: var(--ctl);
+        border: 1px solid var(--ctl-line);
+      }
+      .dpad .up {
+        grid-area: 1 / 2;
+        border-radius: 8px 8px 0 0;
+      }
+      .dpad .down {
+        grid-area: 3 / 2;
+        border-radius: 0 0 8px 8px;
+      }
+      .dpad .left {
+        grid-area: 2 / 1;
+        border-radius: 8px 0 0 8px;
+      }
+      .dpad .right {
+        grid-area: 2 / 3;
+        border-radius: 0 8px 8px 0;
+      }
+      .dpad .hub {
+        grid-area: 2 / 2;
+      }
+      .stick {
+        position: relative;
+        box-sizing: border-box;
+        width: var(--stick-size);
+        height: var(--stick-size);
+        border-radius: 50%;
+        background: var(--ctl);
+        border: 1px solid var(--ctl-line);
+      }
+      .knob {
+        position: absolute;
+        left: 50%;
+        top: 50%;
+        width: 44%;
+        height: 44%;
+        margin: -22% 0 0 -22%;
+        border-radius: 50%;
+        background: var(--ctl-on);
+        border: 1px solid var(--ctl-line);
+      }
+      body.touch.hide-controls .controls {
+        display: none;
+      }
+      body.touch.hide-controls #stage {
+        flex: 1;
+        aspect-ratio: auto;
+        max-height: none;
+      }
+      #exit-fullscreen {
+        display: none;
+        position: fixed;
+        z-index: 3;
+        top: calc(8px + env(safe-area-inset-top));
+        right: calc(8px + env(safe-area-inset-right));
+        padding: 4px 10px;
+        font-size: 12px;
+        background: rgba(255, 255, 255, 0.15);
+        opacity: 0.4;
+      }
+      #exit-fullscreen:hover {
+        opacity: 0.9;
+      }
+      body.fullscreen {
+        background: #000;
+      }
+      body.fullscreen #bar {
+        display: none;
+      }
+      body.fullscreen #exit-fullscreen {
+        display: block;
+      }
+      body.fullscreen.touch #exit-fullscreen {
+        left: 50%;
+        right: auto;
+        transform: translateX(-50%);
+        background: rgba(15, 20, 30, 0.85);
+        color: #fff;
+        opacity: 1;
+      }
+      @media (max-width: 720px) {
+        #status {
+          flex-basis: calc(100% - 100px);
+          min-width: 0;
+        }
+        #panel {
+          padding: 24px;
+          gap: 16px;
+          border-radius: 16px;
+        }
+        body.touch #bar button,
+        body.touch #bar summary {
+          min-height: 40px;
+        }
+        body.touch #bar button {
+          display: flex;
+          align-items: center;
+          justify-content: center;
+        }
+        #settings-menu {
+          position: fixed;
+          right: max(12px, env(safe-area-inset-right));
+          bottom: calc(var(--toolbar-height, 60px) + 12px);
+        }
+        body.touch #bar button[hidden] {
+          display: none;
+        }
+        #bar {
+          gap: 6px;
+        }
+        #bar button,
+        #bar summary {
+          padding: 6px;
+          font-size: 12px;
+        }
+        #bar select {
+          padding: 5px;
+        }
+        .cluster {
+          gap: 8px;
+        }
+        body.touch .controls {
+          gap: 6px;
+        }
+      }
+      @media (max-height: 740px) and (orientation: portrait) {
+        body.touch .shoulder {
+          height: 30px;
+        }
+        body.touch .cluster {
+          gap: 6px;
+        }
+      }
+      @media (orientation: landscape) {
+        body.touch #stage {
+          flex: 1;
+          aspect-ratio: auto;
+          max-height: none;
+        }
+        body.touch .controls {
+          position: fixed;
+          inset: 0 0 var(--toolbar-height, 40px);
+          display: block;
+          padding: 0;
+          pointer-events: none;
+          z-index: 1;
+          --ctl: rgba(255, 255, 255, 0.12);
+          --ctl-on: rgba(255, 255, 255, 0.45);
+          --ctl-line: rgba(255, 255, 255, 0.28);
+          --ctl-text: #fff;
+          --pad-size: min(
+            96px,
+            100dvh - var(--toolbar-height, 40px) - env(safe-area-inset-top) - env(safe-area-inset-bottom) -
+              84px
+          );
+          --face-size: min(
+            44px,
+            (
+                100dvh - var(--toolbar-height, 40px) - env(safe-area-inset-top) -
+                  env(safe-area-inset-bottom) - 68px
+              ) /
+              3
+          );
+        }
+        body.touch .cluster {
+          position: absolute;
+          top: calc(8px + env(safe-area-inset-top));
+          bottom: calc(8px + env(safe-area-inset-bottom));
+          justify-content: space-between;
+          pointer-events: auto;
+          opacity: 0.75;
+        }
+        body.touch .cluster.left {
+          left: calc(10px + env(safe-area-inset-left));
+        }
+        body.touch .cluster.right {
+          right: calc(10px + env(safe-area-inset-right));
+        }
+        body.touch .cluster.mid {
+          top: auto;
+          left: 50%;
+          transform: translateX(-50%);
+        }
+        body.touch .dpad {
+          flex-shrink: 0;
+          width: calc(var(--pad-size) * 0.75);
+          height: calc(var(--pad-size) * 0.75);
+          grid-template-columns: repeat(3, 1fr);
+          grid-template-rows: repeat(3, 1fr);
+        }
+        body.touch .stick {
+          flex-shrink: 0;
+          box-sizing: border-box;
+          width: var(--pad-size);
+          height: var(--pad-size);
+        }
+        body.touch .shoulders {
+          flex-shrink: 0;
+        }
+        body.touch .face {
+          grid-template-columns: repeat(3, var(--face-size));
+          grid-template-rows: repeat(3, var(--face-size));
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="stage"><canvas id="canvas" tabindex="0" aria-label="SSX 3 game"></canvas></div>
+    <div id="touch" class="controls" aria-hidden="true">
+      <div class="cluster left">
+        <div class="shoulders">
+          <div class="ctl shoulder" data-btn="256">L2</div>
+          <div class="ctl shoulder" data-btn="1024">L1</div>
+        </div>
+        <div class="movement">
+          <div class="stick" data-stick><div class="knob" id="knob"></div></div>
+          <div class="dpad" data-dpad>
+            <span class="up" data-dir="16">▲</span>
+            <span class="left" data-dir="128">◀</span>
+            <span class="hub"></span>
+            <span class="right" data-dir="32">▶</span>
+            <span class="down" data-dir="64">▼</span>
+          </div>
+        </div>
+      </div>
+      <div class="cluster mid">
+        <div class="ctl small" data-btn="1">Select</div>
+        <div class="ctl small" data-btn="8">Start</div>
+      </div>
+      <div class="cluster right">
+        <div class="shoulders">
+          <div class="ctl shoulder" data-btn="2048">R1</div>
+          <div class="ctl shoulder" data-btn="512">R2</div>
+        </div>
+        <div class="face">
+          <div class="ctl tri" data-btn="4096">△</div>
+          <div class="ctl sq" data-btn="32768">□</div>
+          <div class="ctl ci" data-btn="8192">○</div>
+          <div class="ctl cr" data-btn="16384">✕</div>
+        </div>
       </div>
     </div>
-  </div>
-  <div class="cluster mid">
-    <div class="ctl small" data-btn="1">Select</div>
-    <div class="ctl small" data-btn="8">Start</div>
-  </div>
-  <div class="cluster right">
-    <div class="shoulders"><div class="ctl shoulder" data-btn="2048">R1</div><div class="ctl shoulder" data-btn="512">R2</div></div>
-    <div class="face">
-      <div class="ctl tri" data-btn="4096">△</div>
-      <div class="ctl sq" data-btn="32768">□</div>
-      <div class="ctl ci" data-btn="8192">○</div>
-      <div class="ctl cr" data-btn="16384">✕</div>
+    <div id="bar">
+      <span id="status">Loading…</span>
+      <span id="stats" hidden></span>
+      <button id="pause" type="button" hidden>Pause</button>
+      <button id="controls-toggle" type="button" hidden>Hide controls</button>
+      <button id="fullscreen" type="button" title="Fullscreen (Alt+Enter or double click)">Fullscreen</button>
+      <details id="settings">
+        <summary>Options</summary>
+        <div id="settings-menu">
+          <label>
+            Resolution
+            <select id="scale" title="The page reloads to apply this setting">
+              <option value="1">Native resolution</option>
+              <option value="2">2× resolution</option>
+              <option value="3">3× resolution</option>
+            </select>
+          </label>
+          <label>
+            Aspect ratio
+            <select id="aspect" title="The page reloads to apply this setting">
+              <option value="4:3">4:3</option>
+              <option value="16:9">16:9</option>
+            </select>
+          </label>
+          <label>
+            Visual effects
+            <select
+              id="effects"
+              title="Performance skips skippable cinematics and disables lens flares. Original may reduce frame rate. The player reloads to apply this setting."
+            >
+              <option value="performance">Performance</option>
+              <option value="original">Original (cinematics and flares)</option>
+            </select>
+          </label>
+          <button
+            id="export-card"
+            type="button"
+            disabled
+            title="Download the memory card in slot 1 as a .ps2 file"
+          >
+            Export card
+          </button>
+          <button id="import-card" type="button" disabled title="Put a .ps2 memory card file in slot 1">
+            Import card
+          </button>
+          <input id="import-file" type="file" accept=".ps2" hidden />
+          <p id="controller-options" class="controller-status" role="status">
+            Connect a controller, then press a button.
+          </p>
+          <p id="save-status" role="status">
+            Saves stay on this device. Export a card to move your progress.
+          </p>
+        </div>
+      </details>
     </div>
-  </div>
-</div>
-<div id="bar"><span id="status">Loading…</span><span id="stats" hidden></span>
-  <button id="pause" type="button" hidden>Pause</button>
-  <button id="controls-toggle" type="button" hidden>Hide controls</button>
-  <button id="fullscreen" type="button" title="Fullscreen (Alt+Enter or double click)">Fullscreen</button>
-  <details id="settings"><summary>Options</summary><div id="settings-menu">
-  <label>Resolution<select id="scale" title="The page reloads to apply this setting">
-    <option value="1">Native resolution</option>
-    <option value="2">2× resolution</option>
-    <option value="3">3× resolution</option>
-  </select></label>
-  <label>Aspect ratio<select id="aspect" title="The page reloads to apply this setting">
-    <option value="4:3">4:3</option>
-    <option value="16:9">16:9</option>
-  </select></label>
-  <label>Visual effects<select id="effects" title="Performance skips skippable cinematics and disables lens flares. Original may reduce frame rate. The player reloads to apply this setting.">
-    <option value="performance">Performance</option>
-    <option value="original">Original (cinematics and flares)</option>
-  </select></label>
-  <button id="export-card" type="button" disabled title="Download the memory card in slot 1 as a .ps2 file">Export card</button>
-  <button id="import-card" type="button" disabled title="Put a .ps2 memory card file in slot 1">Import card</button>
-  <input id="import-file" type="file" accept=".ps2" hidden>
-  <p id="controller-options" class="controller-status" role="status">Connect a controller, then press a button.</p>
-  <p id="save-status" role="status">Saves stay on this device. Export a card to move your progress.</p>
-  </div></details></div>
-<button id="exit-fullscreen" type="button">Exit fullscreen</button>
-<div id="overlay"><div id="panel">
-  <p class="eyebrow">The mountain is yours</p>
-  <h1>SSX 3</h1>
-  <p id="platform-note">Private browser player · WebGPU required</p>
-  <p id="controller-status" class="controller-status" role="status">Connect a controller, then press a button.</p>
-  <p id="instructions">Play with a controller, keyboard or touch.<span class="keyboard-help"><br><kbd>WASD</kbd> steer · <kbd>Arrows</kbd> D-pad · <kbd>Space</kbd> jump / select<br><kbd>I</kbd> back · <kbd>J K L</kbd> face buttons · <kbd>Q E</kbd> shoulders<br><kbd>1 3</kbd> triggers · <kbd>Enter</kbd> Start · <kbd>Esc</kbd> pause</span></p>
-  <p id="help" role="status" hidden></p>
-  <div class="panel-actions"><button id="start" disabled>Loading…</button>
-  <button id="overlay-options" type="button">Options</button></div>
-  <button id="recovery-export" type="button" hidden>Export memory card</button>
-  <p id="affiliation">Unofficial fan project. Not affiliated with or endorsed by Electronic Arts.</p>
-</div></div>
-<script>
+    <button id="exit-fullscreen" type="button">Exit fullscreen</button>
+    <div id="overlay">
+      <div id="panel">
+        <p class="eyebrow">The mountain is yours</p>
+        <h1>SSX 3</h1>
+        <p id="platform-note">Private browser player · WebGPU required</p>
+        <p id="controller-status" class="controller-status" role="status">
+          Connect a controller, then press a button.
+        </p>
+        <p id="instructions">
+          Play with a controller, keyboard or touch.
+          <span class="keyboard-help">
+            <br />
+            <kbd>WASD</kbd>
+            steer ·
+            <kbd>Arrows</kbd>
+            D-pad ·
+            <kbd>Space</kbd>
+            jump / select
+            <br />
+            <kbd>I</kbd>
+            back ·
+            <kbd>J K L</kbd>
+            face buttons ·
+            <kbd>Q E</kbd>
+            shoulders
+            <br />
+            <kbd>1 3</kbd>
+            triggers ·
+            <kbd>Enter</kbd>
+            Start ·
+            <kbd>Esc</kbd>
+            pause
+          </span>
+        </p>
+        <p id="help" role="status" hidden></p>
+        <div class="panel-actions">
+          <button id="start" disabled>Loading…</button>
+          <button id="overlay-options" type="button">Options</button>
+        </div>
+        <button id="recovery-export" type="button" hidden>Export memory card</button>
+        <p id="affiliation">Unofficial fan project. Not affiliated with or endorsed by Electronic Arts.</p>
+      </div>
+    </div>
+    <script>
 const statusEl = document.getElementById('status');
 const workerPlayer = '@PS2_WEB_WORKER_ENABLED@' === 'true';
 const cardFS = () => Module.cardFS || FS;
@@ -1615,8 +2130,8 @@ document.getElementById('start').addEventListener('click', async () => {
   } catch (error) { failPlayer('The player could not start. Reload to try again.', error); }
 });
 </script>
-<template id="runtime-loader">{{{ SCRIPT }}}</template>
-<script>
+    <template id="runtime-loader">{{{ SCRIPT }}}</template>
+    <script>
 // Show the compatibility message without downloading or instantiating a
 // Wasm binary that this browser cannot execute.
 const runtimeLoader = document.getElementById('runtime-loader');
@@ -1647,5 +2162,5 @@ if (!missing.length) {
 }
 runtimeLoader.remove();
 </script>
-</body>
+  </body>
 </html>

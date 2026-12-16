@@ -14,7 +14,7 @@ void observe() { ++preparations; }
 void expect(bool value, const char *message) {
     if (!value) throw std::runtime_error(message);
 }
-}
+} // namespace
 
 namespace ps2::vu {
 void register_programs(const Program *programs, std::uint32_t count) {
@@ -22,7 +22,7 @@ void register_programs(const Program *programs, std::uint32_t count) {
     program = programs[0].function;
 }
 void interpret(int, std::uint32_t) { throw std::runtime_error("Unexpected VU interpreter fallback"); }
-}
+} // namespace ps2::vu
 
 int main() {
     try {
@@ -43,8 +43,7 @@ int main() {
         std::array<std::uint8_t, sizeof registers> before;
         std::memcpy(before.data(), &registers, sizeof registers);
         program(registers, nullptr);
-        expect(std::memcmp(before.data(), &registers, sizeof registers) == 0,
-               "VU preparation changed guest registers or flags");
+        expect(std::memcmp(before.data(), &registers, sizeof registers) == 0, "VU preparation changed guest registers or flags");
 
         registers = {};
         registers.vi[1] = 16;

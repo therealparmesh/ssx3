@@ -55,9 +55,7 @@ const Instance *in_place(const Instance &i) {
     return ld32(i.base + i.module->checks[2 * c]) == i.module->checks[2 * c + 1] ? &i : nullptr;
 }
 
-Instance make_instance(std::uint32_t base, const ModuleInfo *m) {
-    return {base, m};
-}
+Instance make_instance(std::uint32_t base, const ModuleInfo *m) { return {base, m}; }
 
 const Instance *instance_for(std::uint32_t pc) {
     for (std::size_t k = 0; k < g_instances.size(); ++k) {
@@ -115,7 +113,7 @@ void record_miss(std::uint32_t pc) {
     if (auto out = file::open(g_options.misses_path, "a")) std::fprintf(out.get(), "%x\n", pc);
 }
 
-}
+} // namespace
 
 void register_units(const UnitInfo *units, std::uint32_t count) {
     g_units.assign(units, units + count);
@@ -164,7 +162,8 @@ void dispatch(Cpu &c, std::uint32_t, std::uint32_t depth) {
         std::snprintf(reason, sizeof reason, "missing code at 0x%08X (ra 0x%08X)", pc, c.r[31].w[0]);
         std::fprintf(stderr, "[ee] no translated code at 0x%08X (ra 0x%08X)\n", pc, c.r[31].w[0]);
         for (int i = 1; i < 32; i += 4)
-            std::fprintf(stderr, "[ee]   r%-2d %08X %08X %08X %08X\n", i, c.r[i].w[0], c.r[i + 1].w[0], c.r[i + 2].w[0], i + 3 < 32 ? c.r[i + 3].w[0] : 0u);
+            std::fprintf(stderr, "[ee]   r%-2d %08X %08X %08X %08X\n", i, c.r[i].w[0], c.r[i + 1].w[0], c.r[i + 2].w[0],
+                         i + 3 < 32 ? c.r[i + 3].w[0] : 0u);
         halt(reason);
         c.pc = pc | kUnwind;
         return;
@@ -195,12 +194,8 @@ void probe(Cpu &c, std::uint32_t pc) {
                  c.r[7].w[0], c.r[31].w[0], c.r[2].w[0]);
 }
 
-void breakpoint(Cpu &c, std::uint32_t pc) {
-    std::fprintf(stderr, "[ee] break at 0x%08X (ra 0x%08X)\n", pc, c.r[31].w[0]);
-}
+void breakpoint(Cpu &c, std::uint32_t pc) { std::fprintf(stderr, "[ee] break at 0x%08X (ra 0x%08X)\n", pc, c.r[31].w[0]); }
 
-void trap(Cpu &c, std::uint32_t pc) {
-    std::fprintf(stderr, "[ee] trap at 0x%08X (ra 0x%08X)\n", pc, c.r[31].w[0]);
-}
+void trap(Cpu &c, std::uint32_t pc) { std::fprintf(stderr, "[ee] trap at 0x%08X (ra 0x%08X)\n", pc, c.r[31].w[0]); }
 
-}
+} // namespace ps2

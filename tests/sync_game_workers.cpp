@@ -6,8 +6,13 @@
 
 std::atomic<int> done{0};
 int depth = -1, sum = 0, caught = 0, cleaned = 0;
-struct Scope { ~Scope() { ++cleaned; } };
-extern "C" EMSCRIPTEN_KEEPALIVE int inner(int value) { if (value % 11 == 0) throw -value - 1; return value * 3 + 1; }
+struct Scope {
+    ~Scope() { ++cleaned; }
+};
+extern "C" EMSCRIPTEN_KEEPALIVE int inner(int value) {
+    if (value % 11 == 0) throw -value - 1;
+    return value * 3 + 1;
+}
 EM_JS(void, require_sync_worker, (), {
     if (!ENVIRONMENT_IS_PTHREAD) abort('Game execution requires a worker thread');
     Asyncify.handleSleep = () => abort('Unexpected asynchronous game-worker operation');
@@ -22,8 +27,12 @@ void *work(void *) {
         return reenter(value);
     };
     for (int i = 0; i < 10000; ++i) {
-        try { sum += leaf(i); }
-        catch (int value) { sum += value; ++caught; }
+        try {
+            sum += leaf(i);
+        } catch (int value) {
+            sum += value;
+            ++caught;
+        }
     }
     done.store(1);
     return nullptr;
@@ -34,7 +43,10 @@ int main() {
     unsigned sleeps = 0;
     // Exercise real main-thread Asyncify suspension while the worker performs
     // reentrant JS/Wasm calls and legacy C++ exception handling.
-    do { emscripten_sleep(1); ++sleeps; } while (!done.load());
+    do {
+        emscripten_sleep(1);
+        ++sleeps;
+    } while (!done.load());
     pthread_join(thread, nullptr);
     int expected = 0, exceptions = 0;
     for (int i = 0; i < 10000; ++i) {
@@ -45,5 +57,6 @@ int main() {
         std::fprintf(stderr, "FAIL: depth=%d sum=%d/%d caught=%d/%d sleeps=%u\n", depth, sum, expected, caught, exceptions, sleeps);
         emscripten_force_exit(1);
     }
-    std::puts("PASS: synchronous worker exports, 10000 reentrant calls, nested legacy C++ catches, RAII cleanup and main-thread suspension");
+    std::puts(
+        "PASS: synchronous worker exports, 10000 reentrant calls, nested legacy C++ catches, RAII cleanup and main-thread suspension");
 }

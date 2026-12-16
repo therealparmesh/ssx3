@@ -1,20 +1,34 @@
 #!/usr/bin/env python3
 """Exercise the actual disc cache and deferred main-thread fetch entrypoint."""
+
+import argparse
+import os
+import shlex
+import subprocess
+import tempfile
 from pathlib import Path
-import argparse, subprocess, tempfile, os, shlex
-p=argparse.ArgumentParser();p.add_argument('--source',type=Path,default=Path(__file__).resolve().parents[1]/'host/web.cpp');p.add_argument('--cxx',default=os.environ.get('CXX','c++'));a=p.parse_args()
-s=a.source.read_text()
-end = s.index('\nvoid wait_while_paused(') if '\nvoid wait_while_paused(' in s else s.index('\nvoid push_audio(')
-code = s[s.index('constexpr std::size_t kChunk ='):end]
-audio_begin = code.index('struct AudioRing {')
-audio_end = code.index('Slot g_slots[', audio_begin)
+
+p = argparse.ArgumentParser()
+p.add_argument("--source", type=Path, default=Path(__file__).resolve().parents[1] / "host/web.cpp")
+p.add_argument("--cxx", default=os.environ.get("CXX", "c++"))
+a = p.parse_args()
+s = a.source.read_text()
+end = (
+    s.index("\nvoid wait_while_paused(")
+    if "\nvoid wait_while_paused(" in s
+    else s.index("\nvoid push_audio(")
+)
+code = s[s.index("constexpr std::size_t kChunk =") : end]
+audio_begin = code.index("struct AudioRing {")
+audio_end = code.index("Slot g_slots[", audio_begin)
 code = code[:audio_begin] + code[audio_end:]
-marker='extern "C" EMSCRIPTEN_KEEPALIVE void ps2web_start_fetch('
+marker = 'extern "C" EMSCRIPTEN_KEEPALIVE void ps2web_start_fetch('
 if marker in s:
- start=s.index(marker);export=s[start:s.index('\n}',start)+2]
+    start = s.index(marker)
+    export = s[start : s.index("\n}", start) + 2]
 else:
- export='void ps2web_start_fetch(int) { throw std::runtime_error("Baseline has no queued fetch entrypoint"); }'
-header=r'''
+    export = 'void ps2web_start_fetch(int) { throw std::runtime_error("Baseline has no queued fetch entrypoint"); }'
+header = r"""
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -34,8 +48,8 @@ double emscripten_get_now() { return qa_wait_clock; }
 void usleep(unsigned) {}
 void emscripten_futex_wait(void *,unsigned,double);
 void ps2web_fetch(const char *,double,int,void *,std::atomic<std::uint32_t> *,std::atomic<std::uint32_t> *);
-'''
-tests=r'''
+"""
+tests = r"""
 struct Pending { int slot; std::uint64_t index; };
 std::deque<Pending> pending;
 unsigned started=0;
@@ -101,8 +115,12 @@ int main() {
     std::puts("PASS: queued fetch dispatch, deferred execution, deduplication, retry bounds and pending-slot ownership");return 0;
  } catch(const std::exception &e) {std::fprintf(stderr,"FAIL: %s\n",e.what());return 1;}
 }
-'''
-with tempfile.TemporaryDirectory(prefix='ssx3-queued-fetch-') as tmp:
- t=Path(tmp);(t/'test.cpp').write_text(header+code+export+tests)
- subprocess.run(shlex.split(a.cxx)+['-std=c++17','-O0','-pthread',str(t/'test.cpp'),'-o',str(t/'test')],check=True)
- raise SystemExit(subprocess.run([str(t/'test')]).returncode)
+"""
+with tempfile.TemporaryDirectory(prefix="ssx3-queued-fetch-") as tmp:
+    t = Path(tmp)
+    (t / "test.cpp").write_text(header + code + export + tests)
+    subprocess.run(
+        shlex.split(a.cxx) + ["-std=c++17", "-O0", "-pthread", str(t / "test.cpp"), "-o", str(t / "test")],
+        check=True,
+    )
+    raise SystemExit(subprocess.run([str(t / "test")]).returncode)

@@ -19,4 +19,4 @@ std::int64_t seek(int fd, std::int64_t offset, int whence);
 bool stat(const std::string &path, std::uint32_t &mode, std::uint32_t &size);
 void reset();
 
-}
+} // namespace ps2::iop::io

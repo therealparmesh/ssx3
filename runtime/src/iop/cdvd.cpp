@@ -44,13 +44,11 @@ void finish_read() {
     if (g_cd.callback) call_guest(g_cd.callback, 1);
 }
 
-std::uint64_t read_cycles(std::uint32_t sectors) {
-    return usec_to_cycles(400) + static_cast<std::uint64_t>(sectors) * usec_to_cycles(250);
-}
+std::uint64_t read_cycles(std::uint32_t sectors) { return usec_to_cycles(400) + static_cast<std::uint64_t>(sectors) * usec_to_cycles(250); }
 
 bool start_read(std::uint32_t lsn, std::uint32_t sectors, std::uint32_t buffer, std::uint32_t mode, bool ee_memory);
 
-}
+} // namespace
 
 std::vector<std::uint8_t> read_disc_file(const std::string &path) {
     const auto entry = disc::find(path);
@@ -72,7 +70,7 @@ bool start_read(std::uint32_t lsn, std::uint32_t sectors, std::uint32_t buffer, 
     return true;
 }
 
-}
+} // namespace
 
 void install_cdvd() {
     g_cd = CdState{};
@@ -96,7 +94,10 @@ void install_cdvd() {
     def("cdvdman", 10, "sceCdSearchFile", [](Cpu &c) {
         const std::string name = ram_string(arg(c, 1), 256);
         const auto entry = disc::find(name);
-        if (!entry) { c.r[2] = 0; return; }
+        if (!entry) {
+            c.r[2] = 0;
+            return;
+        }
         const std::uint32_t p = arg(c, 0);
         write32(p, entry->sector);
         write32(p + 4, entry->size);
@@ -105,7 +106,10 @@ void install_cdvd() {
         c.r[2] = 1;
     });
     def("cdvdman", 11, "sceCdSync", [](Cpu &c) {
-        if (arg(c, 0) == 1 || arg(c, 0) == 17) { c.r[2] = g_cd.busy ? 1u : 0u; return; }
+        if (arg(c, 0) == 1 || arg(c, 0) == 17) {
+            c.r[2] = g_cd.busy ? 1u : 0u;
+            return;
+        }
         c.r[2] = 0;
         if (!g_cd.busy || !current()) return;
         g_cd.sync_waiters.push_back(current()->id);
@@ -113,7 +117,10 @@ void install_cdvd() {
     });
     def("cdvdman", 12, "sceCdGetDiskType", [](Cpu &c) { c.r[2] = 0x14; });
     def("cdvdman", 13, "sceCdDiskReady", [](Cpu &c) { c.r[2] = 2; });
-    def("cdvdman", 14, "sceCdTrayReq", [](Cpu &c) { if (arg(c, 1)) write32(arg(c, 1), 0); c.r[2] = 1; });
+    def("cdvdman", 14, "sceCdTrayReq", [](Cpu &c) {
+        if (arg(c, 1)) write32(arg(c, 1), 0);
+        c.r[2] = 1;
+    });
     def("cdvdman", 15, "sceCdStop", [](Cpu &c) { c.r[2] = 1; });
     def("cdvdman", 22, "sceCdRI", [](Cpu &c) {
         for (std::uint32_t i = 0; i < 8; ++i) write8(arg(c, 0) + i, 0);
@@ -135,7 +142,10 @@ void install_cdvd() {
         c.r[2] = 1;
     });
     def("cdvdman", 28, "sceCdStatus", [](Cpu &c) { c.r[2] = g_cd.busy ? 0x06u : 0x0Au; });
-    def("cdvdman", 37, "sceCdCallback", [](Cpu &c) { c.r[2] = g_cd.callback; g_cd.callback = arg(c, 0); });
+    def("cdvdman", 37, "sceCdCallback", [](Cpu &c) {
+        c.r[2] = g_cd.callback;
+        g_cd.callback = arg(c, 0);
+    });
     def("cdvdman", 38, "sceCdPause", [](Cpu &c) { c.r[2] = 1; });
     def("cdvdman", 39, "sceCdBreak", [](Cpu &c) { c.r[2] = 1; });
     def("cdvdman", 74, "sceCdPowerOff", [](Cpu &c) { c.r[2] = 1; });
@@ -149,7 +159,10 @@ void install_cdvd() {
     def("cdvdman", 84, "sceCdLayerSearchFile", [](Cpu &c) {
         const std::string name = ram_string(arg(c, 1), 256);
         const auto entry = disc::find(name);
-        if (!entry) { c.r[2] = 0; return; }
+        if (!entry) {
+            c.r[2] = 0;
+            return;
+        }
         write32(arg(c, 0), entry->sector);
         write32(arg(c, 0) + 4, entry->size);
         c.r[2] = 1;
@@ -158,7 +171,7 @@ void install_cdvd() {
 
 bool cd_busy() { return g_cd.busy; }
 
-}
+} // namespace kernel
 
 std::int32_t load_module(const std::string &path, const std::string &args, std::function<void(int, int)> done) {
     std::vector<std::uint8_t> data;
@@ -171,7 +184,7 @@ std::int32_t load_module(const std::string &path, const std::string &args, std::
     return load_module_buffer(data, path, args, std::move(done));
 }
 
-}
+} // namespace ps2::iop
 
 namespace ps2::iop::kernel {
 
@@ -183,4 +196,4 @@ void cdvd_state(ps2::state::Stream &s) {
     s.vec(g_cd.sync_waiters);
 }
 
-}
+} // namespace ps2::iop::kernel

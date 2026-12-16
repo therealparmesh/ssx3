@@ -6,8 +6,7 @@
 #endif
 
 namespace ps2::ipu::detail {
-inline std::uint32_t read_bits(const std::uint8_t *data, std::size_t size,
-                               std::size_t bit, unsigned count) {
+inline std::uint32_t read_bits(const std::uint8_t *data, std::size_t size, std::size_t bit, unsigned count) {
     if (!count) return 0;
     const std::size_t byte = bit >> 3;
     std::uint64_t value = 0;
@@ -20,9 +19,8 @@ inline std::uint32_t read_bits(const std::uint8_t *data, std::size_t size,
 #endif
     {
         // Soft look-ahead may reach beyond the FIFO: keep its zero padding.
-        for (std::size_t i = 0; i < 8; ++i)
-            value = (value << 8) | (byte + i < size ? data[byte + i] : 0u);
+        for (std::size_t i = 0; i < 8; ++i) value = (value << 8) | (byte + i < size ? data[byte + i] : 0u);
     }
     return static_cast<std::uint32_t>((value << (bit & 7u)) >> (64 - count));
 }
-}
+} // namespace ps2::ipu::detail

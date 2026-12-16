@@ -148,4 +148,4 @@ bool memory_card_pending();
 const std::atomic<bool> *memory_card_pending_flag();
 void set_audio_sink(std::function<void(const std::int16_t *samples, std::size_t frames)> sink);
 
-}
+} // namespace ps2

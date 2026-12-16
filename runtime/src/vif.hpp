@@ -18,4 +18,4 @@ bool stalled(int unit);
 std::uint32_t read(int unit, std::uint32_t reg);
 void write(int unit, std::uint32_t reg, std::uint32_t value);
 
-}
+} // namespace ps2::vif

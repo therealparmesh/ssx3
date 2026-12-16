@@ -156,7 +156,8 @@ void time_frames() {
     } else if (g_frames == from + count) {
         gs::flush_and_wait();
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-        std::fprintf(stderr, "[time] frames %llu-%llu: %.2f ms per frame\n", static_cast<unsigned long long>(from), static_cast<unsigned long long>(from + count), ms / static_cast<double>(count));
+        std::fprintf(stderr, "[time] frames %llu-%llu: %.2f ms per frame\n", static_cast<unsigned long long>(from),
+                     static_cast<unsigned long long>(from + count), ms / static_cast<double>(count));
     }
 }
 
@@ -184,7 +185,9 @@ void vblank() {
     if (g_options.on_vblank) g_options.on_vblank();
     iop::sio2::flush_cards();
 #if !defined(__EMSCRIPTEN__) || defined(PS2_DEVELOPER_TOOLS)
-    if (g_options.trace_iop_modules && g_frames % 25 == 0) std::fprintf(stderr, "[frame] %llu prims %llu\n", static_cast<unsigned long long>(g_frames), static_cast<unsigned long long>(gs::primitives_drawn()));
+    if (g_options.trace_iop_modules && g_frames % 25 == 0)
+        std::fprintf(stderr, "[frame] %llu prims %llu\n", static_cast<unsigned long long>(g_frames),
+                     static_cast<unsigned long long>(gs::primitives_drawn()));
     if (!g_options.frames_dir.empty() && g_options.frame_every && g_frames % g_options.frame_every == 0) dump_frame();
 #endif
     hw::vblank_start();
@@ -209,7 +212,7 @@ void idle(Cpu &c) {
     run_due_events();
 }
 
-}
+} // namespace
 
 void save_context(const Cpu &c, ThreadContext &t) {
     std::memcpy(t.r, c.r, sizeof t.r);
@@ -297,7 +300,8 @@ void machine_state(state::Stream &s) {
     std::uint32_t version = kStateVersion;
     s.pod(version);
     if (std::memcmp(magic, kStateMagic, sizeof magic) != 0) throw std::runtime_error("not a state file");
-    if (version != kStateVersion && !(s.loading() && version >= 2 && version < kStateVersion)) throw std::runtime_error("state file from another version");
+    if (version != kStateVersion && !(s.loading() && version >= 2 && version < kStateVersion))
+        throw std::runtime_error("state file from another version");
     s.set_version(version);
     s.tag("ee");
     s.pod(g_cpu);
@@ -327,15 +331,15 @@ void machine_state(state::Stream &s) {
     s.tag("end");
 }
 
-}
+} // namespace
 
 bool save_state(const std::string &path) {
     try {
         state::Writer w;
         machine_state(w);
-        if (!file::write_and_close(file::open(path, "wb"), w.out.data(), w.out.size()))
-            throw std::runtime_error("cannot write " + path);
-        std::fprintf(stderr, "[state] saved frame %llu to %s (%zu KB)\n", static_cast<unsigned long long>(g_frames), path.c_str(), w.out.size() >> 10);
+        if (!file::write_and_close(file::open(path, "wb"), w.out.data(), w.out.size())) throw std::runtime_error("cannot write " + path);
+        std::fprintf(stderr, "[state] saved frame %llu to %s (%zu KB)\n", static_cast<unsigned long long>(g_frames), path.c_str(),
+                     w.out.size() >> 10);
         return true;
     } catch (const std::exception &e) {
         std::fprintf(stderr, "[state] cannot save: %s\n", e.what());
@@ -378,20 +382,22 @@ bool load_elf(const std::string &path, std::uint32_t &entry) {
     if (!input || !file::size(input.get(), size) || size < 52) return false;
     const auto read = [&](std::uint64_t offset, void *out, std::uint32_t bytes) {
         if (offset > size || bytes > size - offset) return false;
-        return file::seek(input.get(), offset) &&
-               (!bytes || std::fread(out, 1, bytes, input.get()) == bytes);
+        return file::seek(input.get(), offset) && (!bytes || std::fread(out, 1, bytes, input.get()) == bytes);
     };
     const auto u32 = [](const std::uint8_t *p) {
-        return std::uint32_t(p[0]) | (std::uint32_t(p[1]) << 8) |
-               (std::uint32_t(p[2]) << 16) | (std::uint32_t(p[3]) << 24);
+        return std::uint32_t(p[0]) | (std::uint32_t(p[1]) << 8) | (std::uint32_t(p[2]) << 16) | (std::uint32_t(p[3]) << 24);
     };
     const auto u16 = [](const std::uint8_t *p) { return std::uint32_t(p[0]) | (std::uint32_t(p[1]) << 8); };
     std::uint8_t header[52], program[32];
-    if (!read(0, header, sizeof header) || std::memcmp(header, "\x7f" "ELF\1\1\1", 7) != 0 ||
-        u32(header + 20) != 1 || u16(header + 40) < sizeof header) return false;
+    if (!read(0, header, sizeof header) ||
+        std::memcmp(header,
+                    "\x7f"
+                    "ELF\1\1\1",
+                    7) != 0 ||
+        u32(header + 20) != 1 || u16(header + 40) < sizeof header)
+        return false;
     const std::uint32_t phoff = u32(header + 28), stride = u16(header + 42), count = u16(header + 44);
-    if (stride < sizeof program || !count || phoff > size ||
-        std::uint64_t(count) * stride > size - phoff) return false;
+    if (stride < sizeof program || !count || phoff > size || std::uint64_t(count) * stride > size - phoff) return false;
     // Validate every load before writing guest RAM, including later segments.
     // Keep headers on the stack and stream payloads into their final locations.
     for (int pass = 0; pass < 2; ++pass) {
@@ -402,8 +408,7 @@ bool load_elf(const std::string &path, std::uint32_t &entry) {
             loadable = true;
             const std::uint32_t offset = u32(program + 4), vaddr = physical(u32(program + 8));
             const std::uint32_t filesz = u32(program + 16), memsz = u32(program + 20);
-            if (filesz > memsz || vaddr > kRamSize || memsz > kRamSize - vaddr ||
-                offset > size || filesz > size - offset) return false;
+            if (filesz > memsz || vaddr > kRamSize || memsz > kRamSize - vaddr || offset > size || filesz > size - offset) return false;
             if (!pass) continue;
             if (!read(offset, g_ram + vaddr, filesz)) return false;
             watch_span(vaddr, filesz, "boot:load_exec");
@@ -504,13 +509,17 @@ int run() {
     dmac::stats();
     gif::stats();
     vif::stats();
-    std::fprintf(stderr, "[ee] stopped after %llu frames, %llu cycles: %s\n",
-                 static_cast<unsigned long long>(g_frames), static_cast<unsigned long long>(now()), g_halt_reason.c_str());
+    std::fprintf(stderr, "[ee] stopped after %llu frames, %llu cycles: %s\n", static_cast<unsigned long long>(g_frames),
+                 static_cast<unsigned long long>(now()), g_halt_reason.c_str());
     return 0;
 }
 
-bool display_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) { return gs::display(rgba, width, height); }
-bool attach_window(const WindowTarget &t) { return gs::attach_window(static_cast<int>(t.kind), t.display, t.window, t.surface, t.selector, t.width, t.height); }
+bool display_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) {
+    return gs::display(rgba, width, height);
+}
+bool attach_window(const WindowTarget &t) {
+    return gs::attach_window(static_cast<int>(t.kind), t.display, t.window, t.surface, t.selector, t.width, t.height);
+}
 void resize_window(std::uint32_t width, std::uint32_t height) { gs::resize_window(width, height); }
 bool present_frame() { return gs::present(); }
 bool init_graphics() { return gs::init(); }
@@ -546,7 +555,8 @@ void run_vu_thread() {
         }
         const auto start = std::chrono::steady_clock::now();
         in.wait_for_work(50);
-        g_vu_idle_ms.store(g_vu_idle_ms.load() + std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+        g_vu_idle_ms.store(g_vu_idle_ms.load() +
+                           std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
     }
 }
 void post_present(bool audio_paced) { gs::post_present(audio_paced); }
@@ -557,18 +567,20 @@ Rendered render_pending(bool surface, const std::function<void(const std::uint32
     if (displayed) *displayed = false;
     std::uint32_t width = 0, height = 0;
     const std::uint32_t *pixels = nullptr;
-    const Rendered rendered = gs::render_pending([&](const gs::DisplayRegs &regs) {
-        if (surface) {
-            if (before_present) before_present();
-            const bool got = gs::present(regs);
-            if (displayed) *displayed = got;
-            return;
-        }
-        // Prepare the CPU image and submit the following GPU readback while
-        // this refresh is still pending, rather than starting that work at
-        // its deadline. Only the final canvas copy must wait for presentation.
-        if (copy) gs::copy_frame(regs, frame, width, height, &pixels);
-    }, budget_ms);
+    const Rendered rendered = gs::render_pending(
+        [&](const gs::DisplayRegs &regs) {
+            if (surface) {
+                if (before_present) before_present();
+                const bool got = gs::present(regs);
+                if (displayed) *displayed = got;
+                return;
+            }
+            // Prepare the CPU image and submit the following GPU readback while
+            // this refresh is still pending, rather than starting that work at
+            // its deadline. Only the final canvas copy must wait for presentation.
+            if (copy) gs::copy_frame(regs, frame, width, height, &pixels);
+        },
+        budget_ms);
     if (!surface && rendered == Rendered::presented) {
         // The image is owned by this renderer. Acknowledge its GS work before
         // the display wait, so the EE worker can replenish audio independently.
@@ -583,11 +595,13 @@ Rendered render_pending(bool surface, const std::function<void(const std::uint32
 
 void wait_render_work(int timeout_ms) { gs::queue::render().wait_for_work(timeout_ms); }
 void wake_render_thread() { gs::queue::render().wake(); }
-bool copy_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) { return gs::copy_frame(rgba, width, height); }
+bool copy_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) {
+    return gs::copy_frame(rgba, width, height);
+}
 
 bool parse_press(const std::string &spec, Press &press) {
-    static const char *const kNames[16] = {"select", "l3", "r3", "start", "up", "right", "down", "left",
-                                           "l2", "r2", "l1", "r1", "triangle", "circle", "cross", "square"};
+    static const char *const kNames[16] = {"select", "l3", "r3", "start", "up",       "right",  "down",  "left",
+                                           "l2",     "r2", "l1", "r1",    "triangle", "circle", "cross", "square"};
     const auto colon = spec.find(':');
     if (colon == std::string::npos) return false;
     press.frame = std::strtoull(spec.c_str(), nullptr, 10);
@@ -612,8 +626,10 @@ bool parse_press(const std::string &spec, Press &press) {
         for (int i = 0; i < 4; ++i)
             if (name == kStick[i]) axis = i;
         if (bit < 0 && axis < 0) return false;
-        if (bit >= 0) press.buttons |= static_cast<std::uint16_t>(1u << bit);
-        else press.stick |= static_cast<std::uint8_t>(1u << axis);
+        if (bit >= 0)
+            press.buttons |= static_cast<std::uint16_t>(1u << bit);
+        else
+            press.stick |= static_cast<std::uint8_t>(1u << axis);
         if (plus == std::string::npos) break;
         start = plus + 1;
     }
@@ -627,7 +643,8 @@ bool load_patches(const std::string &path) {
     unsigned long address = 0;
     unsigned long long value = 0;
     while (std::fscanf(f, "%u %lx %u %llx", &place, &address, &bytes, &value) == 4)
-        g_options.patches.push_back({static_cast<std::uint8_t>(place), static_cast<std::uint8_t>(bytes), static_cast<std::uint32_t>(address), value});
+        g_options.patches.push_back(
+            {static_cast<std::uint8_t>(place), static_cast<std::uint8_t>(bytes), static_cast<std::uint32_t>(address), value});
     std::fclose(f);
     return true;
 }
@@ -775,4 +792,4 @@ bool memory_card_pending() { return iop::sio2::card_pending(); }
 const std::atomic<bool> *memory_card_pending_flag() { return iop::sio2::card_pending_flag(); }
 void set_audio_sink(std::function<void(const std::int16_t *, std::size_t)> sink) { iop::spu2::set_sink(std::move(sink)); }
 
-}
+} // namespace ps2

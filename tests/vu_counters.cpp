@@ -9,15 +9,19 @@
 #include <initializer_list>
 #include <thread>
 
-namespace ps2::vu { void run_fast(int, std::uint32_t); }
+namespace ps2::vu {
+void run_fast(int, std::uint32_t);
+}
 
 int main(int argc, char **argv) {
     const bool counted = argc > 1 && std::strcmp(argv[1], "count") == 0;
 #ifdef _WIN32
     _putenv_s("PS2_VU_COUNT", counted ? "1" : "");
 #else
-    if (counted) setenv("PS2_VU_COUNT", "1", 1);
-    else unsetenv("PS2_VU_COUNT");
+    if (counted)
+        setenv("PS2_VU_COUNT", "1", 1);
+    else
+        unsetenv("PS2_VU_COUNT");
 #endif
     for (const int unit : {0, 1}) {
         auto &registers = ps2::vu::regs(unit);
@@ -41,7 +45,8 @@ int main(int argc, char **argv) {
     };
     std::thread a(work, 0), b(work, 1);
     start.store(true, std::memory_order_release);
-    a.join(); b.join();
+    a.join();
+    b.join();
     // The final diagnostic sample is taken with no other program in flight.
     for (unsigned i = 0; i < 20000; ++i) ps2::vu::run_fast(0, 0);
     ps2::Vu0Regs expected;

@@ -24,7 +24,8 @@ int main(int argc, char **argv) {
             ++failed;
             continue;
         }
-        std::ofstream(std::filesystem::path(argv[2]) / (e.path().stem().string() + ".wasm"), std::ios::binary).write(reinterpret_cast<const char *>(out.data()), static_cast<std::streamsize>(out.size()));
+        std::ofstream(std::filesystem::path(argv[2]) / (e.path().stem().string() + ".wasm"), std::ios::binary)
+            .write(reinterpret_cast<const char *>(out.data()), static_cast<std::streamsize>(out.size()));
         ++count;
     }
     std::printf("%d modules, %d failed\n", count, failed);

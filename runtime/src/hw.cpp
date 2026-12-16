@@ -120,7 +120,7 @@ int timer_index(std::uint32_t a) { return static_cast<int>((a >> 11) & 3u); }
 
 bool is_timer(std::uint32_t a) { return a >= 0x10000000u && a < 0x10002000u && (a & 0x7FFu) < 0x40u; }
 
-}
+} // namespace
 
 void reset() {
     g_intc_stat = g_intc_mask = g_intc_latched = g_dmac_stat = 0;
@@ -154,8 +154,10 @@ void intc_ack(unsigned cause) { g_intc_stat &= ~(1u << cause); }
 bool intc_set_mask(unsigned cause, bool enabled) {
     const std::uint32_t bit = 1u << cause;
     const bool was = g_intc_mask & bit;
-    if (enabled) g_intc_mask |= bit;
-    else g_intc_mask &= ~bit;
+    if (enabled)
+        g_intc_mask |= bit;
+    else
+        g_intc_mask &= ~bit;
     return was != enabled;
 }
 
@@ -169,8 +171,10 @@ void dmac_ack(unsigned channel) { g_dmac_stat &= ~(1u << channel); }
 bool dmac_set_mask(unsigned channel, bool enabled) {
     const std::uint32_t bit = 0x10000u << channel;
     const bool was = g_dmac_stat & bit;
-    if (enabled) g_dmac_stat |= bit;
-    else g_dmac_stat &= ~bit;
+    if (enabled)
+        g_dmac_stat |= bit;
+    else
+        g_dmac_stat &= ~bit;
     return was != enabled;
 }
 
@@ -220,8 +224,15 @@ std::uint32_t read32(std::uint32_t a) {
 }
 
 void write32(std::uint32_t a, std::uint32_t v) {
-    if (a == kIntcStat) { g_intc_stat &= ~v; g_intc_latched &= ~v; return; }
-    if (a == kIntcMask) { g_intc_mask ^= v; return; }
+    if (a == kIntcStat) {
+        g_intc_stat &= ~v;
+        g_intc_latched &= ~v;
+        return;
+    }
+    if (a == kIntcMask) {
+        g_intc_mask ^= v;
+        return;
+    }
     if (a == kDmacStat) {
         g_dmac_stat &= ~(v & 0xFFFFu);
         g_dmac_stat ^= v & 0xFFFF0000u;
@@ -231,11 +242,26 @@ void write32(std::uint32_t a, std::uint32_t v) {
         if (!(a & 4u)) gs::write_privileged(a, v);
         return;
     }
-    if (dmac::owns(a)) { dmac::write(a, v); return; }
-    if (a >= 0x10003000u && a < 0x10003800u) { gif::write(a, v); return; }
-    if (a >= 0x10003800u && a < 0x10003C00u) { vif::write(0, a & 0x3FFu, v); return; }
-    if (a >= 0x10003C00u && a < 0x10004000u) { vif::write(1, a & 0x3FFu, v); return; }
-    if ((a >= 0x10002000u && a < 0x10002040u) || (a >= 0x10007010u && a < 0x10007020u)) { ipu::write32(a, v); return; }
+    if (dmac::owns(a)) {
+        dmac::write(a, v);
+        return;
+    }
+    if (a >= 0x10003000u && a < 0x10003800u) {
+        gif::write(a, v);
+        return;
+    }
+    if (a >= 0x10003800u && a < 0x10003C00u) {
+        vif::write(0, a & 0x3FFu, v);
+        return;
+    }
+    if (a >= 0x10003C00u && a < 0x10004000u) {
+        vif::write(1, a & 0x3FFu, v);
+        return;
+    }
+    if ((a >= 0x10002000u && a < 0x10002040u) || (a >= 0x10007010u && a < 0x10007020u)) {
+        ipu::write32(a, v);
+        return;
+    }
     if (is_timer(a)) {
         const int n = timer_index(a);
         Timer &t = g_timers[n];
@@ -253,7 +279,10 @@ void write32(std::uint32_t a, std::uint32_t v) {
         timer_schedule(n);
         return;
     }
-    if (a >= 0x1000F200u && a < 0x1000F240u) { sif::set_reg(((a >> 4) & 7u) + 1u, v); return; }
+    if (a >= 0x1000F200u && a < 0x1000F240u) {
+        sif::set_reg(((a >> 4) & 7u) + 1u, v);
+        return;
+    }
     report("write", a, v);
     g_regs[a] = v;
 }
@@ -287,14 +316,26 @@ void read128(std::uint32_t a, Reg128 &out) {
 
 void write128(std::uint32_t a, const Reg128 &v) {
     const auto *bytes = reinterpret_cast<const std::uint8_t *>(&v);
-    if (a >= 0x10004000u && a < 0x10005000u) { vif::transfer(0, bytes, 1); return; }
-    if (a >= 0x10005000u && a < 0x10006000u) { vif::transfer(1, bytes, 1); return; }
-    if (a >= 0x10006000u && a < 0x10007000u) { gif::transfer(3, bytes, 1); return; }
-    if (a >= 0x10007010u && a < 0x10007020u) { ipu::write_fifo(bytes); return; }
+    if (a >= 0x10004000u && a < 0x10005000u) {
+        vif::transfer(0, bytes, 1);
+        return;
+    }
+    if (a >= 0x10005000u && a < 0x10006000u) {
+        vif::transfer(1, bytes, 1);
+        return;
+    }
+    if (a >= 0x10006000u && a < 0x10007000u) {
+        gif::transfer(3, bytes, 1);
+        return;
+    }
+    if (a >= 0x10007010u && a < 0x10007020u) {
+        ipu::write_fifo(bytes);
+        return;
+    }
     report("write128", a, v.d[0]);
 }
 
-}
+} // namespace ps2::hw
 
 namespace ps2::hw {
 
@@ -314,4 +355,4 @@ void state(ps2::state::Stream &s) {
     s.pod(g_timers);
 }
 
-}
+} // namespace ps2::hw

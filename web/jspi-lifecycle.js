@@ -40,12 +40,14 @@ addToLibrary({
         // Indirect-call bridges already propagate their leaf import's result.
         // Cancelling both layers would resume nested JSPI activations separately.
         if (name.startsWith('invoke_')) continue;
-        const wrapped = function(...args) {
+        const wrapped = function (...args) {
           if (stopped) return Promise.reject(reason);
           const value = original.apply(this, args);
           if (!value || typeof value.then !== 'function') return value;
           let reject;
-          const cancelled = new Promise((_, rejectWait) => { reject = rejectWait; });
+          const cancelled = new Promise((_, rejectWait) => {
+            reject = rejectWait;
+          });
           pending.add(reject);
           return Promise.race([value, cancelled]).finally(() => pending.delete(reject));
         };

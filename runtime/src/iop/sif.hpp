@@ -11,7 +11,8 @@ namespace ps2::sif {
 
 void state(ps2::state::Stream &s);
 
-using HleServer = std::function<bool(std::uint32_t method, std::uint32_t args, std::uint32_t args_size, std::uint32_t ret, std::uint32_t ret_size)>;
+using HleServer =
+    std::function<bool(std::uint32_t method, std::uint32_t args, std::uint32_t args_size, std::uint32_t ret, std::uint32_t ret_size)>;
 
 void reset();
 std::uint32_t get_reg(std::uint32_t reg);
@@ -25,4 +26,4 @@ void dump();
 void register_hle_server(std::uint32_t id, HleServer server);
 void complete_call(std::uint32_t id);
 
-}
+} // namespace ps2::sif

@@ -2,23 +2,38 @@
 // garbage collection. Pixel ownership uses a fixed three-slot shared pool.
 'use strict';
 importScripts('./frame-clock.js');
-(function(scope) {
-  const VERSION = 3, FREE = 0, READY = 1, READING = 2, COUNT = 3, WORDS = 9;
-  let initialized = false, running = false, stopped = false, paused = false, failed = false, primeFrames = 2;
+(function (scope) {
+  const VERSION = 3,
+    FREE = 0,
+    READY = 1,
+    READING = 2,
+    COUNT = 3,
+    WORDS = 9;
+  let initialized = false,
+    running = false,
+    stopped = false,
+    paused = false,
+    failed = false,
+    primeFrames = 2;
   let transport = scope;
-  const send = message => transport.postMessage(message);
+  const send = (message) => transport.postMessage(message);
   let device, context, pipeline, sampler, texture, bundle, canvas, state, buffers, clock;
   let uploadBuffer, uploadDestination, uploadLayout, uploadSize, uploadSource;
   // Firefox queue writes can wait inside the display callback. Prepare its
   // next texture between refreshes, retaining the pinned slot until drawn.
   const firefox = /Firefox\//.test(scope.navigator?.userAgent || '');
   const prepareUploads = firefox || !!scope.scheduler?.postTask;
-  let prepared = null, prepareTimer = null, preparedUploads = 0, fallbackUploads = 0;
-  const pending = { get length() {
-    let count = prepared ? 1 : 0;
-    if (state) for (let id = 0; id < COUNT; ++id) if (Atomics.load(state, id * WORDS) === READY) ++count;
-    return count;
-  } };
+  let prepared = null,
+    prepareTimer = null,
+    preparedUploads = 0,
+    fallbackUploads = 0;
+  const pending = {
+    get length() {
+      let count = prepared ? 1 : 0;
+      if (state) for (let id = 0; id < COUNT; ++id) if (Atomics.load(state, id * WORDS) === READY) ++count;
+      return count;
+    },
+  };
   const bufferVersions = new Uint32Array(COUNT);
   const records = Array.from({ length: COUNT }, (_, id) => ({ id }));
   function cancelPreparation() {
@@ -48,30 +63,42 @@ importScripts('./frame-clock.js');
         if (backup !== null && now >= backupDeadline) cancelBackup();
         armBackup(true);
       }
-    } catch (error) { failure(error); }
+    } catch (error) {
+      failure(error);
+    }
   }
   function acquireFrame() {
     // Notifications may arrive after the display callback even when the shared
     // pixels were ready before it. Discover and pin the oldest READY generation
     // directly. Resized storage still waits for its matching buffer reference.
     for (let attempt = 0; attempt < COUNT * 2; ++attempt) {
-      let id = -1, sequence = 0, order = Infinity;
+      let id = -1,
+        sequence = 0,
+        order = Infinity;
       for (let slot = 0; slot < COUNT; ++slot) {
         const offset = slot * WORDS;
         if (Atomics.load(state, offset) !== READY) continue;
         const generation = Atomics.load(state, offset + 1) >>> 0;
         const position = (state[offset + 7] >>> 0) * 0x100000000 + (state[offset + 6] >>> 0);
-        if (Atomics.load(state, offset) !== READY || (Atomics.load(state, offset + 1) >>> 0) !== generation) continue;
-        if (position < order) { id = slot; sequence = generation; order = position; }
+        if (Atomics.load(state, offset) !== READY || Atomics.load(state, offset + 1) >>> 0 !== generation)
+          continue;
+        if (position < order) {
+          id = slot;
+          sequence = generation;
+          order = position;
+        }
       }
       if (id < 0) return null;
       const offset = id * WORDS;
       if (Atomics.compareExchange(state, offset, READY, READING) !== READY) continue;
       // Revalidate after pinning: a producer could replace the ready slot
       // between the first version read and the CAS.
-      if ((Atomics.load(state, offset + 1) >>> 0) !== sequence ||
-          (state[offset + 7] >>> 0) * 0x100000000 + (state[offset + 6] >>> 0) !== order) {
-        Atomics.store(state, offset, READY); continue;
+      if (
+        Atomics.load(state, offset + 1) >>> 0 !== sequence ||
+        (state[offset + 7] >>> 0) * 0x100000000 + (state[offset + 6] >>> 0) !== order
+      ) {
+        Atomics.store(state, offset, READY);
+        continue;
       }
       // The producer can publish into an already scanned slot, then into a
       // later slot before we pin it. Recheck the queue after pinning so that
@@ -79,35 +106,70 @@ importScripts('./frame-clock.js');
       let older = false;
       for (let slot = 0; slot < COUNT; ++slot) {
         const other = slot * WORDS;
-        if (Atomics.load(state, other) === READY &&
-            (state[other + 7] >>> 0) * 0x100000000 + (state[other + 6] >>> 0) < order) older = true;
+        if (
+          Atomics.load(state, other) === READY &&
+          (state[other + 7] >>> 0) * 0x100000000 + (state[other + 6] >>> 0) < order
+        )
+          older = true;
       }
-      if (older) { Atomics.store(state, offset, READY); continue; }
-      if ((state[offset + 5] >>> 0) !== bufferVersions[id]) {
-        Atomics.store(state, offset, READY); return null;
+      if (older) {
+        Atomics.store(state, offset, READY);
+        continue;
       }
-      const width = state[offset + 2], height = state[offset + 3], wide = state[offset + 4];
+      if (state[offset + 5] >>> 0 !== bufferVersions[id]) {
+        Atomics.store(state, offset, READY);
+        return null;
+      }
+      const width = state[offset + 2],
+        height = state[offset + 3],
+        wide = state[offset + 4];
       const start = state[offset + 8] >>> 0;
-      if (!Number.isSafeInteger(order) || order < 1 || width < 1 || height < 1 || width > 4096 || height > 4096 ||
-          (wide !== 0 && wide !== 1) || start % 4 || start + width * height * 4 > buffers[id].byteLength)
+      if (
+        !Number.isSafeInteger(order) ||
+        order < 1 ||
+        width < 1 ||
+        height < 1 ||
+        width > 4096 ||
+        height > 4096 ||
+        (wide !== 0 && wide !== 1) ||
+        start % 4 ||
+        start + width * height * 4 > buffers[id].byteLength
+      )
         throw new Error('Invalid shared presenter frame.');
       const frame = records[id];
-      frame.start = start; frame.sequence = sequence; frame.width = width; frame.height = height; frame.wide = !!wide;
+      frame.start = start;
+      frame.sequence = sequence;
+      frame.width = width;
+      frame.height = height;
+      frame.wide = !!wide;
       return frame;
     }
     return null;
   }
   const attachment = { view: null, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] };
   const passDescriptor = { colorAttachments: [attachment] };
-  let format, textureWidth = 0, textureHeight = 0, primed = false, shown = 0;
-  const uploadViews = new Array(COUNT), commands = [null], bundles = [null];
+  let format,
+    textureWidth = 0,
+    textureHeight = 0,
+    primed = false,
+    shown = 0;
+  const uploadViews = new Array(COUNT),
+    commands = [null],
+    bundles = [null];
   function failure(error) {
     if (stopped) return;
-    stopped = failed = true; running = false; cancelBackup(); cancelPreparation(); cancelRecoveryClock();
+    stopped = failed = true;
+    running = false;
+    cancelBackup();
+    cancelPreparation();
+    cancelRecoveryClock();
     send({ type: 'failure', error: String(error?.message || error) });
   }
-  scope.addEventListener('unhandledrejection', event => { event.preventDefault(); failure(event.reason); });
-  scope.onmessage = event => {
+  scope.addEventListener('unhandledrejection', (event) => {
+    event.preventDefault();
+    failure(event.reason);
+  });
+  scope.onmessage = (event) => {
     if (event.data?.type !== 'connect') return receive(event);
     try {
       if (initialized || transport !== scope || !(event.data.port instanceof MessagePort))
@@ -115,13 +177,19 @@ importScripts('./frame-clock.js');
       transport = event.data.port;
       transport.onmessage = receive;
       transport.start();
-    } catch (error) { failure(error); }
+    } catch (error) {
+      failure(error);
+    }
   };
-  let powerPreference, recovering = false, retried = false, recoveryTimeout = null;
+  let powerPreference,
+    recovering = false,
+    retried = false,
+    recoveryTimeout = null;
   // Chromium can restore the canvas but permanently stop delivering this
   // worker’s animation callbacks after a GPU-process reset. Keep the original
   // request outstanding and use a clock only while that stream is silent.
-  let recoveryClock = null, fallbackTick = 0;
+  let recoveryClock = null,
+    fallbackTick = 0;
   function cancelRecoveryClock() {
     if (recoveryClock !== null) clearTimeout(recoveryClock);
     recoveryClock = null;
@@ -142,13 +210,19 @@ importScripts('./frame-clock.js');
     const now = performance.now();
     if (!fallbackTick) {
       cancelBackup();
-      extended = false; coveredUntil = missedStamp = nextStamp = 0;
+      extended = false;
+      coveredUntil = missedStamp = nextStamp = 0;
       clock.reset();
       fallbackTick = now;
     }
     if (pending.length >= primeFrames) primed = true;
     if (primed && now - lastSubmit >= 9) {
-      try { submitFrame(now); } catch (error) { failure(error); return; }
+      try {
+        submitFrame(now);
+      } catch (error) {
+        failure(error);
+        return;
+      }
     }
     // Advance on the original cadence without a burst after a suspension.
     fallbackTick = Math.max(fallbackTick + interval, now + 10);
@@ -159,11 +233,14 @@ importScripts('./frame-clock.js');
     if (stopped) return;
     if (!adapter) throw new Error('No graphics adapter is available for presentation.');
     const requestedDevice = await adapter.requestDevice();
-    if (stopped) { requestedDevice.destroy(); return; }
+    if (stopped) {
+      requestedDevice.destroy();
+      return;
+    }
     if (requestedDevice === device) throw new Error('The lost GPU device was returned again.');
     device = requestedDevice;
     let lost = false;
-    device.lost.then(info => {
+    device.lost.then((info) => {
       lost = true;
       if (stopped || requestedDevice !== device) return;
       if (retried) {
@@ -172,12 +249,14 @@ importScripts('./frame-clock.js');
       }
       restoreGraphics().catch(failure);
     });
-    device.addEventListener('uncapturederror', event => {
+    device.addEventListener('uncapturederror', (event) => {
       if (requestedDevice === device && !lost) failure(event.error);
     });
-    context = canvas.getContext('webgpu'); format = navigator.gpu.getPreferredCanvasFormat();
+    context = canvas.getContext('webgpu');
+    format = navigator.gpu.getPreferredCanvasFormat();
     context.configure({ device, format, alphaMode: 'opaque' });
-    const shader = device.createShaderModule({ code: `
+    const shader = device.createShaderModule({
+      code: `
       @group(0) @binding(0) var image: texture_2d<f32>;
       @group(0) @binding(1) var filtering: sampler;
       struct Vertex { @builtin(position) position: vec4f, @location(0) uv: vec2f };
@@ -187,17 +266,24 @@ importScripts('./frame-clock.js');
       }
       @fragment fn fs(vertex: Vertex) -> @location(0) vec4f {
         return textureSample(image, filtering, vertex.uv);
-      }` });
-    pipeline = device.createRenderPipeline({ layout: 'auto', vertex: { module: shader, entryPoint: 'vs' },
-      fragment: { module: shader, entryPoint: 'fs', targets: [{ format }] }, primitive: { topology: 'triangle-list' } });
+      }`,
+    });
+    pipeline = device.createRenderPipeline({
+      layout: 'auto',
+      vertex: { module: shader, entryPoint: 'vs' },
+      fragment: { module: shader, entryPoint: 'fs', targets: [{ format }] },
+      primitive: { topology: 'triangle-list' },
+    });
     sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
   }
   async function restoreGraphics() {
     // The canvas device is independent of the game's compute device. Keep
     // the producer port, shared pixels and single refresh loop alive.
     recovering = retried = true;
-    cancelBackup(); cancelPreparation();
-    extended = false; missedStamp = coveredUntil = nextStamp = 0;
+    cancelBackup();
+    cancelPreparation();
+    extended = false;
+    missedStamp = coveredUntil = nextStamp = 0;
     clock.reset();
     context.unconfigure();
     uploadBuffer = uploadSource = uploadDestination = texture = bundle = bundles[0] = undefined;
@@ -223,14 +309,19 @@ importScripts('./frame-clock.js');
       if (message?.type === 'init') {
         if (initialized) throw new Error('Presenter already initialized.');
         initialized = true;
-        if (message.version !== VERSION || message.buffers?.length !== COUNT ||
-            !(message.slotState instanceof SharedArrayBuffer) || message.slotState.byteLength !== COUNT * WORDS * 4)
+        if (
+          message.version !== VERSION ||
+          message.buffers?.length !== COUNT ||
+          !(message.slotState instanceof SharedArrayBuffer) ||
+          message.slotState.byteLength !== COUNT * WORDS * 4
+        )
           throw new Error('Invalid presenter initialization.');
         primeFrames = message.primeFrames === undefined ? 2 : message.primeFrames;
         if (!Number.isInteger(primeFrames) || primeFrames < 2 || primeFrames > COUNT)
           throw new Error('Invalid presenter priming depth.');
-        canvas = message.canvas; state = new Int32Array(message.slotState);
-        buffers = message.buffers.map(buffer => {
+        canvas = message.canvas;
+        state = new Int32Array(message.slotState);
+        buffers = message.buffers.map((buffer) => {
           if (!(buffer instanceof SharedArrayBuffer)) throw new Error('Invalid pixel storage.');
           return new Uint8Array(buffer);
         });
@@ -238,70 +329,124 @@ importScripts('./frame-clock.js');
         powerPreference = message.lowPower ? 'low-power' : 'high-performance';
         await initializeGraphics();
         if (stopped) return;
-        running = true; requestAnimationFrame(present);
+        running = true;
+        requestAnimationFrame(present);
         send({ type: 'ready', version: VERSION, notifyFrames: prepareUploads, wakeOnEmpty: true });
       } else if (message?.type === 'frame' && !stopped) {
-        if (!Number.isInteger(message.id) || message.id < 0 || message.id >= COUNT ||
-            !Number.isInteger(message.sequence) || message.sequence < 0 || message.sequence > 0xFFFFFFFF ||
-            !Number.isInteger(message.bufferVersion) || message.bufferVersion < 0 || message.bufferVersion > 0xFFFFFFFF ||
-            !Number.isInteger(message.width) || !Number.isInteger(message.height) ||
-            message.width < 1 || message.height < 1 || message.width > 4096 || message.height > 4096)
+        if (
+          !Number.isInteger(message.id) ||
+          message.id < 0 ||
+          message.id >= COUNT ||
+          !Number.isInteger(message.sequence) ||
+          message.sequence < 0 ||
+          message.sequence > 0xffffffff ||
+          !Number.isInteger(message.bufferVersion) ||
+          message.bufferVersion < 0 ||
+          message.bufferVersion > 0xffffffff ||
+          !Number.isInteger(message.width) ||
+          !Number.isInteger(message.height) ||
+          message.width < 1 ||
+          message.height < 1 ||
+          message.width > 4096 ||
+          message.height > 4096
+        )
           throw new Error('Invalid presenter frame.');
         if (message.buffer !== undefined) {
-          if (!(message.buffer instanceof SharedArrayBuffer)) throw new Error('Invalid resized pixel storage.');
-          if (message.width * message.height * 4 > message.buffer.byteLength) throw new Error('Frame exceeds its pixel storage.');
+          if (!(message.buffer instanceof SharedArrayBuffer))
+            throw new Error('Invalid resized pixel storage.');
+          if (message.width * message.height * 4 > message.buffer.byteLength)
+            throw new Error('Frame exceeds its pixel storage.');
           if (message.bufferVersion > bufferVersions[message.id]) {
-            buffers[message.id] = new Uint8Array(message.buffer); bufferVersions[message.id] = message.bufferVersion;
+            buffers[message.id] = new Uint8Array(message.buffer);
+            bufferVersions[message.id] = message.bufferVersion;
             uploadViews[message.id] = undefined;
           }
         }
         // The first publication after an empty refresh has a short window.
         // Its message is already a task outside the display callback.
-        if ((missedStamp || (drained && nextStamp && performance.now() >= nextStamp)) && !paused && !prepared) {
+        if (
+          (missedStamp || (drained && nextStamp && performance.now() >= nextStamp)) &&
+          !paused &&
+          !prepared
+        ) {
           cancelPreparation();
           prepareNext();
         } else schedulePreparation();
       } else if (message?.type === 'pause') {
-        paused = !!message.value; clock?.reset();
-        cancelBackup(); extended = false; missedStamp = coveredUntil = nextStamp = 0;
+        paused = !!message.value;
+        clock?.reset();
+        cancelBackup();
+        extended = false;
+        missedStamp = coveredUntil = nextStamp = 0;
         if (paused && primeFrames === COUNT) primed = false;
-        if (paused) cancelPreparation(); else schedulePreparation();
+        if (paused) cancelPreparation();
+        else schedulePreparation();
         watchRefresh();
       } else if (message?.type === 'resize') {
         const { width, height } = message;
-        if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 || width > 16384 || height > 16384)
+        if (
+          !Number.isInteger(width) ||
+          !Number.isInteger(height) ||
+          width < 1 ||
+          height < 1 ||
+          width > 16384 ||
+          height > 16384
+        )
           throw new Error('Invalid presentation size.');
         if (canvas.width !== width) canvas.width = width;
         if (canvas.height !== height) canvas.height = height;
       } else if (message?.type === 'stop') {
-        stopped = true; running = false; paused = true;
-        cancelRecoveryClock(); cancelBackup(); cancelPreparation(); prepared = null;
+        stopped = true;
+        running = false;
+        paused = true;
+        cancelRecoveryClock();
+        cancelBackup();
+        cancelPreparation();
+        prepared = null;
         if (recoveryTimeout !== null) clearTimeout(recoveryTimeout);
-        uploadBuffer?.destroy(); texture?.destroy(); device?.destroy(); context?.unconfigure();
+        uploadBuffer?.destroy();
+        texture?.destroy();
+        device?.destroy();
+        context?.unconfigure();
         if (transport !== scope) transport.close();
       }
-    } catch (error) { failure(error); }
+    } catch (error) {
+      failure(error);
+    }
   }
   // Firefox can deliver a worker refresh late even with the next texture
   // uploaded. A second missing refresh needs a complete refill. Never
   // chain further deadlines until the display callback returns.
   const interval = 1000 / 60;
-  let drained = false, extended = false;
-  let backupDeadline = 0, backup = null, missedStamp = 0, nextStamp = 0, lastSubmit = 0, coveredUntil = 0;
+  let drained = false,
+    extended = false;
+  let backupDeadline = 0,
+    backup = null,
+    missedStamp = 0,
+    nextStamp = 0,
+    lastSubmit = 0,
+    coveredUntil = 0;
   function cancelBackup() {
     if (backup !== null) clearTimeout(backup);
     backup = null;
   }
   function armBackup(afterUpload = false) {
     const refill = !!coveredUntil;
-    if (fallbackTick || !nextStamp || backup !== null || (refill && (extended || !prepared)) ||
-        (!prepared && pending.length < 2) ||
-        Math.abs(clock.refreshInterval() - interval) > 0.3) return;
+    if (
+      fallbackTick ||
+      !nextStamp ||
+      backup !== null ||
+      (refill && (extended || !prepared)) ||
+      (!prepared && pending.length < 2) ||
+      Math.abs(clock.refreshInterval() - interval) > 0.3
+    )
+      return;
     // Firefox prepares texture writes outside display callbacks. Its
     // refresh usually arrives within half a millisecond of the timestamp.
     // Allow more delivery time on the buffered upload path.
-    const deadline = firefox ? Math.max(nextStamp + 0.5, lastSubmit + 12)
-                             : Math.max(nextStamp + 1.5, lastSubmit + 14);
+    const deadline = firefox
+      ? Math.max(nextStamp + 0.5, lastSubmit + 12)
+      : Math.max(nextStamp + 1.5, lastSubmit + 14);
     // Round Firefox's half-millisecond grace to the nearest timer tick.
     // This still targets the refresh or later without adding a second
     // half-tick of latency before the browser can submit the draw.
@@ -322,7 +467,9 @@ importScripts('./frame-clock.js');
       try {
         coveredUntil = nextStamp + interval / 2;
         submitFrame(nextStamp);
-      } catch (error) { failure(error); }
+      } catch (error) {
+        failure(error);
+      }
     };
     // Most deadlines are met by the display callback. Cancel the timer
     // there instead of running a redundant high-priority task every frame.
@@ -331,7 +478,8 @@ importScripts('./frame-clock.js');
   }
   function submitFrame(stamp) {
     const uploaded = prepared !== null;
-    const frame = prepared || acquireFrame(); prepared = null;
+    const frame = prepared || acquireFrame();
+    prepared = null;
     missedStamp = 0;
     if (!frame) {
       // Only the first empty 60 Hz refresh can be recovered. A timer,
@@ -341,16 +489,25 @@ importScripts('./frame-clock.js');
       nextStamp = 0;
       return;
     }
-    if (!uploaded) { upload(frame); if (prepareUploads) ++fallbackUploads; }
+    if (!uploaded) {
+      upload(frame);
+      if (prepareUploads) ++fallbackUploads;
+    }
     draw(frame);
-    ++shown; clock.presented(stamp);
+    ++shown;
+    clock.presented(stamp);
     if (prepareUploads) {
       lastSubmit = performance.now();
       nextStamp = Math.max(stamp + interval, lastSubmit + interval - 4);
     }
     Atomics.store(state, frame.id * WORDS, FREE);
-    send({ type: 'release', id: frame.id, sequence: frame.sequence,
-      shown, refresh: clock.refreshInterval() });
+    send({
+      type: 'release',
+      id: frame.id,
+      sequence: frame.sequence,
+      shown,
+      refresh: clock.refreshInterval(),
+    });
     // Start the deadline before the upload task can be delayed. The backup
     // can still use the synchronous upload path when both tasks run late.
     if (prepareUploads) {
@@ -370,8 +527,10 @@ importScripts('./frame-clock.js');
           // A late callback for an already submitted image still supplies
           // the display timestamp. Only submit once per nominal tick.
           const now = nextStamp ? performance.now() : 0;
-          const covered = (coveredUntil && stamp < coveredUntil) ||
-            (nextStamp && now < lastSubmit + 9 &&
+          const covered =
+            (coveredUntil && stamp < coveredUntil) ||
+            (nextStamp &&
+              now < lastSubmit + 9 &&
               (coveredUntil || Math.abs(clock.refreshInterval() - interval) <= 0.3));
           // A backup can land just before the next real refresh. If the
           // display phase moved forward, follow it again on the next tick
@@ -384,9 +543,17 @@ importScripts('./frame-clock.js');
           // A delayed callback can arrive just before the next deadline.
           // Use the prepared image only if a spare remains, within the
           // same 4 ms allowance as submitFrame and only once per backup.
-          const catchUp = firefox && coveredUntil && covered && prepared && !extended &&
-            now - stamp >= 10 && now - lastSubmit >= 12 && now - lastSubmit <= 24 &&
-            now >= nextStamp - 4 && Math.abs(clock.refreshInterval() - interval) <= 0.3 &&
+          const catchUp =
+            firefox &&
+            coveredUntil &&
+            covered &&
+            prepared &&
+            !extended &&
+            now - stamp >= 10 &&
+            now - lastSubmit >= 12 &&
+            now - lastSubmit <= 24 &&
+            now >= nextStamp - 4 &&
+            Math.abs(clock.refreshInterval() - interval) <= 0.3 &&
             pending.length >= 2;
           if (coveredUntil || !covered) cancelBackup();
           extended = !!catchUp;
@@ -396,34 +563,55 @@ importScripts('./frame-clock.js');
           else submitFrame(stamp);
         }
       }
-    } catch (error) { failure(error); }
+    } catch (error) {
+      failure(error);
+    }
     if (!stopped) requestAnimationFrame(present);
   }
   function upload(frame) {
     if (textureWidth !== frame.width || textureHeight !== frame.height) {
-      uploadBuffer?.destroy(); uploadBuffer = undefined;
-      texture?.destroy(); textureWidth = frame.width; textureHeight = frame.height;
-      texture = device.createTexture({ size: [textureWidth, textureHeight], format: 'rgba8unorm',
-        usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING });
+      uploadBuffer?.destroy();
+      uploadBuffer = undefined;
+      texture?.destroy();
+      textureWidth = frame.width;
+      textureHeight = frame.height;
+      texture = device.createTexture({
+        size: [textureWidth, textureHeight],
+        format: 'rgba8unorm',
+        usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
+      });
       uploadDestination = { texture };
       uploadLayout = { bytesPerRow: textureWidth * 4, rowsPerImage: textureHeight };
       uploadSize = { width: textureWidth, height: textureHeight, depthOrArrayLayers: 1 };
       // Buffer-to-texture copies require aligned rows. Other widths retain
       // the ordinary texture upload, with the same pixels and filtering.
       if (!firefox && (textureWidth * 4) % 256 === 0) {
-        uploadBuffer = device.createBuffer({ size: textureWidth * textureHeight * 4,
-          usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
+        uploadBuffer = device.createBuffer({
+          size: textureWidth * textureHeight * 4,
+          usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
+        });
         uploadSource = { buffer: uploadBuffer, bytesPerRow: textureWidth * 4, rowsPerImage: textureHeight };
       }
-      const group = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [
-        { binding: 0, resource: texture.createView() }, { binding: 1, resource: sampler }] });
+      const group = device.createBindGroup({
+        layout: pipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: texture.createView() },
+          { binding: 1, resource: sampler },
+        ],
+      });
       const encoder = device.createRenderBundleEncoder({ colorFormats: [format] });
-      encoder.setPipeline(pipeline); encoder.setBindGroup(0, group); encoder.draw(3);
-      bundle = encoder.finish(); bundles[0] = bundle;
+      encoder.setPipeline(pipeline);
+      encoder.setBindGroup(0, group);
+      encoder.draw(3);
+      bundle = encoder.finish();
+      bundles[0] = bundle;
     }
     const bytes = textureWidth * textureHeight * 4;
-    if (!uploadViews[frame.id] || uploadViews[frame.id].byteLength !== bytes ||
-        uploadViews[frame.id].byteOffset !== frame.start)
+    if (
+      !uploadViews[frame.id] ||
+      uploadViews[frame.id].byteLength !== bytes ||
+      uploadViews[frame.id].byteOffset !== frame.start
+    )
       uploadViews[frame.id] = buffers[frame.id].subarray(frame.start, frame.start + bytes);
     // Both upload calls snapshot the pinned shared pixels before returning.
     // Queue ordering lets the same upload buffer serve the following frame.
@@ -435,21 +623,57 @@ importScripts('./frame-clock.js');
     if (uploadBuffer) encoder.copyBufferToTexture(uploadSource, uploadDestination, uploadSize);
     attachment.view = context.getCurrentTexture().createView();
     let pass;
-    try { pass = encoder.beginRenderPass(passDescriptor); } finally { attachment.view = null; }
-    const across = frame.wide ? 16 : 4, down = frame.wide ? 9 : 3;
-    const scale = Math.min(canvas.width / across, canvas.height / down), width = scale * across, height = scale * down;
+    try {
+      pass = encoder.beginRenderPass(passDescriptor);
+    } finally {
+      attachment.view = null;
+    }
+    const across = frame.wide ? 16 : 4,
+      down = frame.wide ? 9 : 3;
+    const scale = Math.min(canvas.width / across, canvas.height / down),
+      width = scale * across,
+      height = scale * down;
     pass.setViewport((canvas.width - width) / 2, (canvas.height - height) / 2, width, height, 0, 1);
-    pass.executeBundles(bundles); pass.end();
+    pass.executeBundles(bundles);
+    pass.end();
     commands[0] = encoder.finish();
-    try { device.queue.submit(commands); } finally { commands[0] = null; }
+    try {
+      device.queue.submit(commands);
+    } finally {
+      commands[0] = null;
+    }
   }
   // Read-only state is useful to the browser QA observer; normal controls use
   // only the narrow init/frame/pause/resize protocol above.
   scope.ps2PixelPresenter = {
-    get canvas() { return canvas; }, get paused() { return paused; },
-    get running() { return running && !stopped; }, get failed() { return failed; },
-    get preparedUploads() { return preparedUploads; }, get fallbackUploads() { return fallbackUploads; },
-    get pendingFrames() { return pending; }, get shown() { return shown; },
-    get freeSlotCount() { let count = 0; if (state) for (let id = 0; id < COUNT; ++id) if (Atomics.load(state, id * WORDS) === FREE) ++count; return count; },
+    get canvas() {
+      return canvas;
+    },
+    get paused() {
+      return paused;
+    },
+    get running() {
+      return running && !stopped;
+    },
+    get failed() {
+      return failed;
+    },
+    get preparedUploads() {
+      return preparedUploads;
+    },
+    get fallbackUploads() {
+      return fallbackUploads;
+    },
+    get pendingFrames() {
+      return pending;
+    },
+    get shown() {
+      return shown;
+    },
+    get freeSlotCount() {
+      let count = 0;
+      if (state) for (let id = 0; id < COUNT; ++id) if (Atomics.load(state, id * WORDS) === FREE) ++count;
+      return count;
+    },
   };
 })(self);

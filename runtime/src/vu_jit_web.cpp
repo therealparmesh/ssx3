@@ -40,7 +40,7 @@ struct State {
 
 State g_state;
 
-}
+} // namespace
 
 EM_JS_DEPS(ps2jit, "$addFunction");
 
@@ -75,7 +75,7 @@ ProgramFn compile(const std::uint8_t *, std::uint32_t) { return nullptr; }
 
 #endif
 
-}
+} // namespace ps2::vu::jit
 
 #ifdef __EMSCRIPTEN__
 
@@ -105,7 +105,6 @@ EMSCRIPTEN_KEEPALIVE void ps2jit_interpret(Vu0Regs *r, std::uint32_t pc) {
     }
     vu::interpret(1, pc);
 }
-
 }
 
 #endif

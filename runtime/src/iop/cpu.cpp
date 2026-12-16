@@ -33,8 +33,9 @@ bool load_probes() {
 
 void probe(const Cpu &c, std::uint32_t pc) {
     const kernel::Thread *t = kernel::current();
-    std::fprintf(stderr, "[iop-probe] 0x%08X a0 %08X a1 %08X a2 %08X a3 %08X v0 %08X v1 %08X s0 %08X s1 %08X ra %08X thread %d time %llu\n", pc, c.r[4], c.r[5], c.r[6],
-                 c.r[7], c.r[2], c.r[3], c.r[16], c.r[17], c.r[31], t ? t->id : 0, static_cast<unsigned long long>(kernel::now()));
+    std::fprintf(stderr, "[iop-probe] 0x%08X a0 %08X a1 %08X a2 %08X a3 %08X v0 %08X v1 %08X s0 %08X s1 %08X ra %08X thread %d time %llu\n",
+                 pc, c.r[4], c.r[5], c.r[6], c.r[7], c.r[2], c.r[3], c.r[16], c.r[17], c.r[31], t ? t->id : 0,
+                 static_cast<unsigned long long>(kernel::now()));
     static const char *reg = std::getenv("PS2_IOP_PROBE_MEM");
     if (reg) {
         const std::uint32_t base = phys(c.r[std::atoi(reg) & 31]);
@@ -52,7 +53,7 @@ void bad(Cpu &c, std::uint32_t pc, std::uint32_t w) {
     kernel::fault("unknown instruction");
 }
 
-}
+} // namespace
 
 std::uint32_t fetch(std::uint32_t pc) {
     const std::uint32_t p = phys(pc);
@@ -87,13 +88,14 @@ void execute(Cpu &c, std::int64_t &budget) {
             case 0x06: r[rd] = r[rt] >> (r[rs] & 31u); break;
             case 0x07: r[rd] = static_cast<std::uint32_t>(static_cast<std::int32_t>(r[rt]) >> (r[rs] & 31u)); break;
             case 0x08: c.npc = r[rs]; break;
-            case 0x09: { const std::uint32_t t = r[rs]; r[rd] = pc + 8; c.npc = t; break; }
-            case 0x0C:
-                kernel::syscall(c, pc);
+            case 0x09: {
+                const std::uint32_t t = r[rs];
+                r[rd] = pc + 8;
+                c.npc = t;
                 break;
-            case 0x0D:
-                std::fprintf(stderr, "[iop] break at 0x%08X\n", pc);
-                break;
+            }
+            case 0x0C: kernel::syscall(c, pc); break;
+            case 0x0D: std::fprintf(stderr, "[iop] break at 0x%08X\n", pc); break;
             case 0x0F: break;
             case 0x10: r[rd] = c.hi; break;
             case 0x11: c.hi = r[rs]; break;
@@ -113,17 +115,31 @@ void execute(Cpu &c, std::int64_t &budget) {
             }
             case 0x1A: {
                 const auto n = static_cast<std::int32_t>(r[rs]), d = static_cast<std::int32_t>(r[rt]);
-                if (d == 0) { c.lo = n < 0 ? 1u : 0xFFFFFFFFu; c.hi = static_cast<std::uint32_t>(n); }
-                else if (n == INT32_MIN && d == -1) { c.lo = static_cast<std::uint32_t>(INT32_MIN); c.hi = 0; }
-                else { c.lo = static_cast<std::uint32_t>(n / d); c.hi = static_cast<std::uint32_t>(n % d); }
+                if (d == 0) {
+                    c.lo = n < 0 ? 1u : 0xFFFFFFFFu;
+                    c.hi = static_cast<std::uint32_t>(n);
+                } else if (n == INT32_MIN && d == -1) {
+                    c.lo = static_cast<std::uint32_t>(INT32_MIN);
+                    c.hi = 0;
+                } else {
+                    c.lo = static_cast<std::uint32_t>(n / d);
+                    c.hi = static_cast<std::uint32_t>(n % d);
+                }
                 break;
             }
             case 0x1B:
-                if (r[rt] == 0) { c.lo = 0xFFFFFFFFu; c.hi = r[rs]; }
-                else { c.lo = r[rs] / r[rt]; c.hi = r[rs] % r[rt]; }
+                if (r[rt] == 0) {
+                    c.lo = 0xFFFFFFFFu;
+                    c.hi = r[rs];
+                } else {
+                    c.lo = r[rs] / r[rt];
+                    c.hi = r[rs] % r[rt];
+                }
                 break;
-            case 0x20: case 0x21: r[rd] = r[rs] + r[rt]; break;
-            case 0x22: case 0x23: r[rd] = r[rs] - r[rt]; break;
+            case 0x20:
+            case 0x21: r[rd] = r[rs] + r[rt]; break;
+            case 0x22:
+            case 0x23: r[rd] = r[rs] - r[rt]; break;
             case 0x24: r[rd] = r[rs] & r[rt]; break;
             case 0x25: r[rd] = r[rs] | r[rt]; break;
             case 0x26: r[rd] = r[rs] ^ r[rt]; break;
@@ -141,12 +157,24 @@ void execute(Cpu &c, std::int64_t &budget) {
             break;
         }
         case 0x02: c.npc = (pc & 0xF0000000u) | ((w & 0x03FFFFFFu) << 2); break;
-        case 0x03: r[31] = pc + 8; c.npc = (pc & 0xF0000000u) | ((w & 0x03FFFFFFu) << 2); break;
-        case 0x04: if (r[rs] == r[rt]) c.npc = pc + 4 + (static_cast<std::uint32_t>(simm(w)) << 2); break;
-        case 0x05: if (r[rs] != r[rt]) c.npc = pc + 4 + (static_cast<std::uint32_t>(simm(w)) << 2); break;
-        case 0x06: if (static_cast<std::int32_t>(r[rs]) <= 0) c.npc = pc + 4 + (static_cast<std::uint32_t>(simm(w)) << 2); break;
-        case 0x07: if (static_cast<std::int32_t>(r[rs]) > 0) c.npc = pc + 4 + (static_cast<std::uint32_t>(simm(w)) << 2); break;
-        case 0x08: case 0x09: r[rt] = r[rs] + static_cast<std::uint32_t>(simm(w)); break;
+        case 0x03:
+            r[31] = pc + 8;
+            c.npc = (pc & 0xF0000000u) | ((w & 0x03FFFFFFu) << 2);
+            break;
+        case 0x04:
+            if (r[rs] == r[rt]) c.npc = pc + 4 + (static_cast<std::uint32_t>(simm(w)) << 2);
+            break;
+        case 0x05:
+            if (r[rs] != r[rt]) c.npc = pc + 4 + (static_cast<std::uint32_t>(simm(w)) << 2);
+            break;
+        case 0x06:
+            if (static_cast<std::int32_t>(r[rs]) <= 0) c.npc = pc + 4 + (static_cast<std::uint32_t>(simm(w)) << 2);
+            break;
+        case 0x07:
+            if (static_cast<std::int32_t>(r[rs]) > 0) c.npc = pc + 4 + (static_cast<std::uint32_t>(simm(w)) << 2);
+            break;
+        case 0x08:
+        case 0x09: r[rt] = r[rs] + static_cast<std::uint32_t>(simm(w)); break;
         case 0x0A: r[rt] = static_cast<std::int32_t>(r[rs]) < simm(w); break;
         case 0x0B: r[rt] = r[rs] < static_cast<std::uint32_t>(simm(w)); break;
         case 0x0C: r[rt] = r[rs] & (w & 0xFFFFu); break;
@@ -154,17 +182,23 @@ void execute(Cpu &c, std::int64_t &budget) {
         case 0x0E: r[rt] = r[rs] ^ (w & 0xFFFFu); break;
         case 0x0F: r[rt] = w << 16; break;
         case 0x10:
-            if (rs == 0) r[rt] = rd == 12 ? c.status : rd == 13 ? c.cause : rd == 14 ? c.epc : rd == 15 ? 0x1Fu : 0u;
+            if (rs == 0)
+                r[rt] = rd == 12 ? c.status : rd == 13 ? c.cause : rd == 14 ? c.epc : rd == 15 ? 0x1Fu : 0u;
             else if (rs == 4) {
-                if (rd == 12) kernel::set_status(c, r[rt]);
-                else if (rd == 13) c.cause = r[rt];
-                else if (rd == 14) c.epc = r[rt];
+                if (rd == 12)
+                    kernel::set_status(c, r[rt]);
+                else if (rd == 13)
+                    c.cause = r[rt];
+                else if (rd == 14)
+                    c.epc = r[rt];
             } else if ((w & 63u) == 0x10) {
                 c.status = (c.status & ~0xFu) | ((c.status >> 2) & 0xFu);
             }
             break;
         case 0x20: r[rt] = static_cast<std::uint32_t>(static_cast<std::int8_t>(read8(r[rs] + static_cast<std::uint32_t>(simm(w))))); break;
-        case 0x21: r[rt] = static_cast<std::uint32_t>(static_cast<std::int16_t>(read16(r[rs] + static_cast<std::uint32_t>(simm(w))))); break;
+        case 0x21:
+            r[rt] = static_cast<std::uint32_t>(static_cast<std::int16_t>(read16(r[rs] + static_cast<std::uint32_t>(simm(w)))));
+            break;
         case 0x22: {
             const std::uint32_t a = r[rs] + static_cast<std::uint32_t>(simm(w)), shift = (3u - (a & 3u)) * 8u;
             const std::uint32_t mem = read32(a & ~3u);
@@ -204,13 +238,11 @@ void execute(Cpu &c, std::int64_t &budget) {
             r[0] = 0;
             if (kernel::switch_pending()) return;
             continue;
-        default:
-            bad(c, pc, w);
-            return;
+        default: bad(c, pc, w); return;
         }
         r[0] = 0;
         if (kernel::switch_pending()) return;
     }
 }
 
-}
+} // namespace ps2::iop

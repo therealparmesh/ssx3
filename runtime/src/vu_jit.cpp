@@ -29,8 +29,37 @@ constexpr ImportType kImportTypes[kImports] = {
 };
 
 enum Local : std::uint32_t {
-    kR, kMem, kPend, kPendj, kEnding, kJpc, kPcw, kExit, kUclip, kTmp, kTmp2, kMacv, kStat, kSlot, kT, kSign, kExp, kBi, kBk, kBkNext, kVi0, kI32Locals = kVi0 + 16,
-    kBits = kI32Locals, kUv, kV0, kV1, kV2, kV3, kV4, kV5, kShadow0
+    kR,
+    kMem,
+    kPend,
+    kPendj,
+    kEnding,
+    kJpc,
+    kPcw,
+    kExit,
+    kUclip,
+    kTmp,
+    kTmp2,
+    kMacv,
+    kStat,
+    kSlot,
+    kT,
+    kSign,
+    kExp,
+    kBi,
+    kBk,
+    kBkNext,
+    kVi0,
+    kI32Locals = kVi0 + 16,
+    kBits = kI32Locals,
+    kUv,
+    kV0,
+    kV1,
+    kV2,
+    kV3,
+    kV4,
+    kV5,
+    kShadow0
 };
 constexpr std::uint32_t kI32Count = kI32Locals - 2;
 constexpr std::uint32_t kVecTemps = kShadow0 - kUv;
@@ -38,14 +67,19 @@ constexpr std::uint32_t kVecTemps = kShadow0 - kUv;
 constexpr std::uint32_t kOne = 0x3F800000u;
 
 std::uint32_t vf_off(unsigned reg) { return static_cast<std::uint32_t>(offsetof(Vu0Regs, vf) + reg * 16u); }
-std::uint32_t reg_off(int reg) { return reg == kAcc ? static_cast<std::uint32_t>(offsetof(Vu0Regs, acc)) : vf_off(static_cast<unsigned>(reg)); }
+std::uint32_t reg_off(int reg) {
+    return reg == kAcc ? static_cast<std::uint32_t>(offsetof(Vu0Regs, acc)) : vf_off(static_cast<unsigned>(reg));
+}
 std::uint32_t vi_off(unsigned i) { return static_cast<std::uint32_t>(offsetof(Vu0Regs, vi) + i * 2u); }
-constexpr std::uint32_t kOffQ = offsetof(Vu0Regs, q), kOffP = offsetof(Vu0Regs, p), kOffI = offsetof(Vu0Regs, i), kOffR = offsetof(Vu0Regs, r);
+constexpr std::uint32_t kOffQ = offsetof(Vu0Regs, q), kOffP = offsetof(Vu0Regs, p), kOffI = offsetof(Vu0Regs, i),
+                        kOffR = offsetof(Vu0Regs, r);
 constexpr std::uint32_t kOffMac = offsetof(Vu0Regs, mac);
-constexpr std::uint32_t kOffMh = offsetof(vuops::FlagPipe, mh), kOffCh = offsetof(vuops::FlagPipe, ch), kOffMacTs = offsetof(vuops::FlagPipe, mac_ts),
-                        kOffMacV = offsetof(vuops::FlagPipe, mac_v), kOffStatusV = offsetof(vuops::FlagPipe, status_v), kOffClipTs = offsetof(vuops::FlagPipe, clip_ts),
-                        kOffClipV = offsetof(vuops::FlagPipe, clip_v), kOffT = offsetof(vuops::FlagPipe, t), kOffQPending = offsetof(vuops::FlagPipe, q_pending),
-                        kOffQValue = offsetof(vuops::FlagPipe, q_value), kOffQReady = offsetof(vuops::FlagPipe, q_ready);
+constexpr std::uint32_t kOffMh = offsetof(vuops::FlagPipe, mh), kOffCh = offsetof(vuops::FlagPipe, ch),
+                        kOffMacTs = offsetof(vuops::FlagPipe, mac_ts), kOffMacV = offsetof(vuops::FlagPipe, mac_v),
+                        kOffStatusV = offsetof(vuops::FlagPipe, status_v), kOffClipTs = offsetof(vuops::FlagPipe, clip_ts),
+                        kOffClipV = offsetof(vuops::FlagPipe, clip_v), kOffT = offsetof(vuops::FlagPipe, t),
+                        kOffQPending = offsetof(vuops::FlagPipe, q_pending), kOffQValue = offsetof(vuops::FlagPipe, q_value),
+                        kOffQReady = offsetof(vuops::FlagPipe, q_ready);
 constexpr std::uint32_t kOffStatus = offsetof(Vu0Regs, status), kOffClip = offsetof(Vu0Regs, clip), kOffTpc = offsetof(Vu0Regs, tpc);
 
 bool lane(unsigned dest, int i) { return dest & (8u >> i); }
@@ -191,16 +225,59 @@ struct Code : Out {
 };
 
 enum : std::uint8_t {
-    kOpDrop = 0x1A, kOpSelect = 0x1B, kOpEq = 0x46, kOpNe = 0x47, kOpLtS = 0x48, kOpGtS = 0x4A, kOpLeS = 0x4C, kOpGeS = 0x4E, kOpGeU = 0x4F,
-    kOpAdd = 0x6A, kOpSub = 0x6B, kOpMul = 0x6C, kOpAnd = 0x71, kOpOr = 0x72, kOpXor = 0x73, kOpShl = 0x74, kOpShrU = 0x76, kOpExt16 = 0xC1, kOpBr = 0x0C,
-    kOpI64Add = 0x7C, kOpI64Or = 0x84, kOpI64Shl = 0x86, kOpI64ShrU = 0x88, kOpF64Sqrt = 0x9F, kOpF64Div = 0xA3, kOpWrap = 0xA7, kOpExtendU = 0xAD,
-    kOpI64FromF64 = 0xBD, kOpF64FromI64 = 0xBF,
+    kOpDrop = 0x1A,
+    kOpSelect = 0x1B,
+    kOpEq = 0x46,
+    kOpNe = 0x47,
+    kOpLtS = 0x48,
+    kOpGtS = 0x4A,
+    kOpLeS = 0x4C,
+    kOpGeS = 0x4E,
+    kOpGeU = 0x4F,
+    kOpAdd = 0x6A,
+    kOpSub = 0x6B,
+    kOpMul = 0x6C,
+    kOpAnd = 0x71,
+    kOpOr = 0x72,
+    kOpXor = 0x73,
+    kOpShl = 0x74,
+    kOpShrU = 0x76,
+    kOpExt16 = 0xC1,
+    kOpBr = 0x0C,
+    kOpI64Add = 0x7C,
+    kOpI64Or = 0x84,
+    kOpI64Shl = 0x86,
+    kOpI64ShrU = 0x88,
+    kOpF64Sqrt = 0x9F,
+    kOpF64Div = 0xA3,
+    kOpWrap = 0xA7,
+    kOpExtendU = 0xAD,
+    kOpI64FromF64 = 0xBD,
+    kOpF64FromI64 = 0xBF,
 };
 
 enum : std::uint32_t {
-    kVSplat = 0x11, kVExtract = 0x1B, kI32x4Eq = 0x37, kI32x4LtS = 0x39, kI32x4GtS = 0x3B, kI32x4LeS = 0x3D, kI32x4GeS = 0x3F, kF32x4Lt = 0x43,
-    kF32x4Ge = 0x46, kVAnd = 0x4E, kVAndnot = 0x4F, kVOr = 0x50, kVBitselect = 0x52, kI32x4Neg = 0xA1, kI32x4Add = 0xAE, kI32x4MinS = 0xB6,
-    kF32x4Add = 0xE4, kF32x4Sub = 0xE5, kF32x4Mul = 0xE6, kI32x4TruncF32x4S = 0xF8, kF32x4ConvertI32x4S = 0xFA,
+    kVSplat = 0x11,
+    kVExtract = 0x1B,
+    kI32x4Eq = 0x37,
+    kI32x4LtS = 0x39,
+    kI32x4GtS = 0x3B,
+    kI32x4LeS = 0x3D,
+    kI32x4GeS = 0x3F,
+    kF32x4Lt = 0x43,
+    kF32x4Ge = 0x46,
+    kVAnd = 0x4E,
+    kVAndnot = 0x4F,
+    kVOr = 0x50,
+    kVBitselect = 0x52,
+    kI32x4Neg = 0xA1,
+    kI32x4Add = 0xAE,
+    kI32x4MinS = 0xB6,
+    kF32x4Add = 0xE4,
+    kF32x4Sub = 0xE5,
+    kF32x4Mul = 0xE6,
+    kI32x4TruncF32x4S = 0xF8,
+    kF32x4ConvertI32x4S = 0xFA,
 };
 
 enum Kind { Nop, Add, Sub, Madd, Msub, Max, Min, Mul, Abs, Ftoi, Itof, Clip, Opmula, Opmsub };
@@ -232,13 +309,34 @@ Up decode_upper(std::uint32_t hi) {
     };
     if (funct < 0x3C) {
         switch (funct) {
-        case 0x00: case 0x01: case 0x02: case 0x03: set(Add, Bc, static_cast<int>(fd), true); break;
-        case 0x04: case 0x05: case 0x06: case 0x07: set(Sub, Bc, static_cast<int>(fd), true); break;
-        case 0x08: case 0x09: case 0x0A: case 0x0B: set(Madd, Bc, static_cast<int>(fd), true); break;
-        case 0x0C: case 0x0D: case 0x0E: case 0x0F: set(Msub, Bc, static_cast<int>(fd), true); break;
-        case 0x10: case 0x11: case 0x12: case 0x13: set(Max, Bc, static_cast<int>(fd), false); break;
-        case 0x14: case 0x15: case 0x16: case 0x17: set(Min, Bc, static_cast<int>(fd), false); break;
-        case 0x18: case 0x19: case 0x1A: case 0x1B: set(Mul, Bc, static_cast<int>(fd), true); break;
+        case 0x00:
+        case 0x01:
+        case 0x02:
+        case 0x03: set(Add, Bc, static_cast<int>(fd), true); break;
+        case 0x04:
+        case 0x05:
+        case 0x06:
+        case 0x07: set(Sub, Bc, static_cast<int>(fd), true); break;
+        case 0x08:
+        case 0x09:
+        case 0x0A:
+        case 0x0B: set(Madd, Bc, static_cast<int>(fd), true); break;
+        case 0x0C:
+        case 0x0D:
+        case 0x0E:
+        case 0x0F: set(Msub, Bc, static_cast<int>(fd), true); break;
+        case 0x10:
+        case 0x11:
+        case 0x12:
+        case 0x13: set(Max, Bc, static_cast<int>(fd), false); break;
+        case 0x14:
+        case 0x15:
+        case 0x16:
+        case 0x17: set(Min, Bc, static_cast<int>(fd), false); break;
+        case 0x18:
+        case 0x19:
+        case 0x1A:
+        case 0x1B: set(Mul, Bc, static_cast<int>(fd), true); break;
         case 0x1C: set(Mul, Q, static_cast<int>(fd), true); break;
         case 0x1D: set(Max, I, static_cast<int>(fd), false); break;
         case 0x1E: set(Mul, I, static_cast<int>(fd), true); break;
@@ -264,13 +362,40 @@ Up decode_upper(std::uint32_t hi) {
     } else {
         const unsigned index = ((hi >> 6) & 31u) * 4u + (funct & 3u);
         switch (index) {
-        case 0x00: case 0x01: case 0x02: case 0x03: set(Add, Bc, kAcc, true); break;
-        case 0x04: case 0x05: case 0x06: case 0x07: set(Sub, Bc, kAcc, true); break;
-        case 0x08: case 0x09: case 0x0A: case 0x0B: set(Madd, Bc, kAcc, true); break;
-        case 0x0C: case 0x0D: case 0x0E: case 0x0F: set(Msub, Bc, kAcc, true); break;
-        case 0x10: case 0x11: case 0x12: case 0x13: set(Itof, Vec, static_cast<int>(u.ft), false); u.frac = kFrac[index & 3u]; break;
-        case 0x14: case 0x15: case 0x16: case 0x17: set(Ftoi, Vec, static_cast<int>(u.ft), false); u.frac = kFrac[index & 3u]; break;
-        case 0x18: case 0x19: case 0x1A: case 0x1B: set(Mul, Bc, kAcc, true); break;
+        case 0x00:
+        case 0x01:
+        case 0x02:
+        case 0x03: set(Add, Bc, kAcc, true); break;
+        case 0x04:
+        case 0x05:
+        case 0x06:
+        case 0x07: set(Sub, Bc, kAcc, true); break;
+        case 0x08:
+        case 0x09:
+        case 0x0A:
+        case 0x0B: set(Madd, Bc, kAcc, true); break;
+        case 0x0C:
+        case 0x0D:
+        case 0x0E:
+        case 0x0F: set(Msub, Bc, kAcc, true); break;
+        case 0x10:
+        case 0x11:
+        case 0x12:
+        case 0x13:
+            set(Itof, Vec, static_cast<int>(u.ft), false);
+            u.frac = kFrac[index & 3u];
+            break;
+        case 0x14:
+        case 0x15:
+        case 0x16:
+        case 0x17:
+            set(Ftoi, Vec, static_cast<int>(u.ft), false);
+            u.frac = kFrac[index & 3u];
+            break;
+        case 0x18:
+        case 0x19:
+        case 0x1A:
+        case 0x1B: set(Mul, Bc, kAcc, true); break;
         case 0x1C: set(Mul, Q, kAcc, true); break;
         case 0x1D: set(Abs, Vec, static_cast<int>(u.ft), false); break;
         case 0x1E: set(Mul, I, kAcc, true); break;
@@ -340,13 +465,44 @@ LowerInfo analyze_lower(std::uint32_t w, std::uint32_t pc) {
         }
         const unsigned index = ((w >> 6) & 31u) * 4u + (funct & 3u);
         switch (index) {
-        case 0x30: case 0x31: case 0x34: case 0x36: case 0x3D: case 0x40: case 0x41: case 0x64:
+        case 0x30:
+        case 0x31:
+        case 0x34:
+        case 0x36:
+        case 0x3D:
+        case 0x40:
+        case 0x41:
+        case 0x64:
             if (ft) l.writes = static_cast<int>(ft);
             break;
-        case 0x35: case 0x37: case 0x38: case 0x39: case 0x3A: case 0x3B: case 0x3C: case 0x3E: case 0x3F: case 0x42: case 0x43:
-        case 0x68: case 0x69: case 0x6C: case 0x70: case 0x71: case 0x72: case 0x73: case 0x74: case 0x75: case 0x76: case 0x78:
-        case 0x79: case 0x7A: case 0x7B: case 0x7C: case 0x7D: case 0x7E:
-            break;
+        case 0x35:
+        case 0x37:
+        case 0x38:
+        case 0x39:
+        case 0x3A:
+        case 0x3B:
+        case 0x3C:
+        case 0x3E:
+        case 0x3F:
+        case 0x42:
+        case 0x43:
+        case 0x68:
+        case 0x69:
+        case 0x6C:
+        case 0x70:
+        case 0x71:
+        case 0x72:
+        case 0x73:
+        case 0x74:
+        case 0x75:
+        case 0x76:
+        case 0x78:
+        case 0x79:
+        case 0x7A:
+        case 0x7B:
+        case 0x7C:
+        case 0x7D:
+        case 0x7E: break;
         default: l.supported = false; break;
         }
         (void)dest;
@@ -354,24 +510,51 @@ LowerInfo analyze_lower(std::uint32_t w, std::uint32_t pc) {
     }
     const std::uint32_t target = (pc + 8u + static_cast<std::uint32_t>(imm11) * 8u) & kMask;
     switch (w >> 25) {
-    case 0x00: if (ft) l.writes = static_cast<int>(ft); break;
-    case 0x01: case 0x04: case 0x05: case 0x08: case 0x09: case 0x10: case 0x11: case 0x12: case 0x13: case 0x1C: break;
-    case 0x14: case 0x15: case 0x16: case 0x17: l.reads_flags = l.reads_status = true; break;
-    case 0x18: case 0x1A: case 0x1B: l.reads_flags = true; break;
-    case 0x20: case 0x21: case 0x28: case 0x29: case 0x2C: case 0x2D: case 0x2E: case 0x2F: l.branch = true; l.target = target; break;
-    case 0x24: case 0x25: l.jump = true; break;
+    case 0x00:
+        if (ft) l.writes = static_cast<int>(ft);
+        break;
+    case 0x01:
+    case 0x04:
+    case 0x05:
+    case 0x08:
+    case 0x09:
+    case 0x10:
+    case 0x11:
+    case 0x12:
+    case 0x13:
+    case 0x1C: break;
+    case 0x14:
+    case 0x15:
+    case 0x16:
+    case 0x17: l.reads_flags = l.reads_status = true; break;
+    case 0x18:
+    case 0x1A:
+    case 0x1B: l.reads_flags = true; break;
+    case 0x20:
+    case 0x21:
+    case 0x28:
+    case 0x29:
+    case 0x2C:
+    case 0x2D:
+    case 0x2E:
+    case 0x2F:
+        l.branch = true;
+        l.target = target;
+        break;
+    case 0x24:
+    case 0x25: l.jump = true; break;
     default: l.supported = false; break;
     }
     return l;
 }
 
 class Translator {
-public:
+  public:
     Translator(const std::uint8_t *code, std::uint32_t entry, const Layout &layout) : code_(code), entry_(entry & kMask), layout_(layout) {}
 
     bool run(std::vector<std::uint8_t> &out);
 
-private:
+  private:
     const std::uint8_t *code_;
     std::uint32_t entry_;
     Layout layout_;
@@ -435,15 +618,21 @@ private:
             const unsigned funct = w & 63u;
             if (funct < 0x3C) return funct == 0x32 ? it : (funct == 0x30 || funct == 0x31 || funct == 0x34 || funct == 0x35) ? id : 0;
             switch (((w >> 6) & 31u) * 4u + (funct & 3u)) {
-            case 0x34: case 0x36: return is;
-            case 0x35: case 0x37: case 0x3C: case 0x68: case 0x69: return it;
+            case 0x34:
+            case 0x36: return is;
+            case 0x35:
+            case 0x37:
+            case 0x3C:
+            case 0x68:
+            case 0x69: return it;
             case 0x3E: return dest ? it : 0;
             default: return 0;
             }
         }
         switch (w >> 25) {
         case 0x04: return dest ? it : 0;
-        case 0x08: case 0x09: return it;
+        case 0x08:
+        case 0x09: return it;
         default: return 0;
         }
     }
@@ -453,8 +642,12 @@ private:
         const std::uint32_t w = word(pc);
         const unsigned it = (w >> 16) & 15u, is = (w >> 11) & 15u;
         switch (w >> 25) {
-        case 0x2C: case 0x2D: case 0x2E: case 0x2F: return (1u << is) & ~1u;
-        case 0x28: case 0x29: return ((1u << is) | (1u << it)) & ~1u;
+        case 0x2C:
+        case 0x2D:
+        case 0x2E:
+        case 0x2F: return (1u << is) & ~1u;
+        case 0x28:
+        case 0x29: return ((1u << is) | (1u << it)) & ~1u;
         default: return 0;
         }
     }
@@ -593,8 +786,7 @@ private:
         c_.op(kOpSelect);
     }
 
-    template <typename F>
-    void set_vi(unsigned i, F value) {
+    template <typename F> void set_vi(unsigned i, F value) {
         value();
         if (!i) {
             c_.op(kOpDrop);
@@ -616,8 +808,7 @@ private:
         }
     }
 
-    template <typename F>
-    void qword(F index) {
+    template <typename F> void qword(F index) {
         c_.get(kMem);
         index();
         c_.i32c(1023);
@@ -669,13 +860,12 @@ private:
         }
     }
 
-    void lane_mask(unsigned d) {
-        c_.vconst(lane(d, 0) ? ~0u : 0u, lane(d, 1) ? ~0u : 0u, lane(d, 2) ? ~0u : 0u, lane(d, 3) ? ~0u : 0u);
-    }
+    void lane_mask(unsigned d) { c_.vconst(lane(d, 0) ? ~0u : 0u, lane(d, 1) ? ~0u : 0u, lane(d, 2) ? ~0u : 0u, lane(d, 3) ? ~0u : 0u); }
 
     void flags_inline(unsigned d) {
         const auto bits = [&](unsigned shift) {
-            c_.vconst(lane(d, 0) ? 8u << shift : 0u, lane(d, 1) ? 4u << shift : 0u, lane(d, 2) ? 2u << shift : 0u, lane(d, 3) ? 1u << shift : 0u);
+            c_.vconst(lane(d, 0) ? 8u << shift : 0u, lane(d, 1) ? 4u << shift : 0u, lane(d, 2) ? 2u << shift : 0u,
+                      lane(d, 3) ? 1u << shift : 0u);
         };
         c_.set(kV0);
         c_.get(kV0);
@@ -761,8 +951,7 @@ private:
         c_.store(layout_.flags + kOffStatusV);
     }
 
-    template <typename V, typename T>
-    void ring_clip(V value, T stamp) {
+    template <typename V, typename T> void ring_clip(V value, T stamp) {
         fl();
         fl();
         c_.load(kOffCh);
@@ -882,8 +1071,7 @@ private:
         c_.op(kOpSelect);
     }
 
-    template <typename F>
-    void start_q(F value, std::uint32_t latency) {
+    template <typename F> void start_q(F value, std::uint32_t latency) {
         flush_q();
         fl();
         value();
@@ -1100,9 +1288,18 @@ void Translator::upper_pre(const Up &u, bool flags_live) {
             break;
         }
         switch (u.kind) {
-        case Add: c_.simd(kF32x4Add); vfix(); break;
-        case Sub: c_.simd(kF32x4Sub); vfix(); break;
-        case Mul: c_.simd(kF32x4Mul); vfix(); break;
+        case Add:
+            c_.simd(kF32x4Add);
+            vfix();
+            break;
+        case Sub:
+            c_.simd(kF32x4Sub);
+            vfix();
+            break;
+        case Mul:
+            c_.simd(kF32x4Mul);
+            vfix();
+            break;
         case Madd:
             c_.simd(kF32x4Mul);
             vfix();
@@ -1459,7 +1656,19 @@ bool Translator::lower(std::uint32_t w, std::uint32_t pc) {
             vi(is);
             c_.call(kKick);
             break;
-        case 0x70: case 0x71: case 0x72: case 0x73: case 0x74: case 0x75: case 0x76: case 0x78: case 0x79: case 0x7A: case 0x7C: case 0x7D: case 0x7E:
+        case 0x70:
+        case 0x71:
+        case 0x72:
+        case 0x73:
+        case 0x74:
+        case 0x75:
+        case 0x76:
+        case 0x78:
+        case 0x79:
+        case 0x7A:
+        case 0x7C:
+        case 0x7D:
+        case 0x7E:
             c_.get(kR);
             c_.i32c(index);
             c_.i32c(fs);
@@ -1682,7 +1891,10 @@ bool Translator::lower(std::uint32_t w, std::uint32_t pc) {
         c_.op((w >> 25) == 0x28 ? kOpEq : kOpNe);
         c_.set(kPend);
         break;
-    case 0x2C: case 0x2D: case 0x2E: case 0x2F: {
+    case 0x2C:
+    case 0x2D:
+    case 0x2E:
+    case 0x2F: {
         static const std::uint8_t kCompare[4] = {kOpLtS, kOpGtS, kOpLeS, kOpGeS};
         branch_vi(is);
         c_.op(kOpExt16);
@@ -1708,8 +1920,10 @@ void Translator::instruction(std::uint32_t pc, std::uint32_t following) {
     c_.set(kT);
     if (reads_q(hi)) {
         const QRead kind = q_read_kind(code_, kMask, pc);
-        if (kind == kQNew) flush_q();
-        else if (kind == kQDynamic) sync_q();
+        if (kind == kQNew)
+            flush_q();
+        else if (kind == kQDynamic)
+            sync_q();
     }
     upper_pre(u, flags_live);
     const unsigned def = vi_def_[pc];
@@ -1773,8 +1987,10 @@ void Translator::instruction(std::uint32_t pc, std::uint32_t following) {
             c_.get(kEnding);
             c_.open_if();
             if (pl.branch || pl.jump) {
-                if (pl.branch) c_.i32c(pl.target & kMask);
-                else c_.get(kJpc);
+                if (pl.branch)
+                    c_.i32c(pl.target & kMask);
+                else
+                    c_.get(kJpc);
                 c_.i32c((pc + 8u) & kMask);
                 c_.get(pl.branch ? kPend : kPendj);
                 c_.op(kOpSelect);
@@ -1805,8 +2021,10 @@ void Translator::instruction(std::uint32_t pc, std::uint32_t following) {
         }
     }
     const std::uint32_t next = (pc + 8u) & kMask;
-    if (!in_.count(next)) leave(next);
-    else if (next != following) go(next);
+    if (!in_.count(next))
+        leave(next);
+    else if (next != following)
+        go(next);
 }
 
 void Translator::prologue() {
@@ -2077,11 +2295,11 @@ bool Translator::run(std::vector<std::uint8_t> &out) {
     return true;
 }
 
-}
+} // namespace
 
 bool translate(const std::uint8_t *code, std::uint32_t entry, const Layout &layout, std::vector<std::uint8_t> &out) {
     Translator t(code, entry, layout);
     return t.run(out);
 }
 
-}
+} // namespace ps2::vu::jit

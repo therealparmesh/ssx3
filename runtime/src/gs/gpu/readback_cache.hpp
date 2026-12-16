@@ -10,7 +10,7 @@ namespace ps2::gs::gpu {
 // GPU commands invalidate every touched VRAM page before a read can use it.
 // Only a completed readback may populate the cache; partial pages stay invalid.
 class ReadbackCache {
-public:
+  public:
     static constexpr std::uint32_t size = 4u << 20, page_size = 8192;
 
     void clear() { valid_.fill(false); }
@@ -24,9 +24,11 @@ public:
 
     void invalidate(std::uint64_t first, std::uint64_t end) {
         if (end <= first) return;
-        if (end - first >= size) { clear(); return; }
-        for (std::uint64_t page = first / page_size; page <= (end - 1) / page_size; ++page)
-            valid_[page % valid_.size()] = false;
+        if (end - first >= size) {
+            clear();
+            return;
+        }
+        for (std::uint64_t page = first / page_size; page <= (end - 1) / page_size; ++page) valid_[page % valid_.size()] = false;
     }
 
     bool copy(std::uint32_t offset, std::uint32_t bytes, void *out) const {
@@ -41,13 +43,12 @@ public:
         if (!bytes || offset >= size || bytes > size - offset) return;
         if (data_.empty()) data_.resize(size);
         std::memcpy(data_.data() + offset, data, bytes);
-        for (std::uint32_t page = (offset + page_size - 1) / page_size; page < (offset + bytes) / page_size; ++page)
-            valid_[page] = true;
+        for (std::uint32_t page = (offset + page_size - 1) / page_size; page < (offset + bytes) / page_size; ++page) valid_[page] = true;
     }
 
-private:
+  private:
     std::array<bool, size / page_size> valid_{};
     std::vector<std::uint8_t> data_;
 };
 
-}
+} // namespace ps2::gs::gpu

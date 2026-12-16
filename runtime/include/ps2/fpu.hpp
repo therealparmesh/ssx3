@@ -139,4 +139,4 @@ inline std::uint32_t from_fixed(std::int32_t v, int fraction) {
 inline std::uint32_t cvt_w_s(std::uint32_t x) { return to_fixed(x, 0); }
 inline std::uint32_t cvt_s_w(std::uint32_t v) { return from_fixed(static_cast<std::int32_t>(v), 0); }
 
-}
+} // namespace ps2::fp

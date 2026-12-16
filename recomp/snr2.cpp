@@ -42,7 +42,7 @@ std::string module_name(const std::vector<std::uint8_t> &b, std::uint32_t at) {
     return clean.empty() ? "module" : clean;
 }
 
-}
+} // namespace
 
 std::optional<Snr2Module> read_snr2_module(std::vector<std::uint8_t> bytes) {
     if (bytes.size() < 0x40 || u32(bytes, 0) != kMagic) return std::nullopt;
@@ -81,11 +81,10 @@ std::optional<Snr2Module> read_snr2_module(std::vector<std::uint8_t> bytes) {
     for (std::size_t k = 0; k < steps.size(); ++k) {
         const auto [type, at] = steps[k];
         switch (type) {
-        case 0:
-            m.links[at] = {Fix::Low, false, 0};
-            break;
+        case 0: m.links[at] = {Fix::Low, false, 0}; break;
         case 1: {
-            const auto low = std::find_if(steps.begin() + static_cast<std::ptrdiff_t>(k) + 1, steps.end(), [](const auto &s) { return s.first == 0; });
+            const auto low =
+                std::find_if(steps.begin() + static_cast<std::ptrdiff_t>(k) + 1, steps.end(), [](const auto &s) { return s.first == 0; });
             if (low == steps.end()) break;
             const std::uint32_t value = (static_cast<std::uint32_t>(u16(bytes, at)) << 16) +
                                         static_cast<std::uint32_t>(static_cast<std::int16_t>(u16(bytes, low->second)));
@@ -96,9 +95,7 @@ std::optional<Snr2Module> read_snr2_module(std::vector<std::uint8_t> bytes) {
             m.links[at] = {Fix::Jump, false, 0};
             m.seeds.push_back((u32(bytes, at) & 0x03FFFFFFu) << 2);
             break;
-        default:
-            m.links[at] = {Fix::Word, false, 0};
-            break;
+        default: m.links[at] = {Fix::Word, false, 0}; break;
         }
     }
 
@@ -134,8 +131,6 @@ Links snr2_imports(const Image &image) {
     return links;
 }
 
-Image snr2_image(const Snr2Module &module) {
-    return Image::raw(0, module.bytes, {module.code_begin, module.code_end});
-}
+Image snr2_image(const Snr2Module &module) { return Image::raw(0, module.bytes, {module.code_begin, module.code_end}); }
 
-}
+} // namespace recomp

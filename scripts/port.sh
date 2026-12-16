@@ -4,7 +4,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 here="$ROOT/scripts"
 
 usage() {
-  cat <<'EOF'
+  cat << 'EOF'
 usage: scripts/port.sh <name> <game.iso | game.zip | game.7z> [options]
 
 Turns a PS2 disc image you own into a browser variant under build/ and a
@@ -33,23 +33,52 @@ options:
 EOF
 }
 
-[ $# -ge 2 ] || { usage; exit 2; }
-name="$1"; source_path="$2"; shift 2
-frames=3600; rounds=8; explore=1; web=1; presses=(); pnach=(); optional_visuals=(); ssx3_fast_boot=0; expected_elf_sha1=''
+[ $# -ge 2 ] || {
+  usage; exit 2
+}
+name="$1"
+source_path="$2"; shift 2
+frames=3600
+rounds=8
+explore=1
+web=1
+presses=()
+pnach=()
+optional_visuals=()
+ssx3_fast_boot=0
+expected_elf_sha1=''
 while [ $# -gt 0 ]; do
   case "$1" in
-    --frames) frames="$2"; shift ;;
-    --press) presses+=(--press "$2"); shift ;;
-    --rounds) rounds="$2"; shift ;;
+    --frames)
+      frames="$2"; shift
+      ;;
+    --press)
+      presses+=(--press "$2"); shift
+      ;;
+    --rounds)
+      rounds="$2"; shift
+      ;;
     --no-explore) explore=0 ;;
     --native-only) web=0 ;;
-    --elf-sha1) expected_elf_sha1="$2"; shift ;;
-    --pnach) pnach+=("$(realpath "$2")"); shift ;;
-    --pnach-section) pnach=(--section "$2" "${pnach[@]}"); shift ;;
+    --elf-sha1)
+      expected_elf_sha1="$2"; shift
+      ;;
+    --pnach)
+      pnach+=("$(realpath "$2")"); shift
+      ;;
+    --pnach-section)
+      pnach=(--section "$2" "${pnach[@]}"); shift
+      ;;
     --ssx3-fast-boot) ssx3_fast_boot=1 ;;
-    --optional-visual) optional_visuals+=("$2"); shift ;;
-    -h|--help) usage; exit 0 ;;
-    *) echo "unknown option $1" >&2; exit 2 ;;
+    --optional-visual)
+      optional_visuals+=("$2"); shift
+      ;;
+    -h | --help)
+      usage; exit 0
+      ;;
+    *)
+      echo "unknown option $1" >&2; exit 2
+      ;;
   esac
   shift
 done
@@ -63,6 +92,7 @@ generated="$ROOT/generated/$name"
 native="$ROOT/build/native-$name"
 tools="$ROOT/build/tools"
 if [ "$web" = 1 ]; then
+  # shellcheck source=scripts/web_config.sh
   source "$here/web_config.sh"
   ps2_web_config "$ROOT" "$name"
 fi
@@ -79,7 +109,7 @@ if [ -e "$iso" ]; then
 else
   case "${source_path,,}" in
     *.zip)
-      python3 -I - "$source_path" "$iso" <<'EOF'
+      python3 -I - "$source_path" "$iso" << 'EOF'
 import shutil, sys, zipfile
 with zipfile.ZipFile(sys.argv[1]) as archive:
     images = [m for m in archive.infolist() if m.filename.lower().endswith('.iso')]
@@ -97,7 +127,9 @@ python3 -I "$here/disc.py" extract "$iso" "$game/disc" SYSTEM.CNF > /dev/null
 boot=$(sed -n 's/^BOOT2 *= *//p' "$game/disc/SYSTEM.CNF" | tr -d '\r')
 program=${boot#*\\}
 program=${program%;*}
-[ -n "$program" ] || { echo "SYSTEM.CNF names no BOOT2 program" >&2; exit 1; }
+[ -n "$program" ] || {
+  echo "SYSTEM.CNF names no BOOT2 program" >&2; exit 1
+}
 python3 -I "$here/disc.py" extract "$iso" "$game/disc" "$program" > /dev/null
 echo "boots $boot"
 echo "PCSX2 patch files for it end in _$(python3 -I "$here/pnach.py" crc "$game/disc/$program").pnach"
@@ -106,13 +138,13 @@ echo "== [2/6] executable"
 elf="$game/disc/$program"
 if [ -f "$game/core.elf" ]; then
   elf="$game/core.elf"
-elif python3 -I "$here/disc.py" list "$iso" | awk '{print $4}' | grep -qx CORE.GT4; then
+elif python3 -I "$here/disc.py" list "$iso" | awk '{print $4}' | grep -Fx CORE.GT4 > /dev/null; then
   python3 -I "$here/disc.py" extract "$iso" "$game/disc" CORE.GT4 > /dev/null
   python3 -I "$here/gt4_core.py" "$game/disc/CORE.GT4" "$game/core.elf" > /dev/null
   elf="$game/core.elf"
 fi
 if [ -n "$expected_elf_sha1" ]; then
-  python3 -I - "$elf" "$expected_elf_sha1" <<'EOF'
+  python3 -I - "$elf" "$expected_elf_sha1" << 'EOF'
 import hashlib, sys
 with open(sys.argv[1], 'rb') as executable:
     actual = hashlib.sha1(executable.read()).hexdigest()
@@ -126,7 +158,7 @@ if [ ${#pnach[@]} -gt 0 ]; then
   python3 -I "$here/pnach.py" apply "$elf" "$game/patched/$(basename "$elf")" "$game/patches.txt" "${pnach[@]}"
   elf="$game/patched/$(basename "$elf")"
 fi
-echo "${elf#$ROOT/}"
+echo "${elf#"$ROOT"/}"
 modules=()
 if grep -q SNR2 "$elf"; then
   python3 -I "$here/disc.py" modules "$iso" "$game/modules"
@@ -158,10 +190,13 @@ translate
 
 build_native() {
   if [ ! -f "$native/build.ninja" ]; then
+    # shellcheck source=scripts/cxx.sh
     . "$here/cxx.sh"
     cmake -S "$ROOT" -B "$native" -G Ninja -DCMAKE_BUILD_TYPE=Release "${cxx_flags[@]}" -DPS2_GENERATED="$generated" > /dev/null
   fi
-  ninja -C "$native" ps2run > "$native/ninja.log" 2>&1 || { tail -30 "$native/ninja.log"; exit 1; }
+  ninja -C "$native" ps2run > "$native/ninja.log" 2>&1 || {
+    tail -30 "$native/ninja.log"; exit 1
+  }
 }
 
 echo "== [4/6] exploring"
@@ -176,7 +211,7 @@ if [ "$explore" = 1 ]; then
       captured=$(python3 -I "$here/windows.py" capture "$elf" "$game/explore_ram.bin" "$game/overlays" "$game/misses.txt" | grep -c '^captured' || true)
     fi
     reason=$(sed -n 's/^\[ee\] halted: //p' "$game/explore.log" | head -1)
-    added=$(python3 -I - "$game/entries.txt" "$game/misses.txt" <<'EOF'
+    added=$(python3 -I - "$game/entries.txt" "$game/misses.txt" << 'EOF'
 import os, sys
 entries, misses = sys.argv[1], sys.argv[2]
 def token(t):
@@ -190,7 +225,7 @@ with open(entries, 'a') as out:
         out.write(t + '\n')
 print(len(new))
 EOF
-)
+    )
     echo "round $round: ${reason:-ran to the end}, $added new entry points, $captured new window images"
     [ "$added" -gt 0 ] || [ "$captured" -gt 0 ] || break
     translate
@@ -226,9 +261,9 @@ if [ "$web" = 1 ]; then
 fi
 echo
 if [ "$web" = 1 ]; then
-  printf 'Done. Serve it with:  python3 scripts/serve.py %q %q\n' "${ps2_web_out#$ROOT/}" "games/$name/disc.iso"
+  printf 'Done. Serve it with:  python3 scripts/serve.py %q %q\n' "${ps2_web_out#"$ROOT"/}" "games/$name/disc.iso"
   echo "and open http://localhost:8620/"
 fi
-play=$(printf '%q %q --disc %q --window' "build/native-$name/ps2run" "${elf#$ROOT/}" "games/$name/disc.iso")
+play=$(printf '%q %q --disc %q --window' "build/native-$name/ps2run" "${elf#"$ROOT"/}" "games/$name/disc.iso")
 [ -f "$game/patches.txt" ] && play="$play --patches $(printf '%q' "games/$name/patches.txt")"
 echo "Play it natively:  $play"

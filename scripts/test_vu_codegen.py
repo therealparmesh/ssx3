@@ -4,15 +4,16 @@
 Requires a C++20 compiler with std::format and Node with Wasm SIMD/tail calls.
 Run from any directory: python3 scripts/test_vu_codegen.py [c++ compiler]
 """
+
 import pathlib
 import subprocess
 import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-CXX = sys.argv[1] if len(sys.argv) > 1 else 'clang++'
+CXX = sys.argv[1] if len(sys.argv) > 1 else "clang++"
 
-GENERATOR = r'''
+GENERATOR = r"""
 #define main vurecomp_main
 #include "recomp/vurecomp.cpp"
 #undef main
@@ -80,9 +81,9 @@ int main(int argc, char **argv) {
     std::ofstream offsets(out / "offsets.json");
     offsets << std::format("{{\"vi\":{},\"vf\":{},\"clip\":{},\"mac\":{},\"status\":{},\"tpc\":{}}}", offsetof(ps2::Vu0Regs, vi), offsetof(ps2::Vu0Regs, vf), offsetof(ps2::Vu0Regs, clip), offsetof(ps2::Vu0Regs, mac), offsetof(ps2::Vu0Regs, status), offsetof(ps2::Vu0Regs, tpc));
 }
-'''
+"""
 
-WASM_TEST = r'''
+WASM_TEST = r"""
 const fs = require('node:fs');
 const path = require('node:path');
 const dir = process.argv[2];
@@ -115,20 +116,29 @@ for (let test = 0; test < 8; ++test) {
   }
 }
 console.log('8 Wasm VU regressions passed');
-'''
+"""
 
 
 def run(*args):
     subprocess.run(args, check=True, cwd=ROOT)
 
 
-with tempfile.TemporaryDirectory(prefix='vu-codegen-') as tmp:
+with tempfile.TemporaryDirectory(prefix="vu-codegen-") as tmp:
     tmp = pathlib.Path(tmp)
-    (tmp / 'generator.cpp').write_text(GENERATOR)
-    run(CXX, '-std=c++20', '-O2', '-I.', '-Iruntime/include',
-        str(tmp / 'generator.cpp'), 'runtime/src/vu_jit.cpp', '-o', str(tmp / 'generator'))
-    run(str(tmp / 'generator'), str(tmp))
-    run(CXX, '-std=c++20', '-O2', '-Iruntime/include', str(tmp / 'native.cpp'), '-o', str(tmp / 'native'))
-    run(str(tmp / 'native'))
-    (tmp / 'wasm.cjs').write_text(WASM_TEST)
-    run('node', str(tmp / 'wasm.cjs'), str(tmp))
+    (tmp / "generator.cpp").write_text(GENERATOR)
+    run(
+        CXX,
+        "-std=c++20",
+        "-O2",
+        "-I.",
+        "-Iruntime/include",
+        str(tmp / "generator.cpp"),
+        "runtime/src/vu_jit.cpp",
+        "-o",
+        str(tmp / "generator"),
+    )
+    run(str(tmp / "generator"), str(tmp))
+    run(CXX, "-std=c++20", "-O2", "-Iruntime/include", str(tmp / "native.cpp"), "-o", str(tmp / "native"))
+    run(str(tmp / "native"))
+    (tmp / "wasm.cjs").write_text(WASM_TEST)
+    run("node", str(tmp / "wasm.cjs"), str(tmp))

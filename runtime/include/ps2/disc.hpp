@@ -29,4 +29,4 @@ std::optional<Entry> find(const std::string &path);
 std::uint32_t layer1_start();
 std::uint64_t sector_count();
 
-}
+} // namespace ps2::disc

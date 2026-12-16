@@ -56,10 +56,12 @@ void futex_wait(std::atomic<std::uint32_t> &word, std::uint32_t seen, int timeou
     syscall(SYS_futex, reinterpret_cast<std::uint32_t *>(&word), FUTEX_WAIT_PRIVATE, seen, timeout_ms < 0 ? nullptr : &limit, nullptr, 0);
 }
 
-void futex_wake(std::atomic<std::uint32_t> &word) { syscall(SYS_futex, reinterpret_cast<std::uint32_t *>(&word), FUTEX_WAKE_PRIVATE, INT_MAX, nullptr, nullptr, 0); }
+void futex_wake(std::atomic<std::uint32_t> &word) {
+    syscall(SYS_futex, reinterpret_cast<std::uint32_t *>(&word), FUTEX_WAKE_PRIVATE, INT_MAX, nullptr, nullptr, 0);
+}
 #endif
 
-}
+} // namespace
 
 #ifdef __EMSCRIPTEN__
 #ifdef PS2_RENDER_PROXY_WAKE
@@ -139,14 +141,14 @@ Ring &outbox() {
 bool active() { return g_render.active(); }
 bool vu_active() { return g_vu.active(); }
 
-void post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes) { outbox().post(type, arg0, arg1, data, bytes); }
+void post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes) {
+    outbox().post(type, arg0, arg1, data, bytes);
+}
 
 void Ring::start(std::size_t capacity, std::size_t maximum) {
-    if (capacity < sizeof(Header) || capacity % 16)
-        throw std::invalid_argument("GS queue capacity must hold aligned headers");
+    if (capacity < sizeof(Header) || capacity % 16) throw std::invalid_argument("GS queue capacity must hold aligned headers");
     if (!maximum) maximum = capacity;
-    if (maximum < capacity || maximum % 16)
-        throw std::invalid_argument("GS queue maximum must hold the initial capacity");
+    if (maximum < capacity || maximum % 16) throw std::invalid_argument("GS queue maximum must hold the initial capacity");
     // Each header and payload is written before head_ publishes it.
     reader_ = std::make_unique<Segment>(capacity);
     writer_ = reader_.get();
@@ -202,8 +204,7 @@ void Ring::post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *d
             const auto tail = tail_.load(std::memory_order_acquire);
             // Until the reader crosses the link, this segment starts empty.
             if (tail > acquired_tail_) acquired_tail_ = tail;
-            if (backlog_ && head + reservation - acquired_tail_ >= capacity &&
-                head - acquired_tail_ < capacity && head - tail < backlog_ &&
+            if (backlog_ && head + reservation - acquired_tail_ >= capacity && head - acquired_tail_ < capacity && head - tail < backlog_ &&
                 reservation < capacity) {
                 // One aligned header links the next segment. Publish the
                 // link and its first packet together with the head release.
@@ -254,7 +255,8 @@ void Ring::post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *d
             __builtin_memcpy_inline(at + sizeof h + offset, static_cast<const std::uint8_t *>(data) + offset, 16);
     } else
 #endif
-    if (bytes) std::memcpy(at + sizeof h, data, bytes);
+        if (bytes)
+        std::memcpy(at + sizeof h, data, bytes);
     head_.store(head + need, std::memory_order_release);
 #ifdef __EMSCRIPTEN__
     // Publish each packet for an active renderer. A sleeping renderer only
@@ -296,9 +298,7 @@ bool Ring::peek(Header &header, const std::uint8_t *&payload) {
     }
 }
 
-void Ring::pop(const Header &header) {
-    release_tail(tail_.load(std::memory_order_relaxed) + sizeof(Header) + align16(header.bytes));
-}
+void Ring::pop(const Header &header) { release_tail(tail_.load(std::memory_order_relaxed) + sizeof(Header) + align16(header.bytes)); }
 
 void Ring::release_tail(std::uint64_t tail) {
     tail_.store(tail, std::memory_order_release);
@@ -333,7 +333,8 @@ void Ring::wait_for_work(int timeout_ms) {
             g_render_proxy_policy.store(ps2_render_proxy_enabled(), std::memory_order_release);
 #endif
         ps2_wait_async(&posted_, seen, timeout_ms);
-    } else emscripten_futex_wait(&posted_, seen, timeout_ms);
+    } else
+        emscripten_futex_wait(&posted_, seen, timeout_ms);
 #elif defined(__linux__)
     futex_wait(posted_, seen, timeout_ms);
 #else
@@ -343,4 +344,4 @@ void Ring::wait_for_work(int timeout_ms) {
     consumer_waiting_.store(0);
 }
 
-}
+} // namespace ps2::gs::queue

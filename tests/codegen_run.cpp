@@ -23,7 +23,7 @@ void execute(ps2::Cpu &cpu) {
         ps2::dispatch(cpu, 0, 0);
     }
 }
-}
+} // namespace
 
 int main() {
     try {

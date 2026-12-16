@@ -18,9 +18,7 @@ struct Close {
 };
 using Handle = std::unique_ptr<std::FILE, Close>;
 
-inline Handle open(const std::string &path, const char *mode) {
-    return Handle(std::fopen(path.c_str(), mode));
-}
+inline Handle open(const std::string &path, const char *mode) { return Handle(std::fopen(path.c_str(), mode)); }
 
 // Include buffered writes performed by fclose in the result. The caller can
 // replace a previous save only after this returns true.
@@ -66,4 +64,4 @@ inline bool size(std::FILE *file, std::uint64_t &bytes) {
     return true;
 }
 
-}
+} // namespace ps2::file

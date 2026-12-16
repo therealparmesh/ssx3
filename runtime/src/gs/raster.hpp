@@ -7,4 +7,4 @@ namespace ps2::gs::raster {
 void reset();
 void draw(const State &s, const Vertex *v, int count);
 
-}
+} // namespace ps2::gs::raster

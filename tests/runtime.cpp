@@ -26,7 +26,9 @@
 #include <sys/resource.h>
 #endif
 
-namespace ps2::gs { void swizzle_tables(std::vector<std::uint32_t> &out); }
+namespace ps2::gs {
+void swizzle_tables(std::vector<std::uint32_t> &out);
+}
 
 namespace {
 
@@ -45,15 +47,15 @@ void packed_vertices_match_scalar() {
             for (auto &w : q.w) w = seed = seed * 1664525u + 1013904223u;
         // Alternate strips and fans, with no raster target. Also exercise
         // a drawing vertex before the first complete triangle.
-        for (unsigned i = 1; i < n; ++i) stream[3*i+2].w[3] |= 0x8000u;
+        for (unsigned i = 1; i < n; ++i) stream[3 * i + 2].w[3] |= 0x8000u;
         State initial{};
         initial.prim = 4 + (n & 1);
         initial.uv = 0x12345678;
         g_state = initial;
         for (unsigned i = 0; i < n; ++i) {
-            write_packed(2, stream[3*i]);
-            write_packed(1, stream[3*i+1]);
-            write_packed(4, stream[3*i+2]);
+            write_packed(2, stream[3 * i]);
+            write_packed(1, stream[3 * i + 1]);
+            write_packed(4, stream[3 * i + 2]);
         }
         const State expected = g_state;
         g_state = initial;
@@ -67,12 +69,12 @@ void packed_vertices_match_scalar() {
 void swizzle_tables_match_pixel_addresses() {
     using namespace ps2::gs;
     expect(init(), "Could not initialize GS swizzle tables");
-    struct Format { std::uint32_t psm, width, height, bits; };
+    struct Format {
+        std::uint32_t psm, width, height, bits;
+    };
     constexpr Format formats[] = {
-        {PSMCT32, 64, 32, 32}, {PSMZ32, 64, 32, 32},
-        {PSMCT16, 64, 64, 16}, {PSMCT16S, 64, 64, 16},
-        {PSMZ16, 64, 64, 16}, {PSMZ16S, 64, 64, 16},
-        {PSMT8, 128, 64, 8}, {PSMT4, 128, 128, 4},
+        {PSMCT32, 64, 32, 32}, {PSMZ32, 64, 32, 32},  {PSMCT16, 64, 64, 16}, {PSMCT16S, 64, 64, 16},
+        {PSMZ16, 64, 64, 16},  {PSMZ16S, 64, 64, 16}, {PSMT8, 128, 64, 8},   {PSMT4, 128, 128, 4},
     };
     std::vector<std::uint32_t> tables(100000, 0xCCCCCCCC);
     swizzle_tables(tables);
@@ -87,17 +89,20 @@ void swizzle_tables_match_pixel_addresses() {
             const unsigned units = 8192 * 8 / format.bits;
             for (unsigned i = 0; i < units; ++i) {
                 const std::uint32_t value = i >> shift;
-                if (format.bits == 32) std::memcpy(memory() + i * 4, &value, 4);
+                if (format.bits == 32)
+                    std::memcpy(memory() + i * 4, &value, 4);
                 else if (format.bits == 16) {
                     const std::uint16_t half = static_cast<std::uint16_t>(value);
                     std::memcpy(memory() + i * 2, &half, 2);
-                } else if (format.bits == 8) memory()[i] = static_cast<std::uint8_t>(value);
-                else if (!(i & 1u)) memory()[i / 2] = static_cast<std::uint8_t>(value & 15u);
-                else memory()[i / 2] |= static_cast<std::uint8_t>((value & 15u) << 4);
+                } else if (format.bits == 8)
+                    memory()[i] = static_cast<std::uint8_t>(value);
+                else if (!(i & 1u))
+                    memory()[i / 2] = static_cast<std::uint8_t>(value & 15u);
+                else
+                    memory()[i / 2] |= static_cast<std::uint8_t>((value & 15u) << 4);
             }
             for (unsigned y = 0; y < format.height; ++y)
-                for (unsigned x = 0; x < format.width; ++x)
-                    addresses[y * format.width + x] |= read_pixel(format.psm, 0, 1, x, y) << shift;
+                for (unsigned x = 0; x < format.width; ++x) addresses[y * format.width + x] |= read_pixel(format.psm, 0, 1, x, y) << shift;
         }
         for (auto address : addresses) {
             const auto expected = format.bits == 4 ? address : address * (format.bits / 8);
@@ -113,9 +118,13 @@ void swizzle_tables_match_pixel_addresses() {
 void state_files_preserve_binary_data() {
     namespace fs = std::filesystem;
     struct Scratch {
-        fs::path path = fs::temp_directory_path() / ("ps2-state-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        fs::path path =
+            fs::temp_directory_path() / ("ps2-state-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
         Scratch() { expect(fs::create_directory(path), "Could not create state test directory"); }
-        ~Scratch() { std::error_code error; fs::remove_all(path, error); }
+        ~Scratch() {
+            std::error_code error;
+            fs::remove_all(path, error);
+        }
     } scratch;
     const auto first = (scratch.path / "first.state").string(), second = (scratch.path / "second.state").string();
     const auto read = [](const std::string &path) {
@@ -151,17 +160,25 @@ void state_files_preserve_binary_data() {
 void memory_card_retries_failed_writes(bool partial = false) {
     namespace fs = std::filesystem;
     struct Scratch {
-        fs::path path = fs::temp_directory_path() / ("ps2-card-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        fs::path path =
+            fs::temp_directory_path() / ("ps2-card-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
         Scratch() { expect(fs::create_directory(path), "Could not create card test directory"); }
-        ~Scratch() { std::error_code error; fs::remove_all(path, error); }
+        ~Scratch() {
+            std::error_code error;
+            fs::remove_all(path, error);
+        }
     } scratch;
     const auto directory = scratch.path / "card", hidden = scratch.path / "temporarily-unavailable";
     fs::create_directory(directory);
     const auto file = directory / "Mcd001.ps2";
     std::vector<std::uint8_t> original(528u * 0x4000u, partial ? 0xFF : 0x7A);
-    if (partial) for (unsigned i = 0; i < 17; ++i) original[i] = static_cast<std::uint8_t>(i * 13 + 7);
+    if (partial)
+        for (unsigned i = 0; i < 17; ++i) original[i] = static_cast<std::uint8_t>(i * 13 + 7);
     const auto original_size = partial ? 17 : original.size();
-    { std::ofstream out(file, std::ios::binary); out.write(reinterpret_cast<const char *>(original.data()), original_size); }
+    {
+        std::ofstream out(file, std::ios::binary);
+        out.write(reinterpret_cast<const char *>(original.data()), original_size);
+    }
     unsigned saved = 0, failures = 0;
     ps2::g_options.memcard_path = file.string();
     ps2::g_options.on_memcard_saved = [&] {
@@ -196,11 +213,18 @@ void memory_card_retries_failed_writes(bool partial = false) {
     for (int i = 0; i < 50; ++i) ps2::iop::sio2::flush_cards();
     expect(saved == 1, "Card write failure discarded the pending save instead of retrying");
     expect(!ps2::memory_card_pending(), "Completed card write stayed pending");
-    expect(pending_flag == ps2::memory_card_pending_flag() && !pending_flag->load(), "Shared card status did not retain its identity or settle");
+    expect(pending_flag == ps2::memory_card_pending_flag() && !pending_flag->load(),
+           "Shared card status did not retain its identity or settle");
     std::vector<std::uint8_t> contents(original.size());
-    { std::ifstream in(file, std::ios::binary); in.read(reinterpret_cast<char *>(contents.data()), contents.size()); expect(in.good(), "Retried card save was truncated"); }
+    {
+        std::ifstream in(file, std::ios::binary);
+        in.read(reinterpret_cast<char *>(contents.data()), contents.size());
+        expect(in.good(), "Retried card save was truncated");
+    }
     auto expected = original;
-    expected[0] = 1; expected[1] = 2; expected[2] = 3;
+    expected[0] = 1;
+    expected[1] = 2;
+    expected[2] = 3;
     expect(contents == expected, "Retried card save lost game data");
 
     const auto read_card = [&] {
@@ -214,14 +238,19 @@ void memory_card_retries_failed_writes(bool partial = false) {
     const auto backup = directory / "previous.ps2";
     fs::rename(file, backup);
     fs::create_directory(file);
-    { std::ofstream sentinel(file / "keep"); sentinel << "do not remove"; }
+    {
+        std::ofstream sentinel(file / "keep");
+        sentinel << "do not remove";
+    }
     command({0x81, 0x22, 0, 0, 0, 0});
     command({0x81, 0x42, 1, 4});
     for (int i = 0; i < 50; ++i) ps2::iop::sio2::flush_cards();
     expect(saved == 1 && failures == 2, "Card replacement failure reported success or failed to notify");
     expect(fs::exists(file / "keep"), "Failed replacement removed the destination directory");
     expect(!fs::exists(file.string() + ".tmp"), "Failed replacement left a partial temporary card");
-    fs::remove(file / "keep"); fs::remove(file); fs::rename(backup, file);
+    fs::remove(file / "keep");
+    fs::remove(file);
+    fs::rename(backup, file);
     expect(read_card() == expected, "Failed replacement changed the previous card");
     for (int i = 0; i < 50; ++i) ps2::iop::sio2::flush_cards();
     expected[0] = 4;
@@ -242,7 +271,10 @@ void memory_card_retries_failed_writes(bool partial = false) {
                 limit.rlim_cur = 4096;
                 expect(setrlimit(RLIMIT_FSIZE, &limit) == 0, "Could not set test file-size limit");
             }
-            ~FileSizeLimit() { setrlimit(RLIMIT_FSIZE, &previous); std::signal(SIGXFSZ, handler); }
+            ~FileSizeLimit() {
+                setrlimit(RLIMIT_FSIZE, &previous);
+                std::signal(SIGXFSZ, handler);
+            }
         } limit;
         for (int i = 0; i < 50; ++i) ps2::iop::sio2::flush_cards();
     }
@@ -273,9 +305,11 @@ void readback_cache_tracks_gpu_writes() {
     std::vector<std::uint8_t> input(Cache::size, 0x5A), output(Cache::page_size * 2);
     expect(!cache.copy(0, 1, output.data()), "Empty readback cache returned data");
     cache.store(0, Cache::size, input.data());
-    expect(cache.copy(0, output.size(), output.data()) && output.front() == 0x5A && output.back() == 0x5A, "Completed readback was not cached");
+    expect(cache.copy(0, output.size(), output.data()) && output.front() == 0x5A && output.back() == 0x5A,
+           "Completed readback was not cached");
     cache.invalidate(Cache::page_size - 1, Cache::page_size + 1);
-    expect(!cache.copy(0, 1, output.data()) && !cache.copy(Cache::page_size, 1, output.data()), "Unaligned GPU write missed a touched page");
+    expect(!cache.copy(0, 1, output.data()) && !cache.copy(Cache::page_size, 1, output.data()),
+           "Unaligned GPU write missed a touched page");
     expect(cache.copy(Cache::page_size * 2, 1, output.data()), "GPU write invalidated an unrelated page");
     cache.store(1, Cache::page_size - 1, input.data());
     expect(!cache.copy(1, 1, output.data()), "Partial readback marked an incomplete page valid");
@@ -343,8 +377,7 @@ void packed_colour_cycles() {
         expect(read(1023) == Lanes{248, 0, 0, 0}, "Packed red at end of memory");
         expect(read(1) == Lanes{0, 248, 0, 128}, "Packed green or alpha lost after wrap");
         expect(read(3) == Lanes{0, 0, 248, 0}, "Odd packed colour count");
-        for (auto i : {0u, 2u, 4u, 5u})
-            expect(read(i) == Lanes{0xA5A5A5A5, 0xA5A5A5A5, 0xA5A5A5A5, 0xA5A5A5A5}, "Skipped vector changed");
+        for (auto i : {0u, 2u, 4u, 5u}) expect(read(i) == Lanes{0xA5A5A5A5, 0xA5A5A5A5, 0xA5A5A5A5, 0xA5A5A5A5}, "Skipped vector changed");
     }
     // Fill and mask still need the general path.
     feed({0x30000000, 10, 20, 30, 40, 0x01000201, 0x6F020000, 0x8000});
@@ -356,8 +389,7 @@ void packed_colour_cycles() {
 void mode_three_updates_row() {
     ps2::vif::reset();
     std::memset(ps2::g_vu1_mem, 0, 16384);
-    feed({0x01000101, 0x05000003, 0x6C010000, 11, 22, 33, 44,
-          0x05000001, 0x6C010001, 1, 2, 3, 4});
+    feed({0x01000101, 0x05000003, 0x6C010000, 11, 22, 33, 44, 0x05000001, 0x6C010001, 1, 2, 3, 4});
     std::array<std::uint32_t, 4> got{};
     std::memcpy(got.data(), ps2::g_vu1_mem + 16, 16);
     expect(got == std::array<std::uint32_t, 4>{12, 24, 36, 48}, "STMOD 3 did not seed the following offset unpack");
@@ -394,11 +426,14 @@ void clip_flags_arrive_after_four_cycles() {
     constexpr std::uint32_t lower_nop = 0x8000033C, upper_nop = 0x000002FF;
     const auto clip = [](unsigned source) { return (0xEu << 21) | (3u << 16) | (source << 11) | 0x1FFu; };
     const std::array<std::array<std::uint32_t, 2>, 8> program{{
-        {lower_nop, clip(1)}, {lower_nop, clip(2)},
-        {lower_nop, upper_nop}, {lower_nop, upper_nop},
+        {lower_nop, clip(1)},
+        {lower_nop, clip(2)},
+        {lower_nop, upper_nop},
+        {lower_nop, upper_nop},
         {0x38010000, upper_nop}, // FCGET vi1: first vertex's flags
         {0x38020000, upper_nop}, // FCGET vi2: second vertex's flags
-        {lower_nop, upper_nop | 0x40000000u}, {lower_nop, upper_nop},
+        {lower_nop, upper_nop | 0x40000000u},
+        {lower_nop, upper_nop},
     }};
     for (const int unit : {0, 1}) {
         auto &r = ps2::vu::regs(unit);
@@ -427,8 +462,10 @@ std::array<ps2::Reg128, 2> packet(std::uint64_t value) {
 }
 
 class BufferState : public ps2::state::Stream {
-public:
-    explicit BufferState(bool saving, std::vector<std::uint8_t> contents = {}) : Stream(saving), data(std::move(contents)) { set_version(5); }
+  public:
+    explicit BufferState(bool saving, std::vector<std::uint8_t> contents = {}) : Stream(saving), data(std::move(contents)) {
+        set_version(5);
+    }
     void bytes(void *ptr, std::size_t size) override {
         if (saving()) {
             const auto *first = static_cast<const std::uint8_t *>(ptr);
@@ -477,7 +514,8 @@ void path_three_streams_append_and_restore(bool queued) {
         gs::queue::Header header;
         const std::uint8_t *payload;
         while (gs::queue::render().peek(header, payload)) {
-            if (header.type == gs::queue::kGifReset) gif::render_reset();
+            if (header.type == gs::queue::kGifReset)
+                gif::render_reset();
             else {
                 expect(header.type == gs::queue::kGif && header.arg0 == 3 && header.bytes == 32,
                        "Deferred PATH3 queued the wrong packet boundary");
@@ -537,7 +575,7 @@ void path_three_streams_append_and_restore(bool queued) {
     release(1); // Reset must discard the unread suffix as well as its cursor.
 }
 
-}
+} // namespace
 
 int main(int argc, char **argv) {
     try {

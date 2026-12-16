@@ -18,7 +18,10 @@ std::uint32_t reference(const std::uint8_t *data, std::size_t size, std::size_t 
 int main() {
     std::array<std::uint8_t, 144> storage;
     std::uint32_t seed = 0xDEADBEEF;
-    for (auto &value : storage) { seed = seed * 1664525u + 1013904223u; value = seed >> 24; }
+    for (auto &value : storage) {
+        seed = seed * 1664525u + 1013904223u;
+        value = seed >> 24;
+    }
     const auto *data = storage.data() + 1;
     std::uint64_t cases = 0;
     for (std::size_t size = 0; size <= 128; ++size)

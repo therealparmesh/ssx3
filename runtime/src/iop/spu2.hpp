@@ -24,4 +24,4 @@ void dump_voices();
 #endif
 void set_sink(std::function<void(const std::int16_t *samples, std::size_t frames)> sink);
 
-}
+} // namespace ps2::iop::spu2

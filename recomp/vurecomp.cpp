@@ -80,13 +80,34 @@ Upper upper(std::uint32_t hi, bool flags_live) {
     };
     if (funct < 0x3C) {
         switch (funct) {
-        case 0x00: case 0x01: case 0x02: case 0x03: set(Add, Bc, fd, true); break;
-        case 0x04: case 0x05: case 0x06: case 0x07: set(Sub, Bc, fd, true); break;
-        case 0x08: case 0x09: case 0x0A: case 0x0B: set(Madd, Bc, fd, true); break;
-        case 0x0C: case 0x0D: case 0x0E: case 0x0F: set(Msub, Bc, fd, true); break;
-        case 0x10: case 0x11: case 0x12: case 0x13: set(Max, Bc, fd, false); break;
-        case 0x14: case 0x15: case 0x16: case 0x17: set(Min, Bc, fd, false); break;
-        case 0x18: case 0x19: case 0x1A: case 0x1B: set(Mul, Bc, fd, true); break;
+        case 0x00:
+        case 0x01:
+        case 0x02:
+        case 0x03: set(Add, Bc, fd, true); break;
+        case 0x04:
+        case 0x05:
+        case 0x06:
+        case 0x07: set(Sub, Bc, fd, true); break;
+        case 0x08:
+        case 0x09:
+        case 0x0A:
+        case 0x0B: set(Madd, Bc, fd, true); break;
+        case 0x0C:
+        case 0x0D:
+        case 0x0E:
+        case 0x0F: set(Msub, Bc, fd, true); break;
+        case 0x10:
+        case 0x11:
+        case 0x12:
+        case 0x13: set(Max, Bc, fd, false); break;
+        case 0x14:
+        case 0x15:
+        case 0x16:
+        case 0x17: set(Min, Bc, fd, false); break;
+        case 0x18:
+        case 0x19:
+        case 0x1A:
+        case 0x1B: set(Mul, Bc, fd, true); break;
         case 0x1C: set(Mul, Q, fd, true); break;
         case 0x1D: set(Max, I, fd, false); break;
         case 0x1E: set(Mul, I, fd, true); break;
@@ -112,13 +133,40 @@ Upper upper(std::uint32_t hi, bool flags_live) {
     } else {
         const unsigned index = ((hi >> 6) & 31u) * 4u + (funct & 3u);
         switch (index) {
-        case 0x00: case 0x01: case 0x02: case 0x03: set(Add, Bc, kAcc, true); break;
-        case 0x04: case 0x05: case 0x06: case 0x07: set(Sub, Bc, kAcc, true); break;
-        case 0x08: case 0x09: case 0x0A: case 0x0B: set(Madd, Bc, kAcc, true); break;
-        case 0x0C: case 0x0D: case 0x0E: case 0x0F: set(Msub, Bc, kAcc, true); break;
-        case 0x10: case 0x11: case 0x12: case 0x13: set(Itof, Vec, static_cast<int>(ft), false); frac = kFrac[index & 3u]; break;
-        case 0x14: case 0x15: case 0x16: case 0x17: set(Ftoi, Vec, static_cast<int>(ft), false); frac = kFrac[index & 3u]; break;
-        case 0x18: case 0x19: case 0x1A: case 0x1B: set(Mul, Bc, kAcc, true); break;
+        case 0x00:
+        case 0x01:
+        case 0x02:
+        case 0x03: set(Add, Bc, kAcc, true); break;
+        case 0x04:
+        case 0x05:
+        case 0x06:
+        case 0x07: set(Sub, Bc, kAcc, true); break;
+        case 0x08:
+        case 0x09:
+        case 0x0A:
+        case 0x0B: set(Madd, Bc, kAcc, true); break;
+        case 0x0C:
+        case 0x0D:
+        case 0x0E:
+        case 0x0F: set(Msub, Bc, kAcc, true); break;
+        case 0x10:
+        case 0x11:
+        case 0x12:
+        case 0x13:
+            set(Itof, Vec, static_cast<int>(ft), false);
+            frac = kFrac[index & 3u];
+            break;
+        case 0x14:
+        case 0x15:
+        case 0x16:
+        case 0x17:
+            set(Ftoi, Vec, static_cast<int>(ft), false);
+            frac = kFrac[index & 3u];
+            break;
+        case 0x18:
+        case 0x19:
+        case 0x1A:
+        case 0x1B: set(Mul, Bc, kAcc, true); break;
         case 0x1C: set(Mul, Q, kAcc, true); break;
         case 0x1D: set(Abs, Vec, static_cast<int>(ft), false); break;
         case 0x1E: set(Mul, I, kAcc, true); break;
@@ -158,7 +206,8 @@ Upper upper(std::uint32_t hi, bool flags_live) {
         }
     };
     const std::string dst = target == kAcc ? "r.acc" : std::format("r.vf[{}]", target);
-    const bool vector = kind == Add || kind == Sub || kind == Mul || kind == Madd || kind == Msub || kind == Max || kind == Min || kind == Abs || kind == Ftoi || kind == Itof;
+    const bool vector = kind == Add || kind == Sub || kind == Mul || kind == Madd || kind == Msub || kind == Max || kind == Min ||
+                        kind == Abs || kind == Ftoi || kind == Itof;
     const bool arithmetic = kind == Add || kind == Sub || kind == Mul || kind == Madd || kind == Msub;
     if (target != 0) {
         u.target = target;
@@ -215,8 +264,10 @@ Upper upper(std::uint32_t hi, bool flags_live) {
             u.sets_flags = true;
             return u;
         }
-        if (d == 0xF) u.post += std::format("vstore({}, uv); ", dst);
-        else u.post += std::format("vstore({0}, vsel(vload({0}), uv, {1})); ", dst, lane_mask(d));
+        if (d == 0xF)
+            u.post += std::format("vstore({}, uv); ", dst);
+        else
+            u.post += std::format("vstore({0}, vsel(vload({0}), uv, {1})); ", dst, lane_mask(d));
         u.sets_flags = flags;
         if (flags && flags_live) u.post += std::format("flags(r, {}, {}u); fl.set_mac(r.mac, r.status); ", dst, d);
         return u;
@@ -301,7 +352,10 @@ Lower lower(std::uint32_t w, std::uint32_t pc) {
             switch (funct) {
             case 0x30: c = std::format("set_vi(r, {}, r.vi[{}] + r.vi[{}]); ", id, is, it); break;
             case 0x31: c = std::format("set_vi(r, {}, r.vi[{}] - r.vi[{}]); ", id, is, it); break;
-            case 0x32: c = std::format("set_vi(r, {}, r.vi[{}] + {}u); ", it, is, static_cast<std::uint32_t>(static_cast<std::int32_t>(((w >> 6) & 31u) << 27) >> 27)); break;
+            case 0x32:
+                c = std::format("set_vi(r, {}, r.vi[{}] + {}u); ", it, is,
+                                static_cast<std::uint32_t>(static_cast<std::int32_t>(((w >> 6) & 31u) << 27) >> 27));
+                break;
             case 0x34: c = std::format("set_vi(r, {}, r.vi[{}] & r.vi[{}]); ", id, is, it); break;
             case 0x35: c = std::format("set_vi(r, {}, r.vi[{}] | r.vi[{}]); ", id, is, it); break;
             default: l.supported = false; break;
@@ -313,13 +367,16 @@ Lower lower(std::uint32_t w, std::uint32_t pc) {
         switch (index) {
         case 0x30:
             if (ft) l.writes = static_cast<int>(ft);
-            if (ft) for (int i = 0; i < 4; ++i) if (lane(dest, i)) c += std::format("r.vf[{}].w[{}] = r.vf[{}].w[{}]; ", ft, i, fs, i);
+            if (ft)
+                for (int i = 0; i < 4; ++i)
+                    if (lane(dest, i)) c += std::format("r.vf[{}].w[{}] = r.vf[{}].w[{}]; ", ft, i, fs, i);
             break;
         case 0x31:
             if (ft) l.writes = static_cast<int>(ft);
             if (ft) {
                 c = std::format("{{ const Reg128 m = r.vf[{}]; ", fs);
-                for (int i = 0; i < 4; ++i) if (lane(dest, i)) c += std::format("r.vf[{}].w[{}] = m.w[{}]; ", ft, i, (i + 1) & 3);
+                for (int i = 0; i < 4; ++i)
+                    if (lane(dest, i)) c += std::format("r.vf[{}].w[{}] = m.w[{}]; ", ft, i, (i + 1) & 3);
                 c += "} ";
             }
             break;
@@ -343,51 +400,83 @@ Lower lower(std::uint32_t w, std::uint32_t pc) {
             c = std::format("{{ set_vi(r, {}, r.vi[{}] - 1u); std::uint8_t *q = qword(mem, r.vi[{}]); ", it, it, it) +
                 lanes_store(dest, "q", std::format("r.vf[{}]", fs)) + "} ";
             break;
-        case 0x38: c = std::format("{{ const std::uint32_t qb = fl.begin_q(r); vu::div(r, r.vf[{}].w[{}], r.vf[{}].w[{}]); fl.end_q(r, qb, 7u); }} ", fs, fsf, ft, ftf); break;
-        case 0x39: c = std::format("{{ const std::uint32_t qb = fl.begin_q(r); vu::sqrt(r, r.vf[{}].w[{}]); fl.end_q(r, qb, 7u); }} ", ft, ftf); break;
-        case 0x3A: c = std::format("{{ const std::uint32_t qb = fl.begin_q(r); vu::rsqrt(r, r.vf[{}].w[{}], r.vf[{}].w[{}]); fl.end_q(r, qb, 13u); }} ", fs, fsf, ft, ftf); break;
+        case 0x38:
+            c = std::format(
+                "{{ const std::uint32_t qb = fl.begin_q(r); vu::div(r, r.vf[{}].w[{}], r.vf[{}].w[{}]); fl.end_q(r, qb, 7u); }} ", fs, fsf,
+                ft, ftf);
+            break;
+        case 0x39:
+            c = std::format("{{ const std::uint32_t qb = fl.begin_q(r); vu::sqrt(r, r.vf[{}].w[{}]); fl.end_q(r, qb, 7u); }} ", ft, ftf);
+            break;
+        case 0x3A:
+            c = std::format(
+                "{{ const std::uint32_t qb = fl.begin_q(r); vu::rsqrt(r, r.vf[{}].w[{}], r.vf[{}].w[{}]); fl.end_q(r, qb, 13u); }} ", fs,
+                fsf, ft, ftf);
+            break;
         case 0x3B: c = "fl.flush_q(r); "; break;
         case 0x3C: c = std::format("set_vi(r, {}, r.vf[{}].w[{}]); ", it, fs, fsf); break;
         case 0x3D:
             if (ft) l.writes = static_cast<int>(ft);
             if (ft) {
-                c = std::format("{{ const std::uint32_t v = static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int16_t>(r.vi[{}]))); ", is);
-                for (int i = 0; i < 4; ++i) if (lane(dest, i)) c += std::format("r.vf[{}].w[{}] = v; ", ft, i);
+                c = std::format(
+                    "{{ const std::uint32_t v = static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int16_t>(r.vi[{}]))); ",
+                    is);
+                for (int i = 0; i < 4; ++i)
+                    if (lane(dest, i)) c += std::format("r.vf[{}].w[{}] = v; ", ft, i);
                 c += "} ";
             }
             break;
         case 0x3E:
             for (int i = 0; i < 4; ++i)
                 if (lane(dest, i)) {
-                    c = std::format("{{ std::uint16_t v; std::memcpy(&v, qword(mem, r.vi[{}]) + {}, 2); set_vi(r, {}, v); }} ", is, i * 4, it);
+                    c = std::format("{{ std::uint16_t v; std::memcpy(&v, qword(mem, r.vi[{}]) + {}, 2); set_vi(r, {}, v); }} ", is, i * 4,
+                                    it);
                     break;
                 }
             break;
         case 0x3F:
             c = std::format("{{ std::uint8_t *q = qword(mem, r.vi[{}]); const std::uint32_t v = r.vi[{}]; ", is, it);
-            for (int i = 0; i < 4; ++i) if (lane(dest, i)) c += std::format("std::memcpy(q + {}, &v, 4); ", i * 4);
+            for (int i = 0; i < 4; ++i)
+                if (lane(dest, i)) c += std::format("std::memcpy(q + {}, &v, 4); ", i * 4);
             c += "} ";
             break;
         case 0x40:
             if (ft) l.writes = static_cast<int>(ft);
             c = "r.r = vu::rand_next(r.r); ";
-            if (ft) for (int i = 0; i < 4; ++i) if (lane(dest, i)) c += std::format("r.vf[{}].w[{}] = r.r | fp::kOne; ", ft, i);
+            if (ft)
+                for (int i = 0; i < 4; ++i)
+                    if (lane(dest, i)) c += std::format("r.vf[{}].w[{}] = r.r | fp::kOne; ", ft, i);
             break;
         case 0x41:
             if (ft) l.writes = static_cast<int>(ft);
-            if (ft) for (int i = 0; i < 4; ++i) if (lane(dest, i)) c += std::format("r.vf[{}].w[{}] = (r.r & 0x7FFFFFu) | fp::kOne; ", ft, i);
+            if (ft)
+                for (int i = 0; i < 4; ++i)
+                    if (lane(dest, i)) c += std::format("r.vf[{}].w[{}] = (r.r & 0x7FFFFFu) | fp::kOne; ", ft, i);
             break;
         case 0x42: c = std::format("r.r = r.vf[{}].w[{}] & 0x7FFFFFu; ", fs, fsf); break;
         case 0x43: c = std::format("r.r = (r.r ^ r.vf[{}].w[{}]) & 0x7FFFFFu; ", fs, fsf); break;
         case 0x64:
             if (ft) l.writes = static_cast<int>(ft);
-            if (ft) for (int i = 0; i < 4; ++i) if (lane(dest, i)) c += std::format("r.vf[{}].w[{}] = r.p; ", ft, i); break;
+            if (ft)
+                for (int i = 0; i < 4; ++i)
+                    if (lane(dest, i)) c += std::format("r.vf[{}].w[{}] = r.p; ", ft, i);
+            break;
         case 0x68: c = std::format("set_vi(r, {}, vu::top()); ", it); break;
         case 0x69: c = std::format("set_vi(r, {}, vu::itop()); ", it); break;
         case 0x6C: c = std::format("vu::kick(1, r.vi[{}]); ", is); break;
-        case 0x70: case 0x71: case 0x72: case 0x73: case 0x74: case 0x75: case 0x76: case 0x78: case 0x79: case 0x7A: case 0x7C: case 0x7D: case 0x7E:
-            c = std::format("efu(r, {}u, {}u, {}u); ", index, fs, fsf);
-            break;
+        case 0x70:
+        case 0x71:
+        case 0x72:
+        case 0x73:
+        case 0x74:
+        case 0x75:
+        case 0x76:
+        case 0x78:
+        case 0x79:
+        case 0x7A:
+        case 0x7C:
+        case 0x7D:
+        case 0x7E: c = std::format("efu(r, {}u, {}u, {}u); ", index, fs, fsf); break;
         case 0x7B: break;
         default: l.supported = false; break;
         }
@@ -404,18 +493,22 @@ Lower lower(std::uint32_t w, std::uint32_t pc) {
         c += "} ";
         break;
     case 0x01:
-        c = std::format("{{ std::uint8_t *q = qword(mem, r.vi[{}] + {}u); ", it, static_cast<std::uint32_t>(imm11)) + lanes_store(dest, "q", std::format("r.vf[{}]", fs)) + "} ";
+        c = std::format("{{ std::uint8_t *q = qword(mem, r.vi[{}] + {}u); ", it, static_cast<std::uint32_t>(imm11)) +
+            lanes_store(dest, "q", std::format("r.vf[{}]", fs)) + "} ";
         break;
     case 0x04:
         for (int i = 0; i < 4; ++i)
             if (lane(dest, i)) {
-                c = std::format("{{ std::uint16_t v; std::memcpy(&v, qword(mem, r.vi[{}] + {}u) + {}, 2); set_vi(r, {}, v); }} ", is, static_cast<std::uint32_t>(imm11), i * 4, it);
+                c = std::format("{{ std::uint16_t v; std::memcpy(&v, qword(mem, r.vi[{}] + {}u) + {}, 2); set_vi(r, {}, v); }} ", is,
+                                static_cast<std::uint32_t>(imm11), i * 4, it);
                 break;
             }
         break;
     case 0x05:
-        c = std::format("{{ std::uint8_t *q = qword(mem, r.vi[{}] + {}u); const std::uint32_t v = r.vi[{}]; ", is, static_cast<std::uint32_t>(imm11), it);
-        for (int i = 0; i < 4; ++i) if (lane(dest, i)) c += std::format("std::memcpy(q + {}, &v, 4); ", i * 4);
+        c = std::format("{{ std::uint8_t *q = qword(mem, r.vi[{}] + {}u); const std::uint32_t v = r.vi[{}]; ", is,
+                        static_cast<std::uint32_t>(imm11), it);
+        for (int i = 0; i < 4; ++i)
+            if (lane(dest, i)) c += std::format("std::memcpy(q + {}, &v, 4); ", i * 4);
         c += "} ";
         break;
     case 0x08: c = std::format("set_vi(r, {}, r.vi[{}] + {}u); ", it, is, imm15); break;
@@ -424,24 +517,84 @@ Lower lower(std::uint32_t w, std::uint32_t pc) {
     case 0x11: c = std::format("r.clip = {}u; fl.set_clip(r.clip, fl.t - 4u); ", w & 0xFFFFFFu); break;
     case 0x12: c = std::format("set_vi(r, 1, (fl.clip() & {}u) ? 1u : 0u); ", w & 0xFFFFFFu); break;
     case 0x13: c = std::format("set_vi(r, 1, ((fl.clip() | {}u) & 0xFFFFFFu) == 0xFFFFFFu ? 1u : 0u); ", w & 0xFFFFFFu); break;
-    case 0x14: c = std::format("set_vi(r, {}, (fl.status() & 0xFFFu) == {}u ? 1u : 0u); ", it, imm12); l.reads_flags = l.reads_status = true; break;
-    case 0x15: c = std::format("r.status = (fl.status() & 0x3Fu) | ({}u & 0xFC0u); fl.force_mac(r.mac, r.status); ", imm12); l.reads_flags = l.reads_status = true; break;
-    case 0x16: c = std::format("set_vi(r, {}, fl.status() & {}u); ", it, imm12); l.reads_flags = l.reads_status = true; break;
-    case 0x17: c = std::format("set_vi(r, {}, ((fl.status() | {}u) & 0xFFFu) == 0xFFFu ? 1u : 0u); ", it, imm12); l.reads_flags = l.reads_status = true; break;
-    case 0x18: c = std::format("set_vi(r, {}, (fl.mac() & 0xFFFFu) == r.vi[{}] ? 1u : 0u); ", it, is); l.reads_flags = true; break;
-    case 0x1A: c = std::format("set_vi(r, {}, fl.mac() & r.vi[{}]); ", it, is); l.reads_flags = true; break;
-    case 0x1B: c = std::format("set_vi(r, {}, ((fl.mac() | r.vi[{}]) & 0xFFFFu) == 0xFFFFu ? 1u : 0u); ", it, is); l.reads_flags = true; break;
+    case 0x14:
+        c = std::format("set_vi(r, {}, (fl.status() & 0xFFFu) == {}u ? 1u : 0u); ", it, imm12);
+        l.reads_flags = l.reads_status = true;
+        break;
+    case 0x15:
+        c = std::format("r.status = (fl.status() & 0x3Fu) | ({}u & 0xFC0u); fl.force_mac(r.mac, r.status); ", imm12);
+        l.reads_flags = l.reads_status = true;
+        break;
+    case 0x16:
+        c = std::format("set_vi(r, {}, fl.status() & {}u); ", it, imm12);
+        l.reads_flags = l.reads_status = true;
+        break;
+    case 0x17:
+        c = std::format("set_vi(r, {}, ((fl.status() | {}u) & 0xFFFu) == 0xFFFu ? 1u : 0u); ", it, imm12);
+        l.reads_flags = l.reads_status = true;
+        break;
+    case 0x18:
+        c = std::format("set_vi(r, {}, (fl.mac() & 0xFFFFu) == r.vi[{}] ? 1u : 0u); ", it, is);
+        l.reads_flags = true;
+        break;
+    case 0x1A:
+        c = std::format("set_vi(r, {}, fl.mac() & r.vi[{}]); ", it, is);
+        l.reads_flags = true;
+        break;
+    case 0x1B:
+        c = std::format("set_vi(r, {}, ((fl.mac() | r.vi[{}]) & 0xFFFFu) == 0xFFFFu ? 1u : 0u); ", it, is);
+        l.reads_flags = true;
+        break;
     case 0x1C: c = std::format("set_vi(r, {}, fl.clip() & 0xFFFu); ", it); break;
-    case 0x20: c = "pend = true; "; l.branch = true; l.target = target; break;
-    case 0x21: c = std::format("set_vi(r, {}, {}u); pend = true; ", it, (pc + 16u) / 8u); l.branch = true; l.target = target; break;
-    case 0x24: c = std::format("jpc = (static_cast<std::uint32_t>(r.vi[{}]) * 8u) & {}u; pendj = true; ", is, kMask); l.jump = true; break;
-    case 0x25: c = std::format("jpc = (static_cast<std::uint32_t>(r.vi[{}]) * 8u) & {}u; set_vi(r, {}, {}u); pendj = true; ", is, kMask, it, (pc + 16u) / 8u); l.jump = true; break;
-    case 0x28: c = std::format("pend = r.vi[{}] == r.vi[{}]; ", is, it); l.branch = true; l.target = target; break;
-    case 0x29: c = std::format("pend = r.vi[{}] != r.vi[{}]; ", is, it); l.branch = true; l.target = target; break;
-    case 0x2C: c = std::format("pend = static_cast<std::int16_t>(r.vi[{}]) < 0; ", is); l.branch = true; l.target = target; break;
-    case 0x2D: c = std::format("pend = static_cast<std::int16_t>(r.vi[{}]) > 0; ", is); l.branch = true; l.target = target; break;
-    case 0x2E: c = std::format("pend = static_cast<std::int16_t>(r.vi[{}]) <= 0; ", is); l.branch = true; l.target = target; break;
-    case 0x2F: c = std::format("pend = static_cast<std::int16_t>(r.vi[{}]) >= 0; ", is); l.branch = true; l.target = target; break;
+    case 0x20:
+        c = "pend = true; ";
+        l.branch = true;
+        l.target = target;
+        break;
+    case 0x21:
+        c = std::format("set_vi(r, {}, {}u); pend = true; ", it, (pc + 16u) / 8u);
+        l.branch = true;
+        l.target = target;
+        break;
+    case 0x24:
+        c = std::format("jpc = (static_cast<std::uint32_t>(r.vi[{}]) * 8u) & {}u; pendj = true; ", is, kMask);
+        l.jump = true;
+        break;
+    case 0x25:
+        c = std::format("jpc = (static_cast<std::uint32_t>(r.vi[{}]) * 8u) & {}u; set_vi(r, {}, {}u); pendj = true; ", is, kMask, it,
+                        (pc + 16u) / 8u);
+        l.jump = true;
+        break;
+    case 0x28:
+        c = std::format("pend = r.vi[{}] == r.vi[{}]; ", is, it);
+        l.branch = true;
+        l.target = target;
+        break;
+    case 0x29:
+        c = std::format("pend = r.vi[{}] != r.vi[{}]; ", is, it);
+        l.branch = true;
+        l.target = target;
+        break;
+    case 0x2C:
+        c = std::format("pend = static_cast<std::int16_t>(r.vi[{}]) < 0; ", is);
+        l.branch = true;
+        l.target = target;
+        break;
+    case 0x2D:
+        c = std::format("pend = static_cast<std::int16_t>(r.vi[{}]) > 0; ", is);
+        l.branch = true;
+        l.target = target;
+        break;
+    case 0x2E:
+        c = std::format("pend = static_cast<std::int16_t>(r.vi[{}]) <= 0; ", is);
+        l.branch = true;
+        l.target = target;
+        break;
+    case 0x2F:
+        c = std::format("pend = static_cast<std::int16_t>(r.vi[{}]) >= 0; ", is);
+        l.branch = true;
+        l.target = target;
+        break;
     default: l.supported = false; break;
     }
     return l;
@@ -485,14 +638,21 @@ int vi_written(const std::string &code) {
 std::string generate(const Program &p, std::string &name, bool vu0 = false) {
     const std::uint32_t mask = vu0 ? 4095u : kMask;
     bool image_flags = false;
-    if (vu0) for (std::uint32_t pc = 0; pc <= mask; pc += 8) {
-        const auto lo = word(p.code, pc), hi = word(p.code, pc + 4);
-        if (hi & 0x80000000u) continue;
-        switch (lo >> 25) {
-        case 0x14: case 0x15: case 0x16: case 0x17: case 0x18: case 0x1A: case 0x1B: image_flags = true; break;
-        default: break;
+    if (vu0)
+        for (std::uint32_t pc = 0; pc <= mask; pc += 8) {
+            const auto lo = word(p.code, pc), hi = word(p.code, pc + 4);
+            if (hi & 0x80000000u) continue;
+            switch (lo >> 25) {
+            case 0x14:
+            case 0x15:
+            case 0x16:
+            case 0x17:
+            case 0x18:
+            case 0x1A:
+            case 0x1B: image_flags = true; break;
+            default: break;
+            }
         }
-    }
     const std::vector<std::uint32_t> pcs = ps2::vu::reachable(p.code.data(), mask, p.entry);
     std::set<std::uint32_t> in(pcs.begin(), pcs.end());
     std::map<std::uint32_t, Lower> lowers;
@@ -502,7 +662,8 @@ std::string generate(const Program &p, std::string &name, bool vu0 = false) {
         Lower l;
         if (!(hi & 0x80000000u)) l = lower(lo, pc);
         for (const std::uint32_t latency : {7u, 13u})
-            replace_all(l.code, std::format("fl.end_q(r, qb, {}u)", latency), std::format("fl.end_q(r, qb, {}u)", ps2::vu::q_delay(p.code.data(), mask, pc, latency)));
+            replace_all(l.code, std::format("fl.end_q(r, qb, {}u)", latency),
+                        std::format("fl.end_q(r, qb, {}u)", ps2::vu::q_delay(p.code.data(), mask, pc, latency)));
         any_status = any_status || l.reads_status;
         any_flags = any_flags || l.reads_flags;
         any_q = any_q || l.code.find("fl.end_q(") != std::string::npos;
@@ -526,7 +687,8 @@ std::string generate(const Program &p, std::string &name, bool vu0 = false) {
         for (auto it = pcs.rbegin(); it != pcs.rend(); ++it) {
             const std::uint32_t pc = *it;
             bool out = false;
-            for (std::int64_t s : successors(pc)) out = out || s < 0 || !in.count(static_cast<std::uint32_t>(s)) || live_in[static_cast<std::uint32_t>(s)];
+            for (std::int64_t s : successors(pc))
+                out = out || s < 0 || !in.count(static_cast<std::uint32_t>(s)) || live_in[static_cast<std::uint32_t>(s)];
             const std::uint32_t hi = word(p.code, pc + 4);
             bool reader_near = false;
             for (std::uint32_t k = 1; k <= 3; ++k) {
@@ -557,8 +719,10 @@ std::string generate(const Program &p, std::string &name, bool vu0 = false) {
         if (!lowers[pc].branch) continue;
         const std::uint32_t lo = word(p.code, pc), op = lo >> 25, it = (lo >> 16) & 15u, is = (lo >> 11) & 15u;
         std::uint32_t reads = 0;
-        if (op == 0x28 || op == 0x29) reads = (1u << is) | (1u << it);
-        else if (op >= 0x2C && op <= 0x2F) reads = 1u << is;
+        if (op == 0x28 || op == 0x29)
+            reads = (1u << is) | (1u << it);
+        else if (op >= 0x2C && op <= 0x2F)
+            reads = 1u << is;
         reads &= ~1u;
         bool hit = false;
         for (std::uint32_t q : preds[pc]) hit = hit || (def[q] > 0 && ((reads >> def[q]) & 1u));
@@ -574,15 +738,18 @@ std::string generate(const Program &p, std::string &name, bool vu0 = false) {
     for (std::uint32_t pc : pcs)
         for (int reg : upper(word(p.code, pc + 4), true).shadow_reads) shadowed.insert(reg);
     name = std::format("vu{}_{:016X}", vu0 ? 0 : 1, p.key);
-    std::string o = std::format("void {}(Vu0Regs &r, std::uint8_t *mem) {{\n    if (!mem) return; // compilation warm-up, before any guest state access\n    FlagPipe fl;\n    fl.start(r);\n    bool pend = false, pendj = false, ending = false;\n    std::uint32_t jpc = 0;\n    (void)pend;\n    (void)pendj;\n    (void)ending;\n    (void)jpc;\n",
-                                name);
-    if (!delay.empty()) o += "    std::uint16_t bk = 0, next_bk = 0;\n    unsigned bi = 0;\n    (void)bk;\n    (void)next_bk;\n    (void)bi;\n";
+    std::string o = std::format(
+        "void {}(Vu0Regs &r, std::uint8_t *mem) {{\n    if (!mem) return; // compilation warm-up, before any guest state access\n    FlagPipe fl;\n    fl.start(r);\n    bool pend = false, pendj = false, ending = false;\n    std::uint32_t jpc = 0;\n    (void)pend;\n    (void)pendj;\n    (void)ending;\n    (void)jpc;\n",
+        name);
+    if (!delay.empty())
+        o += "    std::uint16_t bk = 0, next_bk = 0;\n    unsigned bi = 0;\n    (void)bk;\n    (void)next_bk;\n    (void)bi;\n";
     for (int reg : shadowed) o += std::format("    v4u {} = vfix(vload({}));\n", shadow(reg), raw(reg));
     o += std::format("    goto {};\n", label(p.entry & mask));
     for (std::uint32_t pc : pcs) {
         const std::uint32_t lo = word(p.code, pc), hi = word(p.code, pc + 4);
         bool out_live = false;
-        for (std::int64_t s : successors(pc)) out_live = out_live || s < 0 || !in.count(static_cast<std::uint32_t>(s)) || live_in[static_cast<std::uint32_t>(s)];
+        for (std::int64_t s : successors(pc))
+            out_live = out_live || s < 0 || !in.count(static_cast<std::uint32_t>(s)) || live_in[static_cast<std::uint32_t>(s)];
         const Upper u = upper(hi, vu0 ? image_flags : (any_status ? true : (any_flags && out_live)));
         const Lower &l = lowers[pc];
         std::string body;
@@ -591,29 +758,40 @@ std::string generate(const Program &p, std::string &name, bool vu0 = false) {
         std::string lcode = l.code;
         if (const auto d = delay.find(pc); d != delay.end()) {
             for (int reg = 1; reg < 16; ++reg) {
-                if (d->second == 2) replace_all(lcode, std::format("r.vi[{}]", reg), std::format("(bi == {} ? bk : r.vi[{}])", reg, reg));
-                else if (reg == def[(pc - 8u) & mask]) replace_all(lcode, std::format("r.vi[{}]", reg), "bk");
+                if (d->second == 2)
+                    replace_all(lcode, std::format("r.vi[{}]", reg), std::format("(bi == {} ? bk : r.vi[{}])", reg, reg));
+                else if (reg == def[(pc - 8u) & mask])
+                    replace_all(lcode, std::format("r.vi[{}]", reg), "bk");
             }
         }
-        if (hi & 0x80000000u) body += std::format("r.i = {}u; ", lo);
-        else if (!l.supported) body += std::format("vu::interpret({}, {}u); return; ", vu0 ? 0 : 1, pc);
-        else body += lcode;
+        if (hi & 0x80000000u)
+            body += std::format("r.i = {}u; ", lo);
+        else if (!l.supported)
+            body += std::format("vu::interpret({}, {}u); return; ", vu0 ? 0 : 1, pc);
+        else
+            body += lcode;
         if (keep_bk.count(pc)) body += "bk = next_bk; ";
         if (set_bi.count(pc)) body += std::format("bi = {}u; ", std::max(def[pc], 0));
         body += u.post;
         o += std::format("{}: {{ ++fl.t; ", label(pc));
         if (any_q && ps2::vu::reads_q(hi)) {
             const ps2::vu::QRead kind = ps2::vu::q_read_kind(p.code.data(), mask, pc);
-            if (kind == ps2::vu::kQNew) o += "fl.flush_q(r); ";
-            else if (kind == ps2::vu::kQDynamic) o += "fl.sync_q(r); ";
+            if (kind == ps2::vu::kQNew)
+                o += "fl.flush_q(r); ";
+            else if (kind == ps2::vu::kQDynamic)
+                o += "fl.sync_q(r); ";
         }
         o += body;
         const int lower_write = (hi & 0x80000000u) || !l.supported ? -1 : l.writes;
-        if (lower_write >= 0 && shadowed.count(lower_write)) o += std::format("{} = vfix(vload({})); ", shadow(lower_write), raw(lower_write));
+        if (lower_write >= 0 && shadowed.count(lower_write))
+            o += std::format("{} = vfix(vload({})); ", shadow(lower_write), raw(lower_write));
         if (u.target >= 0 && u.target != lower_write && shadowed.count(u.target)) {
-            if (!u.normalized) o += std::format("{} = vfix(vload({})); ", shadow(u.target), raw(u.target));
-            else if (u.mask == 0xF) o += std::format("{} = uv; ", shadow(u.target));
-            else o += std::format("{0} = vsel({0}, uv, {1}); ", shadow(u.target), lane_mask(u.mask));
+            if (!u.normalized)
+                o += std::format("{} = vfix(vload({})); ", shadow(u.target), raw(u.target));
+            else if (u.mask == 0xF)
+                o += std::format("{} = uv; ", shadow(u.target));
+            else
+                o += std::format("{0} = vsel({0}, uv, {1}); ", shadow(u.target), lane_mask(u.mask));
         }
         if (hi & 0x40000000u) o += "ending = true; ";
         o += "}\n";
@@ -623,7 +801,9 @@ std::string generate(const Program &p, std::string &name, bool vu0 = false) {
             const std::uint32_t phi = word(p.code, prev + 4);
             if (phi & 0x40000000u) {
                 const std::string after = std::format("{}u", (pc + 8u) & mask);
-                const std::string tpc = pl.branch ? std::format("pend ? {}u : {}", pl.target & mask, after) : pl.jump ? "pendj ? jpc : " + after : after;
+                const std::string tpc = pl.branch ? std::format("pend ? {}u : {}", pl.target & mask, after)
+                                        : pl.jump ? "pendj ? jpc : " + after
+                                                  : after;
                 o += std::format("    if (ending) {{ r.tpc = {}; return; }}\n", tpc);
             }
             if (pl.branch) o += std::format("    if (pend) {{ pend = false; goto {}; }}\n", label(pl.target));
@@ -639,7 +819,6 @@ std::string generate(const Program &p, std::string &name, bool vu0 = false) {
     }
     return local_vi(o);
 }
-
 
 // Branches, Q operations, memory and hardware callbacks stay in the existing
 // interpreter. This subset can finish without escaping or resetting pipelines.
@@ -660,8 +839,7 @@ bool vu0_straightline(const Program &p) {
         if (!(hi & 0x80000000u)) {
             const unsigned major = lo >> 25, lf = lo & 63u;
             const unsigned op = ((lo >> 6) & 31u) * 4u + (lf & 3u);
-            const bool integer = major == 0x40 && lf < 0x3C &&
-                (lf == 0x30 || lf == 0x31 || lf == 0x32 || lf == 0x34 || lf == 0x35);
+            const bool integer = major == 0x40 && lf < 0x3C && (lf == 0x30 || lf == 0x31 || lf == 0x32 || lf == 0x34 || lf == 0x35);
             const bool move = major == 0x40 && lf >= 0x3C && (op == 0x30 || op == 0x31);
             if (!(integer || move || major == 0x08 || major == 0x09 || major == 0x1C)) return false;
             const auto l = lower(lo, pc);
@@ -678,7 +856,8 @@ void generate_vu0(const fs::path &input, const fs::path &output) {
     std::vector<Program> programs;
     for (const auto &e : fs::directory_iterator(input)) {
         if (e.path().extension() != ".bin") continue;
-        unsigned long long key = 0; unsigned entry = 0;
+        unsigned long long key = 0;
+        unsigned entry = 0;
         if (std::sscanf(e.path().stem().string().c_str(), "%llx_%x", &key, &entry) != 2) continue;
         Program p{key, entry, std::vector<std::uint8_t>(4096)};
         std::ifstream f(e.path(), std::ios::binary);
@@ -690,24 +869,28 @@ void generate_vu0(const fs::path &input, const fs::path &output) {
         programs.push_back(std::move(p));
     }
     std::sort(programs.begin(), programs.end(), [](const Program &a, const Program &b) { return a.key < b.key; });
-    std::string text = "#include \"ps2/vu_ops.hpp\"\n#include \"ps2/warmup.hpp\"\nnamespace gen {\nusing namespace ps2;using namespace ps2::vuops;\n";
+    std::string text =
+        "#include \"ps2/vu_ops.hpp\"\n#include \"ps2/warmup.hpp\"\nnamespace gen {\nusing namespace ps2;using namespace ps2::vuops;\n";
     std::vector<std::string> names;
     for (std::size_t i = 0; i < programs.size(); ++i) {
-        std::string name; text += generate(programs[i], name, true); names.push_back(name);
+        std::string name;
+        text += generate(programs[i], name, true);
+        names.push_back(name);
         text += std::format("alignas(16) const std::uint8_t vu0_image_{}[4096] = {{", i);
         for (auto byte : programs[i].code) text += std::format("{},", byte);
         text += "};\n";
     }
-    text += "}\nnamespace ps2::vu {\nbool try_generated_vu0(Vu0Regs &r,std::uint8_t *mem,const std::uint8_t *code,std::uint32_t address){\n";
+    text +=
+        "}\nnamespace ps2::vu {\nbool try_generated_vu0(Vu0Regs &r,std::uint8_t *mem,const std::uint8_t *code,std::uint32_t address){\n";
     if (!programs.empty()) {
         text += "if(";
-        for (std::size_t i = 0; i < programs.size(); ++i)
-            text += std::format("{}address!={}u", i ? "&&" : "", programs[i].entry);
+        for (std::size_t i = 0; i < programs.size(); ++i) text += std::format("{}address!={}u", i ? "&&" : "", programs[i].entry);
         text += ")return false;\n";
     }
     text += "if(r.vi[0]||r.vf[0].d[0]||r.vf[0].w[2]||r.vf[0].w[3]!=fp::kOne)return false;\n";
     for (std::size_t i = 0; i < programs.size(); ++i)
-        text += std::format("if(address=={}u && vu0_code_matches(code,gen::vu0_image_{})){{gen::{}(r,mem);return true;}}\n", programs[i].entry, i, names[i]);
+        text += std::format("if(address=={}u && vu0_code_matches(code,gen::vu0_image_{})){{gen::{}(r,mem);return true;}}\n",
+                            programs[i].entry, i, names[i]);
     text += "return false;\n}\n}\nnamespace gen {\nvoid warm_vu0(){ps2::Vu0Regs r{};\n";
     for (const auto &name : names) text += std::format("{}(r,nullptr);\n", name);
     text += "}\n}\nvoid register_generated_vu0(){ps2::register_code_warmup(gen::warm_vu0); }\n";
@@ -715,7 +898,7 @@ void generate_vu0(const fs::path &input, const fs::path &output) {
     std::printf("%zu straight-line VU0 programs\n", programs.size());
 }
 
-}
+} // namespace
 
 int main(int argc, char **argv) {
     if (!(argc == 3 || (argc == 5 && std::strcmp(argv[3], "--vu0-straightline") == 0))) {
@@ -752,7 +935,8 @@ int main(int argc, char **argv) {
             if (op == 0x08 && ((lo >> 11) & 15u) == 0) targets.insert(((((lo >> 10) & 0x7800u) | (lo & 0x7FFu)) * 8u) & kMask);
         }
         for (std::uint32_t target : targets) {
-            const std::uint64_t key = ps2::vu::program_key(programs[i].code.data(), ps2::vu::reachable(programs[i].code.data(), kMask, target), target);
+            const std::uint64_t key =
+                ps2::vu::program_key(programs[i].code.data(), ps2::vu::reachable(programs[i].code.data(), kMask, target), target);
             if (keys.insert(key).second) programs.push_back(Program{key, target, programs[i].code});
         }
     }
@@ -788,7 +972,8 @@ int main(int argc, char **argv) {
     }
     table += "void register_generated_vu() { ";
     if (argc == 5) table += "register_generated_vu0(); ";
-    table += std::format("ps2::vu::register_programs(gen::kVuPrograms, {}u); ps2::register_code_warmup(gen::warm_vu); }}\n", programs.size());
+    table +=
+        std::format("ps2::vu::register_programs(gen::kVuPrograms, {}u); ps2::register_code_warmup(gen::warm_vu); }}\n", programs.size());
     std::ofstream(out_dir / "vu1_table.cpp") << table;
     std::printf("%zu VU1 programs, %zu of them jump targets\n", programs.size(), programs.size() - recorded);
     return 0;

@@ -52,7 +52,18 @@ inline std::uint32_t lower_major(std::uint32_t lo) { return lo >> 25; }
 // Flag reads bypass the one-instruction VI delay seen by branch operands.
 inline bool branch_delay_exempt(std::uint32_t lo) {
     switch (lower_major(lo)) {
-    case 0x10: case 0x12: case 0x13: case 0x14: case 0x16: case 0x17: case 0x18: case 0x1A: case 0x1B: case 0x1C: case 0x21: case 0x25: return true;
+    case 0x10:
+    case 0x12:
+    case 0x13:
+    case 0x14:
+    case 0x16:
+    case 0x17:
+    case 0x18:
+    case 0x1A:
+    case 0x1B:
+    case 0x1C:
+    case 0x21:
+    case 0x25: return true;
     default: return false;
     }
 }
@@ -120,7 +131,8 @@ struct VfUse {
 
 inline VfUse vf_use(std::uint32_t lo, std::uint32_t hi) {
     VfUse u;
-    const unsigned dest = (hi >> 21) & 15u, ft = (hi >> 16) & 31u, fs = (hi >> 11) & 31u, fd = (hi >> 6) & 31u, bc = 8u >> (hi & 3u), funct = hi & 63u;
+    const unsigned dest = (hi >> 21) & 15u, ft = (hi >> 16) & 31u, fs = (hi >> 11) & 31u, fd = (hi >> 6) & 31u, bc = 8u >> (hi & 3u),
+                   funct = hi & 63u;
     if (funct < 0x3C) {
         if (funct < 0x1C) {
             u.read(fs, dest);
@@ -157,9 +169,12 @@ inline VfUse vf_use(std::uint32_t lo, std::uint32_t hi) {
         }
     }
     if (hi & 0x80000000u) return u;
-    const unsigned ldest = (lo >> 21) & 15u, lft = (lo >> 16) & 31u, lfs = (lo >> 11) & 31u, fsf = 8u >> ((lo >> 21) & 3u), ftf = 8u >> ((lo >> 23) & 3u);
+    const unsigned ldest = (lo >> 21) & 15u, lft = (lo >> 16) & 31u, lfs = (lo >> 11) & 31u, fsf = 8u >> ((lo >> 21) & 3u),
+                   ftf = 8u >> ((lo >> 23) & 3u);
     const unsigned it = (lo >> 16) & 15u, is = (lo >> 11) & 15u, major = lower_major(lo);
-    if (major == 0x00 || major == 0x08 || major == 0x09 || major == 0x18 || major == 0x1A || major == 0x1B || major == 0x24 || major == 0x25 || (major >= 0x2C && major <= 0x2F)) u.read_vi(is);
+    if (major == 0x00 || major == 0x08 || major == 0x09 || major == 0x18 || major == 0x1A || major == 0x1B || major == 0x24 ||
+        major == 0x25 || (major >= 0x2C && major <= 0x2F))
+        u.read_vi(is);
     if (major == 0x01) u.read_vi(it);
     if (major == 0x04 || major == 0x05 || major == 0x28 || major == 0x29) u.read_vi(is);
     if (major == 0x05 || major == 0x28 || major == 0x29) u.read_vi(it);
@@ -175,19 +190,41 @@ inline VfUse vf_use(std::uint32_t lo, std::uint32_t hi) {
         if (index == 0x35 || index == 0x37 || index == 0x3F) u.read_vi(it);
         if (index == 0x3E) u.vi_load = it;
     }
-    if (major == 0x00) u.write(lft, ldest);
-    else if (major == 0x01) u.read(lfs, ldest);
+    if (major == 0x00)
+        u.write(lft, ldest);
+    else if (major == 0x01)
+        u.read(lfs, ldest);
     else if (major == 0x40 && (lo & 0x3Cu) == 0x3Cu) {
         const unsigned index = ((lo >> 6) & 31u) * 4u + (lo & 3u);
         switch (index) {
-        case 0x30: u.read(lfs, ldest); u.write(lft, ldest); break;
-        case 0x31: u.read(lfs, ((ldest >> 1) | (ldest << 3)) & 15u); u.write(lft, ldest); break;
-        case 0x34: case 0x36: case 0x3D: case 0x40: case 0x41: case 0x64: u.write(lft, ldest); break;
-        case 0x35: case 0x37: u.read(lfs, ldest); break;
-        case 0x38: case 0x3A: u.read(lfs, fsf); u.read(lft, ftf); break;
+        case 0x30:
+            u.read(lfs, ldest);
+            u.write(lft, ldest);
+            break;
+        case 0x31:
+            u.read(lfs, ((ldest >> 1) | (ldest << 3)) & 15u);
+            u.write(lft, ldest);
+            break;
+        case 0x34:
+        case 0x36:
+        case 0x3D:
+        case 0x40:
+        case 0x41:
+        case 0x64: u.write(lft, ldest); break;
+        case 0x35:
+        case 0x37: u.read(lfs, ldest); break;
+        case 0x38:
+        case 0x3A:
+            u.read(lfs, fsf);
+            u.read(lft, ftf);
+            break;
         case 0x39: u.read(lft, ftf); break;
-        case 0x3C: case 0x42: case 0x43: u.read(lfs, fsf); break;
-        default: if (index >= 0x70) u.read(lfs, 0xF); break;
+        case 0x3C:
+        case 0x42:
+        case 0x43: u.read(lfs, fsf); break;
+        default:
+            if (index >= 0x70) u.read(lfs, 0xF);
+            break;
         }
     }
     return u;
@@ -219,8 +256,10 @@ inline std::uint32_t q_delay(const std::uint8_t *code, std::uint32_t mask, std::
         std::memcpy(&hi, code + at + 4, 4);
         const VfUse u = vf_use(lo, hi);
         cycle = issue(u, cycle + 1u, ready, vi_ready);
-        if (k == 0) issued = cycle;
-        else if (k > 0 && cycle >= issued + latency) return static_cast<std::uint32_t>(k);
+        if (k == 0)
+            issued = cycle;
+        else if (k > 0 && cycle >= issued + latency)
+            return static_cast<std::uint32_t>(k);
         retire(u, cycle, ready, vi_ready);
     }
     return latency;
@@ -337,14 +376,16 @@ inline std::uint64_t program_key(const std::uint8_t *code, const std::vector<std
     return h;
 }
 
-}
+} // namespace ps2::vu
 
 namespace ps2::vuops {
 
 PS2_VU_INLINE float fin(std::uint32_t x) {
     const std::uint32_t e = x & 0x7F800000u;
-    if (!e) x &= 0x80000000u;
-    else if (e == 0x7F800000u) x = (x & 0x80000000u) | 0x7F7FFFFFu;
+    if (!e)
+        x &= 0x80000000u;
+    else if (e == 0x7F800000u)
+        x = (x & 0x80000000u) | 0x7F7FFFFFu;
     float f;
     std::memcpy(&f, &x, 4);
     return f;
@@ -569,7 +610,10 @@ PS2_VU_INLINE float u2f(std::uint32_t v) {
 
 inline void efu(Vu0Regs &r, unsigned index, unsigned fs, unsigned fsf) {
     switch (index) {
-    case 0x70: case 0x71: case 0x72: case 0x73: {
+    case 0x70:
+    case 0x71:
+    case 0x72:
+    case 0x73: {
         const float x = u2f(r.vf[fs].w[0]), y = u2f(r.vf[fs].w[1]), z = u2f(r.vf[fs].w[2]);
         const float sum = x * x + y * y + z * z;
         float p = sum;
@@ -583,8 +627,16 @@ inline void efu(Vu0Regs &r, unsigned index, unsigned fs, unsigned fsf) {
     case 0x75: r.p = f2u(std::atan2(u2f(r.vf[fs].w[2]), u2f(r.vf[fs].w[0]))); break;
     case 0x76: r.p = f2u(u2f(r.vf[fs].w[0]) + u2f(r.vf[fs].w[1]) + u2f(r.vf[fs].w[2]) + u2f(r.vf[fs].w[3])); break;
     case 0x78: r.p = f2u(std::sqrt(std::fabs(u2f(r.vf[fs].w[fsf])))); break;
-    case 0x79: { const float v = std::sqrt(std::fabs(u2f(r.vf[fs].w[fsf]))); r.p = f2u(v != 0.0f ? 1.0f / v : 3.4e38f); break; }
-    case 0x7A: { const float v = u2f(r.vf[fs].w[fsf]); r.p = f2u(v != 0.0f ? 1.0f / v : 3.4e38f); break; }
+    case 0x79: {
+        const float v = std::sqrt(std::fabs(u2f(r.vf[fs].w[fsf])));
+        r.p = f2u(v != 0.0f ? 1.0f / v : 3.4e38f);
+        break;
+    }
+    case 0x7A: {
+        const float v = u2f(r.vf[fs].w[fsf]);
+        r.p = f2u(v != 0.0f ? 1.0f / v : 3.4e38f);
+        break;
+    }
     case 0x7C: r.p = f2u(std::sin(u2f(r.vf[fs].w[fsf]))); break;
     case 0x7D: r.p = f2u(std::atan(u2f(r.vf[fs].w[fsf]))); break;
     case 0x7E: r.p = f2u(std::exp(-u2f(r.vf[fs].w[fsf]))); break;
@@ -592,4 +644,4 @@ inline void efu(Vu0Regs &r, unsigned index, unsigned fs, unsigned fsf) {
     }
 }
 
-}
+} // namespace ps2::vuops

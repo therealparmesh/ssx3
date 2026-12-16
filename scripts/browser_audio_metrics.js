@@ -1,12 +1,22 @@
-(function(root) {
+(function (root) {
   function instrumentAudioWorklet(source) {
-    const constructor='this.left = 0;';
-    const registration="registerProcessor('ps2-output', Output);";
-    if(source.split(constructor).length!==2 || source.split(registration).length!==2 || source.includes('this.qa ='))
+    const constructor = 'this.left = 0;';
+    const registration = "registerProcessor('ps2-output', Output);";
+    if (
+      source.split(constructor).length !== 2 ||
+      source.split(registration).length !== 2 ||
+      source.includes('this.qa =')
+    )
       throw new Error('Audio metrics require the uninstrumented production worklet');
-    return source.replace(constructor,
-      'this.qa = new Int32Array(options.processorOptions.qaBuffer,0,16); this.stats = new Float64Array(options.processorOptions.qaBuffer,128,8); '+constructor)
-      .replace(registration,`
+    return source
+      .replace(
+        constructor,
+        'this.qa = new Int32Array(options.processorOptions.qaBuffer,0,16); this.stats = new Float64Array(options.processorOptions.qaBuffer,128,8); ' +
+          constructor
+      )
+      .replace(
+        registration,
+        `
         const original = Output.prototype.process;
         Output.prototype.process = function(inputs,outputs) {
           if(Atomics.load(this.qa,0)!==1)return original.call(this,inputs,outputs);
@@ -34,8 +44,9 @@
           }
           return result;
         };
-        ${registration}`);
+        ${registration}`
+      );
   }
-  if(typeof module==='object'&&module.exports)module.exports={instrumentAudioWorklet};
-  else root.ssx3InstrumentAudioWorklet=instrumentAudioWorklet;
+  if (typeof module === 'object' && module.exports) module.exports = { instrumentAudioWorklet };
+  else root.ssx3InstrumentAudioWorklet = instrumentAudioWorklet;
 })(globalThis);

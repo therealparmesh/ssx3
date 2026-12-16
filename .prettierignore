@@ -1,0 +1,5 @@
+# Emscripten substitutes preprocessor directives and JavaScript expressions here.
+web/jspi-lifecycle.js
+# Emscripten HTML templates contain code-generation markers.
+web/shell.html
+tests/gpu_probe_shell.html

@@ -5,34 +5,84 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../web/game-runtime-worker.js'), 'utf8');
-async function exercise(userAgent, splitPresenter, expected, failProducer = false, assetUrls, failDownload = false) {
-  let initialize, methods, producerUrl, installs = 0, closes = 0, fatals = 0, terminated = 0;
-  let imported = false, firstPoll, poll, delay;
+async function exercise(
+  userAgent,
+  splitPresenter,
+  expected,
+  failProducer = false,
+  assetUrls,
+  failDownload = false
+) {
+  let initialize,
+    methods,
+    producerUrl,
+    installs = 0,
+    closes = 0,
+    fatals = 0,
+    terminated = 0;
+  let imported = false,
+    firstPoll,
+    poll,
+    delay;
   const snapshots = [];
   const firefoxPresenter = splitPresenter && /Firefox\//.test(userAgent);
   const scope = {
     navigator: userAgent === undefined ? undefined : { userAgent },
-    ENV: {}, URL, Float64Array, Response, WebAssembly, OffscreenCanvas: class {},
-    GL: { offscreenCanvases: {} }, wasmMemory: {}, FS: { analyzePath: () => ({ exists: false }) },
-    setInterval(fn, ms) { poll = fn; delay = ms; return 1; },
-    clearInterval(id) { assert.equal(id, failDownload ? undefined : 1); poll = null; },
+    ENV: {},
+    URL,
+    Float64Array,
+    Response,
+    WebAssembly,
+    OffscreenCanvas: class {},
+    GL: { offscreenCanvases: {} },
+    wasmMemory: {},
+    FS: { analyzePath: () => ({ exists: false }) },
+    setInterval(fn, ms) {
+      poll = fn;
+      delay = ms;
+      return 1;
+    },
+    clearInterval(id) {
+      assert.equal(id, failDownload ? undefined : 1);
+      poll = null;
+    },
     importScripts(url) {
       if (!url.endsWith('/ps2web.js')) return;
       assert.equal(scope.PThread.unusedWorkers.length, 0);
       imported = true;
     },
-    addEventListener(name, listener) { if (name === 'message') initialize = listener; },
+    addEventListener(name, listener) {
+      if (name === 'message') initialize = listener;
+    },
     ps2WorkerRuntime: {
       fields: Array(14),
-      makeStatus() { return {}; },
-      publishStatus(_, values) { snapshots.push(values[11]); },
+      makeStatus() {
+        return {};
+      },
+      publishStatus(_, values) {
+        snapshots.push(values[11]);
+      },
       installHost(worker, session, handlers) {
         methods = handlers;
-        return { ready() {}, fatal() { ++fatals; }, event() {} };
+        return {
+          ready() {},
+          fatal() {
+            ++fatals;
+          },
+          event() {},
+        };
       },
     },
     ps2ReadbackProgress: {
-      install(worker, failure, delay) { firstPoll = delay; ++installs; return { close() { ++closes; } }; },
+      install(worker, failure, delay) {
+        firstPoll = delay;
+        ++installs;
+        return {
+          close() {
+            ++closes;
+          },
+        };
+      },
     },
     ps2PixelProducer: {
       create(options) {
@@ -47,18 +97,35 @@ async function exercise(userAgent, splitPresenter, expected, failProducer = fals
         assert(imported, 'Nested workers must wait for importScripts to return');
         this.unusedWorkers.push({});
       },
-      terminateAllThreads() { ++terminated; },
+      terminateAllThreads() {
+        ++terminated;
+      },
     },
   };
   scope.self = scope;
   vm.runInContext(source, vm.createContext(scope));
-  const threadPorts = /Firefox\//.test(userAgent) ? Array.from({length: splitPresenter ? 1 : 2}, () => ({
-    closed: false, close() { this.closed = true; },
-  })) : undefined;
-  await initialize({ data: { type: 'init', session: 'fixture', config: {
-    splitPresenter, threadPorts, noCard: true, runtimeUrl: 'https://example.test/releases/player/ps2web.js',
-    assetBase: 'https://example.test/releases/player/', assetUrls,
-  } } });
+  const threadPorts = /Firefox\//.test(userAgent)
+    ? Array.from({ length: splitPresenter ? 1 : 2 }, () => ({
+        closed: false,
+        close() {
+          this.closed = true;
+        },
+      }))
+    : undefined;
+  await initialize({
+    data: {
+      type: 'init',
+      session: 'fixture',
+      config: {
+        splitPresenter,
+        threadPorts,
+        noCard: true,
+        runtimeUrl: 'https://example.test/releases/player/ps2web.js',
+        assetBase: 'https://example.test/releases/player/',
+        assetUrls,
+      },
+    },
+  });
   assert.equal(installs, expected, `Incorrect polling setup for ${userAgent}`);
   if (expected) assert.equal(firstPoll, firefoxPresenter ? 3 : 1, 'Unexpected GPU polling delay');
   if (failProducer) {
@@ -66,24 +133,40 @@ async function exercise(userAgent, splitPresenter, expected, failProducer = fals
     assert.equal(fatals, 1);
     assert.equal(closes, expected, 'A partial startup closes only an installed workaround');
   } else {
-    if (splitPresenter) assert.equal(producerUrl, new URL(assetUrls?.['pixel-presenter-worker.js'] || 'pixel-presenter-worker.js', 'https://example.test/releases/player/').href);
+    if (splitPresenter)
+      assert.equal(
+        producerUrl,
+        new URL(
+          assetUrls?.['pixel-presenter-worker.js'] || 'pixel-presenter-worker.js',
+          'https://example.test/releases/player/'
+        ).href
+      );
     assert.equal(scope.Module.batchRenderWakes, splitPresenter && /Chrom(?:e|ium)\//.test(userAgent));
     assert(imported);
     scope.Module.preRun[0]();
-    assert.equal(scope.ENV.PS2_GPU_SUBMIT_COMMANDS, firefoxPresenter ? '64' : undefined,
-      'Only Firefox split presentation should use larger command batches');
+    assert.equal(
+      scope.ENV.PS2_GPU_SUBMIT_COMMANDS,
+      firefoxPresenter ? '64' : undefined,
+      'Only Firefox split presentation should use larger command batches'
+    );
     assert.equal(fatals, 0);
     assert.equal(scope.ENV.PS2_NO_VU_THREAD, firefoxPresenter ? '1' : undefined);
     assert.equal(scope.PThread.unusedWorkers.length, threadPorts?.length ?? 0);
     if (threadPorts) {
       assert.deepEqual(scope.PThread.unusedWorkers, threadPorts);
-      for (const port of threadPorts) { port.terminate(); assert(port.closed); }
+      for (const port of threadPorts) {
+        port.terminate();
+        assert(port.closed);
+      }
     }
     const load = scope.Module.instantiateWasm;
     if (/Chrom(?:e|ium)\//.test(userAgent)) {
       const bytes = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0);
       for (const type of ['application/wasm', 'application/octet-stream']) {
-        const url = new URL(assetUrls?.['ps2web.wasm'] || 'ps2web.wasm', 'https://example.test/releases/player/').href;
+        const url = new URL(
+          assetUrls?.['ps2web.wasm'] || 'ps2web.wasm',
+          'https://example.test/releases/player/'
+        ).href;
         const original = new Response(bytes, { headers: { 'Content-Type': type } });
         Object.defineProperty(original, 'url', { value: url });
         scope.fetch = async (requested, options) => {
@@ -103,7 +186,10 @@ async function exercise(userAgent, splitPresenter, expected, failProducer = fals
         };
         const [instance, module] = await new Promise((resolve, reject) => {
           const timer = setTimeout(() => reject(Error('Wasm load timeout')), 2000);
-          load({}, (...result) => { clearTimeout(timer); resolve(result); });
+          load({}, (...result) => {
+            clearTimeout(timer);
+            resolve(result);
+          });
         });
         assert.equal(streamed, type === 'application/wasm');
         assert(instance instanceof WebAssembly.Instance && module instanceof WebAssembly.Module);
@@ -114,11 +200,23 @@ async function exercise(userAgent, splitPresenter, expected, failProducer = fals
     if (failDownload) {
       scope.fetch = async () => new Response(null, { status: 403 });
       load({}, assert.fail);
-      await new Promise(resolve => setImmediate(resolve));
+      await new Promise((resolve) => setImmediate(resolve));
       assert.equal(fatals, 1);
     } else {
-      for (const name of ['frames', 'primitives', 'gpu_ms', 'idle_ms', 'vu_interpreted', 'pause_ready',
-          'card_pending', 'rumble', 'audio_queued_ms', 'audio_ring', 'card_pending_address', 'pause'])
+      for (const name of [
+        'frames',
+        'primitives',
+        'gpu_ms',
+        'idle_ms',
+        'vu_interpreted',
+        'pause_ready',
+        'card_pending',
+        'rumble',
+        'audio_queued_ms',
+        'audio_ring',
+        'card_pending_address',
+        'pause',
+      ])
         scope.Module['_ps2web_' + name] = () => 0;
       await scope.Module.onRuntimeInitialized();
       assert.equal(delay, splitPresenter ? 50 : 16);
@@ -143,20 +241,31 @@ async function exercise(userAgent, splitPresenter, expected, failProducer = fals
 
 (async () => {
   // The sibling must use the current Emscripten handler for every message.
-  const received = [], sent = [], port = { postMessage(value) { sent.push(value); } };
-  const helper = { name: 'em-pthread', importScripts(url) {
-    assert.equal(url, 'https://example.test/ps2web.js');
-    helper.onmessage = event => {
-      received.push(event.data);
-      helper.postMessage('ready');
-      helper.onmessage = next => received.push(next.data);
+  const received = [],
+    sent = [],
+    port = {
+      postMessage(value) {
+        sent.push(value);
+      },
     };
-  } };
+  const helper = {
+    name: 'em-pthread',
+    importScripts(url) {
+      assert.equal(url, 'https://example.test/ps2web.js');
+      helper.onmessage = (event) => {
+        received.push(event.data);
+        helper.postMessage('ready');
+        helper.onmessage = (next) => received.push(next.data);
+      };
+    },
+  };
   helper.self = helper;
   vm.runInContext(source, vm.createContext(helper));
   helper.onmessage({ data: { port, runtimeUrl: 'https://example.test/ps2web.js' } });
-  port.onmessage({ data: 'load' }); port.onmessage({ data: 'run' });
-  assert.deepEqual(received, ['load', 'run']); assert.deepEqual(sent, ['ready']);
+  port.onmessage({ data: 'load' });
+  port.onmessage({ data: 'run' });
+  assert.deepEqual(received, ['load', 'run']);
+  assert.deepEqual(sent, ['ready']);
 
   const cases = [
     ['Mozilla/5.0 Firefox/159.0', 1],
@@ -176,8 +285,16 @@ async function exercise(userAgent, splitPresenter, expected, failProducer = fals
   await exercise('Chrome/156.0', true, 0, false, undefined, true);
   await exercise('Chrome/156.0', true, 0, true);
   await exercise('Firefox/159.0', true, 1, true);
-  const mapped = { 'ps2web.wasm': '/release/hash.wasm', 'pixel-presenter-worker.js': '/releases/presentation/pixel-presenter-worker.js' };
+  const mapped = {
+    'ps2web.wasm': '/release/hash.wasm',
+    'pixel-presenter-worker.js': '/releases/presentation/pixel-presenter-worker.js',
+  };
   await exercise('Chrome/156.0', true, 0, false, mapped);
   await exercise('Firefox/159.0', true, 1, false, mapped);
-  console.log('PASS: 23 worker cases including status polling and pause acknowledgement; mapped/legacy presenter URLs, Chromium uncached Wasm streaming, MIME fallback and HTTP failures, Firefox/WebKit preservation, direct path and partial-startup cleanup');
-})().catch(error => { console.error(error); process.exitCode = 1; });
+  console.log(
+    'PASS: 23 worker cases including status polling and pause acknowledgement; mapped/legacy presenter URLs, Chromium uncached Wasm streaming, MIME fallback and HTTP failures, Firefox/WebKit preservation, direct path and partial-startup cleanup'
+  );
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

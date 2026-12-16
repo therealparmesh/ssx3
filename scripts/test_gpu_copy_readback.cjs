@@ -10,16 +10,42 @@ const output = process.env.SSX3_TEST_OUTPUT || 'build/gpu-copy-readback';
 let browser;
 (async () => {
   fs.mkdirSync(output, { recursive: true });
-  browser = await puppeteer.launch(kind === 'firefox'
-    ? { browser: 'firefox', executablePath: process.env.FIREFOX_EXECUTABLE || '/usr/bin/firefox',
-      headless: false, extraPrefsFirefox: { 'dom.webgpu.enabled': true } }
-    : { browser: 'chrome', executablePath: process.env.CHROMIUM_EXECUTABLE || '/usr/bin/chromium',
-      headless: false, args: ['--enable-unsafe-webgpu', '--enable-features=Vulkan'] });
-  const results = [], modes = ['normal', 'compute-loss', 'delayed-loss', 'staged', 'scale2', 'scale3', 'negative-constant', 'negative-varying', 'negative-setup', 'negative-coverage', 'negative-decode', 'negative-decode-capacity', 'read-failure'];
+  browser = await puppeteer.launch(
+    kind === 'firefox'
+      ? {
+          browser: 'firefox',
+          executablePath: process.env.FIREFOX_EXECUTABLE || '/usr/bin/firefox',
+          headless: false,
+          extraPrefsFirefox: { 'dom.webgpu.enabled': true },
+        }
+      : {
+          browser: 'chrome',
+          executablePath: process.env.CHROMIUM_EXECUTABLE || '/usr/bin/chromium',
+          headless: false,
+          args: ['--enable-unsafe-webgpu', '--enable-features=Vulkan'],
+        }
+  );
+  const results = [],
+    modes = [
+      'normal',
+      'compute-loss',
+      'delayed-loss',
+      'staged',
+      'scale2',
+      'scale3',
+      'negative-constant',
+      'negative-varying',
+      'negative-setup',
+      'negative-coverage',
+      'negative-decode',
+      'negative-decode-capacity',
+      'read-failure',
+    ];
   if (process.env.SSX3_GPU_TEST_PROFILE === '1') modes.push('profile');
   for (const mode of modes) {
-    const page = await browser.newPage(), errors = [];
-    page.on('pageerror', error => errors.push(error.message));
+    const page = await browser.newPage(),
+      errors = [];
+    page.on('pageerror', (error) => errors.push(error.message));
     await page.evaluateOnNewDocument((fault) => {
       // Firefox also installs init scripts in the initial, insecure blank tab.
       if (typeof GPUAdapter === 'undefined') return;
@@ -27,53 +53,70 @@ let browser;
       window.qaDelayedLoss = fault === 'delayed-loss';
       window.qaDevices = 0;
       window.qaBuffers = [];
-      const buffers = new WeakMap(), createBuffer = GPUDevice.prototype.createBuffer;
-      const destroyBuffer = GPUBuffer.prototype.destroy, mapBuffer = GPUBuffer.prototype.mapAsync;
-      GPUDevice.prototype.createBuffer = function(descriptor) {
-        if (fault === 'negative-decode-capacity' && descriptor.usage === GPUBufferUsage.STORAGE && descriptor.size === 16 * 1024 * 1024) {
-          descriptor = {...descriptor, size: 4 * 1024 * 1024}; ++qaConstantFaults;
+      const buffers = new WeakMap(),
+        createBuffer = GPUDevice.prototype.createBuffer;
+      const destroyBuffer = GPUBuffer.prototype.destroy,
+        mapBuffer = GPUBuffer.prototype.mapAsync;
+      GPUDevice.prototype.createBuffer = function (descriptor) {
+        if (
+          fault === 'negative-decode-capacity' &&
+          descriptor.usage === GPUBufferUsage.STORAGE &&
+          descriptor.size === 16 * 1024 * 1024
+        ) {
+          descriptor = { ...descriptor, size: 4 * 1024 * 1024 };
+          ++qaConstantFaults;
         }
         const buffer = createBuffer.call(this, descriptor);
-        const record = {size: descriptor.size, usage: descriptor.usage, maxRead: 0, destroyed: false};
-        qaBuffers.push(record); buffers.set(buffer, record); return buffer;
+        const record = { size: descriptor.size, usage: descriptor.usage, maxRead: 0, destroyed: false };
+        qaBuffers.push(record);
+        buffers.set(buffer, record);
+        return buffer;
       };
-      GPUBuffer.prototype.destroy = function() {
-        const record = buffers.get(this); if (record) record.destroyed = true;
+      GPUBuffer.prototype.destroy = function () {
+        const record = buffers.get(this);
+        if (record) record.destroyed = true;
         return destroyBuffer.call(this);
       };
-      GPUBuffer.prototype.mapAsync = function(mode, offset = 0, size = this.size - offset) {
+      GPUBuffer.prototype.mapAsync = function (mode, offset = 0, size = this.size - offset) {
         const record = buffers.get(this);
-        if (record && (mode & GPUMapMode.READ)) record.maxRead = Math.max(record.maxRead, size);
+        if (record && mode & GPUMapMode.READ) record.maxRead = Math.max(record.maxRead, size);
         return mapBuffer.call(this, mode, offset, size);
       };
       window.qaConstantFaults = 0;
       window.qaTestReadFailures = fault === 'read-failure';
       const getRange = GPUBuffer.prototype.getMappedRange;
       window.qaExpectedReadFailures = 0;
-      GPUBuffer.prototype.getMappedRange = function(...args) {
+      GPUBuffer.prototype.getMappedRange = function (...args) {
         if (window.qaProbe?.failNextRead) {
-          qaProbe.failNextRead = false; ++qaExpectedReadFailures;
+          qaProbe.failNextRead = false;
+          ++qaExpectedReadFailures;
           throw new Error('Controlled mapped read failure');
         }
         return getRange.apply(this, args);
       };
       if (fault?.startsWith('negative-') && fault !== 'negative-decode-capacity') {
         const createShaderModule = GPUDevice.prototype.createShaderModule;
-        GPUDevice.prototype.createShaderModule = function(descriptor) {
-          const fixed = fault === 'negative-coverage'
-            ? 'return w > 0.0 || (w == 0.0 && inclusive != 0u);'
-            : fault === 'negative-setup'
-            ? 'if (si != last_setup) {'
-            : fault === 'negative-decode' ? 'decoded[prm(1u) + i] = convert(s, load_at(addr(s.tf, x, y), 0u));'
-            : 'return select(value, a, (a == b) & (a == c));';
-          const broken = fault === 'negative-coverage'
-            ? 'return w > 0.0;'
-            : fault === 'negative-setup'
-            ? 'if (si != last_setup && data[setups + si * SETUP_WORDS + 4u] != 0x00ff00ffu) {'
-            : fault === 'negative-decode' ? 'decoded[prm(1u) + i] = 0u;'
-            : fault === 'negative-varying' ? 'return a;' : 'return value;';
+        GPUDevice.prototype.createShaderModule = function (descriptor) {
+          const fixed =
+            fault === 'negative-coverage'
+              ? 'return w > 0.0 || (w == 0.0 && inclusive != 0u);'
+              : fault === 'negative-setup'
+                ? 'if (si != last_setup) {'
+                : fault === 'negative-decode'
+                  ? 'decoded[prm(1u) + i] = convert(s, load_at(addr(s.tf, x, y), 0u));'
+                  : 'return select(value, a, (a == b) & (a == c));';
+          const broken =
+            fault === 'negative-coverage'
+              ? 'return w > 0.0;'
+              : fault === 'negative-setup'
+                ? 'if (si != last_setup && data[setups + si * SETUP_WORDS + 4u] != 0x00ff00ffu) {'
+                : fault === 'negative-decode'
+                  ? 'decoded[prm(1u) + i] = 0u;'
+                  : fault === 'negative-varying'
+                    ? 'return a;'
+                    : 'return value;';
           if (descriptor.code.includes(fixed)) {
-            descriptor = {...descriptor, code: descriptor.code.replace(fixed, broken)};
+            descriptor = { ...descriptor, code: descriptor.code.replace(fixed, broken) };
             ++qaConstantFaults;
           }
           return createShaderModule.call(this, descriptor);
@@ -83,11 +126,14 @@ let browser;
       const request = GPUAdapter.prototype.requestDevice;
       GPUAdapter.prototype.requestDevice = async function () {
         const device = await request.apply(this, arguments);
-        ++qaDevices; window.qaDevice = device;
+        ++qaDevices;
+        window.qaDevice = device;
         if (window.qaDelayedLoss && qaDevices === 1) {
           // Reject real maps immediately but deliver the notification later.
-          const lost = device.lost.then(info => new Promise(resolve => setTimeout(() => resolve(info), 80)));
-          Object.defineProperty(device, 'lost', {value: lost});
+          const lost = device.lost.then(
+            (info) => new Promise((resolve) => setTimeout(() => resolve(info), 80))
+          );
+          Object.defineProperty(device, 'lost', { value: lost });
         }
         device.pushErrorScope('validation');
         return device;
@@ -100,29 +146,64 @@ let browser;
         [GPUCommandEncoder.prototype, 'copyBufferToBuffer', 'copies'],
       ]) {
         const original = prototype[key];
-        prototype[key] = function () { ++qaGpu[field]; return original.apply(this, arguments); };
+        prototype[key] = function () {
+          ++qaGpu[field];
+          return original.apply(this, arguments);
+        };
       }
     }, mode);
     const url = new URL(base);
     const scale = mode === 'scale3' ? 3 : mode === 'scale2' ? 2 : 1;
-    url.search = mode === 'staged' ? '?staged' : scale > 1 ? '?scale=' + scale : mode === 'profile' ? '?profile' : '';
+    url.search =
+      mode === 'staged' ? '?staged' : scale > 1 ? '?scale=' + scale : mode === 'profile' ? '?profile' : '';
     await page.goto(url.href, { waitUntil: 'domcontentloaded', timeout: 30000 });
     await page.waitForFunction(() => qaProbe.result || qaProbe.errors.length, { timeout: 60000 });
-    const result = await page.evaluate(async () => ({ devices: qaDevices, native: qaProbe.result, errors: qaProbe.errors,
-      messages: qaProbe.messages, gpu: qaGpu, constantFaults: qaConstantFaults, expectedReadFailures: qaExpectedReadFailures, validation: await qaDevice.popErrorScope(),
-      uploads: Module.uploadBuffers?.stats, buffers: qaBuffers,
+    const result = await page.evaluate(async () => ({
+      devices: qaDevices,
+      native: qaProbe.result,
+      errors: qaProbe.errors,
+      messages: qaProbe.messages,
+      gpu: qaGpu,
+      constantFaults: qaConstantFaults,
+      expectedReadFailures: qaExpectedReadFailures,
+      validation: await qaDevice.popErrorScope(),
+      uploads: Module.uploadBuffers?.stats,
+      buffers: qaBuffers,
       profileBytes: FS.analyzePath('/profile.txt').exists ? FS.readFile('/profile.txt').length : 0,
-      futures: Object.keys(WebGPU.Internals.futures).length }));
-    result.browser = kind; result.mode = mode; result.pageErrors = errors;
+      futures: Object.keys(WebGPU.Internals.futures).length,
+    }));
+    result.browser = kind;
+    result.mode = mode;
+    result.pageErrors = errors;
     results.push(result);
     fs.writeFileSync(path.join(output, 'results.json'), JSON.stringify(results, null, 2));
     assert.equal(result.validation, null);
     if (mode.startsWith('negative-')) {
       assert.equal(result.constantFaults, 1, 'Inject the selected fault into the real shader');
       assert.equal(result.native, null);
-      assert(result.errors.some(text => text.includes(mode === 'negative-coverage' ? 'PROBE_FAIL: Exact triangle coverage and untouched pixels' : mode === 'negative-setup' ? 'PROBE_FAIL: Disjoint triangle setups and untouched pixels remain exact' : mode === 'negative-varying' ? 'PROBE_FAIL: Varying red and constant green/blue remain exact' : mode === 'negative-decode' ? 'PROBE_FAIL: Decoded texture pixels remain exact' : mode === 'negative-decode-capacity' ? 'PROBE_FAIL: Decoded capacity and fallback pixels remain exact' : 'PROBE_FAIL: GS fade and modulation pixels')),
-        'Detect wrong color pixels with valid GPU operations');
-      await page.evaluate(() => { Module.onHalt = () => {}; Module.uploadBuffers?.dispose(); qaDevice.destroy(); });
+      assert(
+        result.errors.some((text) =>
+          text.includes(
+            mode === 'negative-coverage'
+              ? 'PROBE_FAIL: Exact triangle coverage and untouched pixels'
+              : mode === 'negative-setup'
+                ? 'PROBE_FAIL: Disjoint triangle setups and untouched pixels remain exact'
+                : mode === 'negative-varying'
+                  ? 'PROBE_FAIL: Varying red and constant green/blue remain exact'
+                  : mode === 'negative-decode'
+                    ? 'PROBE_FAIL: Decoded texture pixels remain exact'
+                    : mode === 'negative-decode-capacity'
+                      ? 'PROBE_FAIL: Decoded capacity and fallback pixels remain exact'
+                      : 'PROBE_FAIL: GS fade and modulation pixels'
+          )
+        ),
+        'Detect wrong color pixels with valid GPU operations'
+      );
+      await page.evaluate(() => {
+        Module.onHalt = () => {};
+        Module.uploadBuffers?.dispose();
+        qaDevice.destroy();
+      });
       await page.close();
       console.log('PASS', mode, 'incorrect shader behavior rejected');
       continue;
@@ -133,7 +214,10 @@ let browser;
     const recovery = mode === 'compute-loss' || mode === 'delayed-loss';
     assert.equal(result.devices, recovery ? 2 : 1);
     if (recovery)
-      assert(result.buffers.some(b => b.maxRead === 4194304 + 2048), 'Exercise a real VRAM and palette checkpoint');
+      assert(
+        result.buffers.some((b) => b.maxRead === 4194304 + 2048),
+        'Exercise a real VRAM and palette checkpoint'
+      );
     assert.equal(result.native.frames, 64);
     assert.equal(result.native.scale, scale);
     assert.equal(result.native.synchronous, true);
@@ -149,17 +233,35 @@ let browser;
     assert.equal(result.native.failedReadbackCases, mode === 'read-failure' ? 2 : 0);
     assert.equal(result.expectedReadFailures, mode === 'read-failure' ? 2 : 0);
     assert(result.native.nonzeroSourceOffset >= 8192);
-    const readers = result.buffers.filter(buffer => buffer.usage === 9 && buffer.maxRead);
-    const largestRead = Math.max(...readers.map(buffer => buffer.maxRead));
-    assert(readers.every(buffer => buffer.size <= largestRead * 2), 'Readback storage must follow actual read sizes instead of reserving maximum VRAM');
-    assert(readers.some(buffer => buffer.destroyed), 'Retired asynchronous readback buffers must be explicitly destroyed');
+    const readers = result.buffers.filter((buffer) => buffer.usage === 9 && buffer.maxRead);
+    const largestRead = Math.max(...readers.map((buffer) => buffer.maxRead));
+    assert(
+      readers.every((buffer) => buffer.size <= largestRead * 2),
+      'Readback storage must follow actual read sizes instead of reserving maximum VRAM'
+    );
+    assert(
+      readers.some((buffer) => buffer.destroyed),
+      'Retired asynchronous readback buffers must be explicitly destroyed'
+    );
     if (mode === 'staged') assert(result.uploads.staged > 0, 'Exercise actual mapped staging');
-    if (mode === 'profile') assert(result.profileBytes > 0, 'Profiling test requires GPU timestamp-query support');
+    if (mode === 'profile')
+      assert(result.profileBytes > 0, 'Profiling test requires GPU timestamp-query support');
     console.log('PASS', mode, JSON.stringify({ native: result.native, gpu: result.gpu }));
     // Destroy only the device created by this fixture, after collecting errors.
-    await page.evaluate(() => { Module.onHalt = () => {}; Module.uploadBuffers?.dispose(); qaDevice.destroy(); });
+    await page.evaluate(() => {
+      Module.onHalt = () => {};
+      Module.uploadBuffers?.dispose();
+      qaDevice.destroy();
+    });
     await page.close();
   }
-  await browser.close(); browser = null;
-})().catch(error => { console.error(error); process.exitCode = 1; })
-  .finally(async () => { if (browser) await browser.close(); });
+  await browser.close();
+  browser = null;
+})()
+  .catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  })
+  .finally(async () => {
+    if (browser) await browser.close();
+  });

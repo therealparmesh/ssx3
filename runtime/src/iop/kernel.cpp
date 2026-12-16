@@ -176,8 +176,16 @@ void relink_hle_imports() {
 
 struct Elf {
     const std::vector<std::uint8_t> &data;
-    std::uint32_t u32(std::size_t o) const { std::uint32_t v; std::memcpy(&v, data.data() + o, 4); return v; }
-    std::uint16_t u16(std::size_t o) const { std::uint16_t v; std::memcpy(&v, data.data() + o, 2); return v; }
+    std::uint32_t u32(std::size_t o) const {
+        std::uint32_t v;
+        std::memcpy(&v, data.data() + o, 4);
+        return v;
+    }
+    std::uint16_t u16(std::size_t o) const {
+        std::uint16_t v;
+        std::memcpy(&v, data.data() + o, 2);
+        return v;
+    }
 };
 
 void relocate(const Elf &elf, std::uint32_t base, std::uint32_t size, bool v2) {
@@ -188,7 +196,11 @@ void relocate(const Elf &elf, std::uint32_t base, std::uint32_t size, bool v2) {
         if (offset < 0 || offset + 4 > size) return reinterpret_cast<std::uint8_t *>(&dummy);
         return ram_ptr(base + static_cast<std::uint32_t>(offset));
     };
-    auto get = [&](std::int64_t o) { std::uint32_t v; std::memcpy(&v, word(o), 4); return v; };
+    auto get = [&](std::int64_t o) {
+        std::uint32_t v;
+        std::memcpy(&v, word(o), 4);
+        return v;
+    };
     auto put = [&](std::int64_t o, std::uint32_t v) { std::memcpy(word(o), &v, 4); };
     for (std::uint32_t i = 0; i < shnum; ++i) {
         const std::size_t sh = shoff + i * shentsize;
@@ -247,7 +259,7 @@ std::string module_name_of(const std::string &path) {
     return name;
 }
 
-}
+} // namespace
 
 void fault(const char *reason) {
     std::fprintf(stderr, "[iop] fault: %s (pc 0x%08X thread %d)\n", reason, g_cpu.pc, g_current);
@@ -264,9 +276,7 @@ std::uint32_t fetch_special(std::uint32_t pc) {
     return 0;
 }
 
-void syscall(Cpu &c, std::uint32_t pc) {
-    std::fprintf(stderr, "[iop] syscall at 0x%08X (v0 0x%X)\n", pc, c.r[2]);
-}
+void syscall(Cpu &c, std::uint32_t pc) { std::fprintf(stderr, "[iop] syscall at 0x%08X (v0 0x%X)\n", pc, c.r[2]); }
 
 void set_status(Cpu &c, std::uint32_t value) { c.status = value; }
 
@@ -275,9 +285,7 @@ bool switch_pending() { return g_switch || (g_nesting && g_nested_done); }
 std::uint64_t now() { return g_now; }
 std::uint64_t usec_to_cycles(std::uint64_t usec) { return usec * 36864u / 1000u; }
 
-void schedule(std::uint64_t at, std::function<void()> action) {
-    g_events.push(Event{at, ++g_event_seq, Job{}, std::move(action)});
-}
+void schedule(std::uint64_t at, std::function<void()> action) { g_events.push(Event{at, ++g_event_seq, Job{}, std::move(action)}); }
 
 namespace {
 JobHandler g_jobs[kJobCount] = {};
@@ -367,8 +375,10 @@ void wake(Thread &t, std::uint32_t result) {
     if (t.status != kWait && t.status != kWaitSuspend) return;
     t.wait = kWaitNone;
     t.context.r[2] = result;
-    if (t.status == kWaitSuspend) t.status = kSuspend;
-    else ready(t);
+    if (t.status == kWaitSuspend)
+        t.status = kSuspend;
+    else
+        ready(t);
 }
 
 void reschedule() { g_switch = true; }
@@ -425,9 +435,12 @@ std::uint32_t alloc(std::uint32_t size, int mode, std::uint32_t at) {
         if (fits(at & ~0xFFu)) chosen = at & ~0xFFu;
     } else if (mode == 1) {
         std::uint32_t top = kRamSize;
-        for (auto it = g_used.rbegin(); ; ++it) {
+        for (auto it = g_used.rbegin();; ++it) {
             const std::uint32_t bottom = it == g_used.rend() ? kUserBase : it->first + it->second;
-            if (top >= bottom + size && top - size >= kUserBase) { chosen = top - size; break; }
+            if (top >= bottom + size && top - size >= kUserBase) {
+                chosen = top - size;
+                break;
+            }
             if (it == g_used.rend()) break;
             top = it->first;
         }
@@ -514,7 +527,8 @@ void deliver_interrupts() {
         auto it = g_interrupts.find(static_cast<unsigned>(line));
         if (it == g_interrupts.end() || !it->second.handler) continue;
         const Interrupt handler = it->second;
-        if (g_trace_modules && line == 9) std::fprintf(stderr, "[iop] spu2 interrupt -> 0x%08X at %llu\n", handler.handler, static_cast<unsigned long long>(g_now));
+        if (g_trace_modules && line == 9)
+            std::fprintf(stderr, "[iop] spu2 interrupt -> 0x%08X at %llu\n", handler.handler, static_cast<unsigned long long>(g_now));
         const std::uint32_t result = call_guest(handler.handler, handler.arg);
         if (result == 0 && line < 32) hw::set_interrupt_mask(static_cast<unsigned>(line), false);
     }
@@ -522,8 +536,8 @@ void deliver_interrupts() {
 
 void trace_hle(const char *library, const char *function, const Cpu &c) {
     if (!g_trace_hle) return;
-    std::fprintf(stderr, "[iop-hle] %s:%s(%08X, %08X, %08X, %08X) ra 0x%08X thread %d\n", library, function,
-                 c.r[4], c.r[5], c.r[6], c.r[7], c.r[31], g_current);
+    std::fprintf(stderr, "[iop-hle] %s:%s(%08X, %08X, %08X, %08X) ra 0x%08X thread %d\n", library, function, c.r[4], c.r[5], c.r[6], c.r[7],
+                 c.r[31], g_current);
 }
 
 void boot() {
@@ -563,7 +577,7 @@ void boot() {
     install_sif();
 }
 
-}
+} // namespace kernel
 
 std::uint32_t register_hle(const std::string &library, std::uint32_t index, HleFunction function) {
     auto key = std::make_pair(library, index);
@@ -610,8 +624,10 @@ void run(std::uint64_t ee_cycles) {
             if (pending->top().at > g_now) break;
             const Event event = pending->top();
             pending->pop();
-            if (event.job.kind) g_jobs[event.job.kind](event.job);
-            else event.action();
+            if (event.job.kind)
+                g_jobs[event.job.kind](event.job);
+            else
+                event.action();
         }
         if (guest_events) {
             deliver_interrupts();
@@ -661,7 +677,10 @@ std::int32_t load_module_buffer(const std::vector<std::uint8_t> &data, const std
         if (done) done(id, 0);
         return id;
     }
-    if (data.size() < 52 || std::memcmp(data.data(), "\x7f" "ELF", 4) != 0) {
+    if (data.size() < 52 || std::memcmp(data.data(),
+                                        "\x7f"
+                                        "ELF",
+                                        4) != 0) {
         std::fprintf(stderr, "[iop] %s is not an ELF module\n", path.c_str());
         return -1;
     }
@@ -695,7 +714,8 @@ std::int32_t load_module_buffer(const std::vector<std::uint8_t> &data, const std
 
     const int id = g_next_module++;
     g_modules[id] = Module{id, name, base, total, base + entry, base + gp};
-    if (g_trace_modules) std::fprintf(stderr, "[iop] module %d %s at 0x%08X size 0x%X entry 0x%08X\n", id, name.c_str(), base, total, base + entry);
+    if (g_trace_modules)
+        std::fprintf(stderr, "[iop] module %d %s at 0x%08X size 0x%X entry 0x%08X\n", id, name.c_str(), base, total, base + entry);
 
     std::vector<std::string> argv{path};
     std::size_t start = 0;
@@ -737,7 +757,7 @@ void set_trace(bool modules_on, bool hle_on) {
     kernel::g_trace_hle = hle_on;
 }
 
-}
+} // namespace ps2::iop
 
 namespace ps2::iop::kernel {
 
@@ -817,7 +837,7 @@ void state(ps2::state::Stream &s) {
     if (s.loading()) relink_hle_imports();
 }
 
-}
+} // namespace ps2::iop::kernel
 
 namespace ps2::iop {
 
@@ -835,4 +855,4 @@ void state(ps2::state::Stream &s) {
     io::state(s);
 }
 
-}
+} // namespace ps2::iop

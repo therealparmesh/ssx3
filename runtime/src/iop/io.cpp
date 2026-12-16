@@ -41,7 +41,7 @@ int allocate() {
     return kTooMany;
 }
 
-}
+} // namespace
 
 int open(const std::string &path, std::uint32_t flags) {
     const std::string device = device_of(path);
@@ -122,7 +122,7 @@ bool stat(const std::string &path, std::uint32_t &mode, std::uint32_t &size) {
 
 void reset() { g_files.clear(); }
 
-}
+} // namespace ps2::iop::io
 
 namespace ps2::iop::kernel {
 
@@ -137,7 +137,7 @@ void def(const char *library, std::uint32_t index, const char *name, std::functi
     });
 }
 
-}
+} // namespace
 
 void install_io() {
     io::reset();
@@ -155,11 +155,15 @@ void install_io() {
         c.r[2] = static_cast<std::uint32_t>(io::write(static_cast<int>(arg(c, 0)), nullptr, arg(c, 2)));
     });
     def("ioman", 8, "lseek", [](Cpu &c) {
-        c.r[2] = static_cast<std::uint32_t>(io::seek(static_cast<int>(arg(c, 0)), static_cast<std::int32_t>(arg(c, 1)), static_cast<int>(arg(c, 2))));
+        c.r[2] = static_cast<std::uint32_t>(
+            io::seek(static_cast<int>(arg(c, 0)), static_cast<std::int32_t>(arg(c, 1)), static_cast<int>(arg(c, 2))));
     });
     def("ioman", 16, "getstat", [](Cpu &c) {
         std::uint32_t mode = 0, size = 0;
-        if (!io::stat(ram_string(arg(c, 0)), mode, size)) { c.r[2] = static_cast<std::uint32_t>(-2); return; }
+        if (!io::stat(ram_string(arg(c, 0)), mode, size)) {
+            c.r[2] = static_cast<std::uint32_t>(-2);
+            return;
+        }
         const std::uint32_t p = arg(c, 1);
         std::memset(ram_ptr(p), 0, 40);
         write32(p, mode);
@@ -170,7 +174,7 @@ void install_io() {
         def("ioman", i, "ioman", [](Cpu &c) { c.r[2] = static_cast<std::uint32_t>(-1); });
 }
 
-}
+} // namespace ps2::iop::kernel
 
 namespace ps2::iop::io {
 
@@ -185,4 +189,4 @@ void state(ps2::state::Stream &s) {
     });
 }
 
-}
+} // namespace ps2::iop::io

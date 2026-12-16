@@ -16,9 +16,19 @@ namespace ps2::gs {
 inline constexpr std::uint32_t kMemorySize = 4u << 20;
 
 enum Psm : std::uint32_t {
-    PSMCT32 = 0x00, PSMCT24 = 0x01, PSMCT16 = 0x02, PSMCT16S = 0x0A,
-    PSMT8 = 0x13, PSMT4 = 0x14, PSMT8H = 0x1B, PSMT4HL = 0x24, PSMT4HH = 0x2C,
-    PSMZ32 = 0x30, PSMZ24 = 0x31, PSMZ16 = 0x32, PSMZ16S = 0x3A,
+    PSMCT32 = 0x00,
+    PSMCT24 = 0x01,
+    PSMCT16 = 0x02,
+    PSMCT16S = 0x0A,
+    PSMT8 = 0x13,
+    PSMT4 = 0x14,
+    PSMT8H = 0x1B,
+    PSMT4HL = 0x24,
+    PSMT4HH = 0x2C,
+    PSMZ32 = 0x30,
+    PSMZ24 = 0x31,
+    PSMZ16 = 0x32,
+    PSMZ16S = 0x3A,
 };
 
 struct Vertex {
@@ -81,7 +91,8 @@ bool copy_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uin
 // callers receive an owned image in rgba, independent of the field history.
 bool copy_frame(const DisplayRegs &regs, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height,
                 const std::uint32_t **borrowed = nullptr);
-bool attach_window(int kind, void *display, std::uint64_t window, void *surface, const char *selector, std::uint32_t width, std::uint32_t height);
+bool attach_window(int kind, void *display, std::uint64_t window, void *surface, const char *selector, std::uint32_t width,
+                   std::uint32_t height);
 void resize_window(std::uint32_t width, std::uint32_t height);
 bool present();
 bool present(const DisplayRegs &regs);
@@ -93,4 +104,4 @@ double gpu_busy_ms();
 std::uint64_t primitives_drawn();
 void stats();
 
-}
+} // namespace ps2::gs

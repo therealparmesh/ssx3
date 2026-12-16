@@ -14,14 +14,23 @@ bool worker_can_continue_during_wait(bool surface) {
     std::thread emulation([&] {
         ps2::gs::post_present();
         ps2::gs::post_present();
-        { std::lock_guard lock(mutex); queued = true; }
+        {
+            std::lock_guard lock(mutex);
+            queued = true;
+        }
         changed.notify_one();
         // The third post is throttled until the renderer acknowledges a field.
         ps2::gs::post_present();
-        { std::lock_guard lock(mutex); finished = true; }
+        {
+            std::lock_guard lock(mutex);
+            finished = true;
+        }
         changed.notify_one();
     });
-    { std::unique_lock lock(mutex); changed.wait(lock, [&] { return queued; }); }
+    {
+        std::unique_lock lock(mutex);
+        changed.wait(lock, [&] { return queued; });
+    }
     bool during_wait = false;
     const auto before_present = [&] {
         std::unique_lock lock(mutex);
@@ -34,7 +43,7 @@ bool worker_can_continue_during_wait(bool surface) {
     ps2::render_pending(false, {}, {}, 1000);
     return during_wait;
 }
-}
+} // namespace
 int main() {
     ps2::gs::init();
     ps2::gs::start_thread();

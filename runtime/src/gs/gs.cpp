@@ -82,15 +82,23 @@ std::uint32_t g_off32[32][64], g_offz32[32][64];
 std::uint32_t g_off16[64][64], g_off16s[64][64], g_offz16[64][64], g_offz16s[64][64];
 std::uint32_t g_off8[64][128], g_off4[128][128];
 
-const int kBlock32[4][8] = {{0, 1, 4, 5, 16, 17, 20, 21}, {2, 3, 6, 7, 18, 19, 22, 23}, {8, 9, 12, 13, 24, 25, 28, 29}, {10, 11, 14, 15, 26, 27, 30, 31}};
-const int kBlockZ32[4][8] = {{24, 25, 28, 29, 8, 9, 12, 13}, {26, 27, 30, 31, 10, 11, 14, 15}, {16, 17, 20, 21, 0, 1, 4, 5}, {18, 19, 22, 23, 2, 3, 6, 7}};
+const int kBlock32[4][8] = {
+    {0, 1, 4, 5, 16, 17, 20, 21}, {2, 3, 6, 7, 18, 19, 22, 23}, {8, 9, 12, 13, 24, 25, 28, 29}, {10, 11, 14, 15, 26, 27, 30, 31}};
+const int kBlockZ32[4][8] = {
+    {24, 25, 28, 29, 8, 9, 12, 13}, {26, 27, 30, 31, 10, 11, 14, 15}, {16, 17, 20, 21, 0, 1, 4, 5}, {18, 19, 22, 23, 2, 3, 6, 7}};
 const int kColumn32[2][8] = {{0, 1, 4, 5, 8, 9, 12, 13}, {2, 3, 6, 7, 10, 11, 14, 15}};
-const int kBlock16[8][4] = {{0, 2, 8, 10}, {1, 3, 9, 11}, {4, 6, 12, 14}, {5, 7, 13, 15}, {16, 18, 24, 26}, {17, 19, 25, 27}, {20, 22, 28, 30}, {21, 23, 29, 31}};
-const int kBlock16S[8][4] = {{0, 2, 16, 18}, {1, 3, 17, 19}, {8, 10, 24, 26}, {9, 11, 25, 27}, {4, 6, 20, 22}, {5, 7, 21, 23}, {12, 14, 28, 30}, {13, 15, 29, 31}};
-const int kBlockZ16[8][4] = {{24, 26, 16, 18}, {25, 27, 17, 19}, {28, 30, 20, 22}, {29, 31, 21, 23}, {8, 10, 0, 2}, {9, 11, 1, 3}, {12, 14, 4, 6}, {13, 15, 5, 7}};
-const int kBlockZ16S[8][4] = {{24, 26, 8, 10}, {25, 27, 9, 11}, {16, 18, 0, 2}, {17, 19, 1, 3}, {28, 30, 12, 14}, {29, 31, 13, 15}, {20, 22, 4, 6}, {21, 23, 5, 7}};
-const int kColumn16[2][16] = {{0, 2, 8, 10, 16, 18, 24, 26, 1, 3, 9, 11, 17, 19, 25, 27}, {4, 6, 12, 14, 20, 22, 28, 30, 5, 7, 13, 15, 21, 23, 29, 31}};
-const int kColumnWord[2][2][8] = {{{0, 1, 4, 5, 8, 9, 12, 13}, {2, 3, 6, 7, 10, 11, 14, 15}}, {{8, 9, 12, 13, 0, 1, 4, 5}, {10, 11, 14, 15, 2, 3, 6, 7}}};
+const int kBlock16[8][4] = {{0, 2, 8, 10},    {1, 3, 9, 11},    {4, 6, 12, 14},   {5, 7, 13, 15},
+                            {16, 18, 24, 26}, {17, 19, 25, 27}, {20, 22, 28, 30}, {21, 23, 29, 31}};
+const int kBlock16S[8][4] = {{0, 2, 16, 18}, {1, 3, 17, 19}, {8, 10, 24, 26},  {9, 11, 25, 27},
+                             {4, 6, 20, 22}, {5, 7, 21, 23}, {12, 14, 28, 30}, {13, 15, 29, 31}};
+const int kBlockZ16[8][4] = {{24, 26, 16, 18}, {25, 27, 17, 19}, {28, 30, 20, 22}, {29, 31, 21, 23},
+                             {8, 10, 0, 2},    {9, 11, 1, 3},    {12, 14, 4, 6},   {13, 15, 5, 7}};
+const int kBlockZ16S[8][4] = {{24, 26, 8, 10},  {25, 27, 9, 11},  {16, 18, 0, 2}, {17, 19, 1, 3},
+                              {28, 30, 12, 14}, {29, 31, 13, 15}, {20, 22, 4, 6}, {21, 23, 5, 7}};
+const int kColumn16[2][16] = {{0, 2, 8, 10, 16, 18, 24, 26, 1, 3, 9, 11, 17, 19, 25, 27},
+                              {4, 6, 12, 14, 20, 22, 28, 30, 5, 7, 13, 15, 21, 23, 29, 31}};
+const int kColumnWord[2][2][8] = {{{0, 1, 4, 5, 8, 9, 12, 13}, {2, 3, 6, 7, 10, 11, 14, 15}},
+                                  {{8, 9, 12, 13, 0, 1, 4, 5}, {10, 11, 14, 15, 2, 3, 6, 7}}};
 
 void build_tables() {
     for (int y = 0; y < 32; ++y)
@@ -135,15 +143,13 @@ void build_tables() {
 
 std::uint32_t wrap(std::uint32_t a) { return a & (kMemorySize - 1); }
 
-template <typename T>
-T get(std::uint32_t a) {
+template <typename T> T get(std::uint32_t a) {
     T v;
     std::memcpy(&v, g_memory + wrap(a), sizeof v);
     return v;
 }
 
-template <typename T>
-void put(std::uint32_t a, T v) { std::memcpy(g_memory + wrap(a), &v, sizeof v); }
+template <typename T> void put(std::uint32_t a, T v) { std::memcpy(g_memory + wrap(a), &v, sizeof v); }
 
 std::uint32_t page_address(std::uint32_t bp, std::uint32_t bw, std::uint32_t x, std::uint32_t y, std::uint32_t pw, std::uint32_t ph) {
     const std::uint32_t per_row = std::max<std::uint32_t>(1, bw * 64 / pw);
@@ -157,19 +163,25 @@ void raise(std::uint32_t bit) {
 
 std::uint32_t bits_per_pixel(std::uint32_t psm) {
     switch (psm) {
-    case PSMCT24: case PSMZ24: return 24;
-    case PSMCT16: case PSMCT16S: case PSMZ16: case PSMZ16S: return 16;
+    case PSMCT24:
+    case PSMZ24: return 24;
+    case PSMCT16:
+    case PSMCT16S:
+    case PSMZ16:
+    case PSMZ16S: return 16;
     case PSMT8: return 8;
     case PSMT4: return 4;
     case PSMT8H: return 8;
-    case PSMT4HL: case PSMT4HH: return 4;
+    case PSMT4HL:
+    case PSMT4HH: return 4;
     default: return 32;
     }
 }
 
 #ifdef PS2_GPU
 void download_source(const State &s) {
-    const std::uint32_t sbp = static_cast<std::uint32_t>(s.bitbltbuf) & 0x3FFFu, sbw = static_cast<std::uint32_t>(s.bitbltbuf >> 16) & 0x3Fu;
+    const std::uint32_t sbp = static_cast<std::uint32_t>(s.bitbltbuf) & 0x3FFFu,
+                        sbw = static_cast<std::uint32_t>(s.bitbltbuf >> 16) & 0x3Fu;
     const std::uint32_t spsm = static_cast<std::uint32_t>(s.bitbltbuf >> 24) & 0x3Fu;
     const std::uint32_t x = static_cast<std::uint32_t>(s.trxpos) & 0x7FFu, y = static_cast<std::uint32_t>(s.trxpos >> 16) & 0x7FFu;
     const std::uint32_t w = static_cast<std::uint32_t>(s.trxreg) & 0xFFFu, h = static_cast<std::uint32_t>(s.trxreg >> 32) & 0xFFFu;
@@ -225,24 +237,27 @@ void feed_image(const std::uint8_t *data, std::size_t bytes) {
     }
     for (std::size_t bit = 0; bit + bits <= bytes * 8 && g_transfer.active; bit += bits) {
         std::uint32_t v = 0;
-        if (bits == 4) v = (data[bit / 8] >> (bit & 4)) & 15u;
-        else std::memcpy(&v, data + bit / 8, bits / 8);
+        if (bits == 4)
+            v = (data[bit / 8] >> (bit & 4)) & 15u;
+        else
+            std::memcpy(&v, data + bit / 8, bits / 8);
         transfer_pixel(v);
     }
 }
 
 void local_copy() {
     const std::uint64_t buf = g_state.bitbltbuf, pos = g_state.trxpos, reg = g_state.trxreg;
-    const std::uint32_t sbp = static_cast<std::uint32_t>(buf) & 0x3FFFu, sbw = static_cast<std::uint32_t>(buf >> 16) & 0x3Fu, spsm = static_cast<std::uint32_t>(buf >> 24) & 0x3Fu;
-    const std::uint32_t dbp = static_cast<std::uint32_t>(buf >> 32) & 0x3FFFu, dbw = static_cast<std::uint32_t>(buf >> 48) & 0x3Fu, dpsm = static_cast<std::uint32_t>(buf >> 56) & 0x3Fu;
+    const std::uint32_t sbp = static_cast<std::uint32_t>(buf) & 0x3FFFu, sbw = static_cast<std::uint32_t>(buf >> 16) & 0x3Fu,
+                        spsm = static_cast<std::uint32_t>(buf >> 24) & 0x3Fu;
+    const std::uint32_t dbp = static_cast<std::uint32_t>(buf >> 32) & 0x3FFFu, dbw = static_cast<std::uint32_t>(buf >> 48) & 0x3Fu,
+                        dpsm = static_cast<std::uint32_t>(buf >> 56) & 0x3Fu;
     const std::uint32_t ssax = static_cast<std::uint32_t>(pos) & 0x7FFu, ssay = static_cast<std::uint32_t>(pos >> 16) & 0x7FFu;
     const std::uint32_t dsax = static_cast<std::uint32_t>(pos >> 32) & 0x7FFu, dsay = static_cast<std::uint32_t>(pos >> 48) & 0x7FFu;
     const std::uint32_t dir = static_cast<std::uint32_t>(pos >> 59) & 3u;
     const std::uint32_t rrw = static_cast<std::uint32_t>(reg) & 0xFFFu, rrh = static_cast<std::uint32_t>(reg >> 32) & 0xFFFu;
     std::vector<std::uint32_t> pixels(static_cast<std::size_t>(rrw) * rrh);
     for (std::uint32_t y = 0; y < rrh; ++y)
-        for (std::uint32_t x = 0; x < rrw; ++x)
-            pixels[y * rrw + x] = read_pixel(spsm, sbp, sbw, (ssax + x) & 0x7FFu, (ssay + y) & 0x7FFu);
+        for (std::uint32_t x = 0; x < rrw; ++x) pixels[y * rrw + x] = read_pixel(spsm, sbp, sbw, (ssax + x) & 0x7FFu, (ssay + y) & 0x7FFu);
     for (std::uint32_t y = 0; y < rrh; ++y) {
         const std::uint32_t sy = (dir & 2u) ? rrh - 1 - y : y;
         for (std::uint32_t x = 0; x < rrw; ++x) {
@@ -261,8 +276,14 @@ void load_clut(std::uint64_t tex0) {
     case 1: break;
     case 2: cbp0 = cbp; break;
     case 3: cbp1 = cbp; break;
-    case 4: if (cbp0 == cbp) return; cbp0 = cbp; break;
-    case 5: if (cbp1 == cbp) return; cbp1 = cbp; break;
+    case 4:
+        if (cbp0 == cbp) return;
+        cbp0 = cbp;
+        break;
+    case 5:
+        if (cbp1 == cbp) return;
+        cbp1 = cbp;
+        break;
     default: return;
     }
     const std::uint32_t psm = static_cast<std::uint32_t>(tex0 >> 20) & 0x3Fu;
@@ -301,13 +322,13 @@ void load_clut(std::uint64_t tex0) {
     }
 }
 
-}
+} // namespace
 
 std::uint8_t *memory() { return g_memory; }
 
 void swizzle_tables(std::vector<std::uint32_t> &out) {
-    constexpr std::size_t bytes = sizeof g_off32 + sizeof g_offz32 + sizeof g_off16 + sizeof g_off16s +
-                                  sizeof g_offz16 + sizeof g_offz16s + sizeof g_off8 + sizeof g_off4;
+    constexpr std::size_t bytes = sizeof g_off32 + sizeof g_offz32 + sizeof g_off16 + sizeof g_off16s + sizeof g_offz16 + sizeof g_offz16s +
+                                  sizeof g_off8 + sizeof g_off4;
     out.resize(bytes / sizeof(std::uint32_t));
     std::uint32_t *next = out.data();
     const auto append = [&](const auto &table) {
@@ -365,16 +386,25 @@ void write_pixel(std::uint32_t psm, std::uint32_t bp, std::uint32_t bw, std::uin
         put<std::uint32_t>(a, (get<std::uint32_t>(a) & 0xFF000000u) | (value & 0xFFFFFFu));
         break;
     }
-    case PSMCT16: put<std::uint16_t>(page_address(bp, bw, x, y, 64, 64) + g_off16[y & 63][x & 63], static_cast<std::uint16_t>(value)); break;
-    case PSMCT16S: put<std::uint16_t>(page_address(bp, bw, x, y, 64, 64) + g_off16s[y & 63][x & 63], static_cast<std::uint16_t>(value)); break;
-    case PSMZ16: put<std::uint16_t>(page_address(bp, bw, x, y, 64, 64) + g_offz16[y & 63][x & 63], static_cast<std::uint16_t>(value)); break;
-    case PSMZ16S: put<std::uint16_t>(page_address(bp, bw, x, y, 64, 64) + g_offz16s[y & 63][x & 63], static_cast<std::uint16_t>(value)); break;
+    case PSMCT16:
+        put<std::uint16_t>(page_address(bp, bw, x, y, 64, 64) + g_off16[y & 63][x & 63], static_cast<std::uint16_t>(value));
+        break;
+    case PSMCT16S:
+        put<std::uint16_t>(page_address(bp, bw, x, y, 64, 64) + g_off16s[y & 63][x & 63], static_cast<std::uint16_t>(value));
+        break;
+    case PSMZ16:
+        put<std::uint16_t>(page_address(bp, bw, x, y, 64, 64) + g_offz16[y & 63][x & 63], static_cast<std::uint16_t>(value));
+        break;
+    case PSMZ16S:
+        put<std::uint16_t>(page_address(bp, bw, x, y, 64, 64) + g_offz16s[y & 63][x & 63], static_cast<std::uint16_t>(value));
+        break;
     case PSMT8: put<std::uint8_t>(page_address(bp, bw, x, y, 128, 64) + g_off8[y & 63][x & 127], static_cast<std::uint8_t>(value)); break;
     case PSMT4: {
         const std::uint32_t n = g_off4[y & 127][x & 127];
         const std::uint32_t a = page_address(bp, bw, x, y, 128, 128) + n / 2;
         std::uint8_t b = get<std::uint8_t>(a);
-        b = (n & 1u) ? static_cast<std::uint8_t>((b & 0x0Fu) | ((value & 15u) << 4)) : static_cast<std::uint8_t>((b & 0xF0u) | (value & 15u));
+        b = (n & 1u) ? static_cast<std::uint8_t>((b & 0x0Fu) | ((value & 15u) << 4))
+                     : static_cast<std::uint8_t>((b & 0xF0u) | (value & 15u));
         put<std::uint8_t>(a, b);
         break;
     }
@@ -409,7 +439,9 @@ bool init() {
         ready = gpu::init(gpu::Mode::primary);
     } else {
         const char *backend = std::getenv("PS2_GS");
-        const gpu::Mode wanted = !backend || std::strcmp(backend, "gpu") == 0 ? gpu::Mode::primary : std::strcmp(backend, "both") == 0 ? gpu::Mode::mirror : gpu::Mode::off;
+        const gpu::Mode wanted = !backend || std::strcmp(backend, "gpu") == 0 ? gpu::Mode::primary
+                                 : std::strcmp(backend, "both") == 0          ? gpu::Mode::mirror
+                                                                              : gpu::Mode::off;
         if (wanted != gpu::Mode::off && !gpu::init(wanted)) std::fprintf(stderr, "[gs] WebGPU unavailable, using the software renderer\n");
     }
 #endif
@@ -429,8 +461,10 @@ void render_reset() {
 void reset() {
     g_csr = 0x551B4000ull;
     g_imr = 0x7F00ull;
-    if (queue::active()) queue::post(queue::kReset, 0, 0, nullptr, 0);
-    else render_reset();
+    if (queue::active())
+        queue::post(queue::kReset, 0, 0, nullptr, 0);
+    else
+        render_reset();
 }
 
 void kick(bool draw) {
@@ -459,9 +493,7 @@ void kick(bool draw) {
         s.queue[1] = s.queue[2];
         s.count = 2;
         break;
-    default:
-        s.count = 0;
-        break;
+    default: s.count = 0; break;
     }
 }
 
@@ -480,7 +512,8 @@ void vertex(std::uint32_t x, std::uint32_t y, std::uint32_t z, std::uint8_t f, b
     v.g = static_cast<std::uint8_t>(s.rgbaq >> 8);
     v.b = static_cast<std::uint8_t>(s.rgbaq >> 16);
     v.a = static_cast<std::uint8_t>(s.rgbaq >> 24);
-    std::uint32_t qbits = static_cast<std::uint32_t>(s.rgbaq >> 32), sbits = static_cast<std::uint32_t>(s.st), tbits = static_cast<std::uint32_t>(s.st >> 32);
+    std::uint32_t qbits = static_cast<std::uint32_t>(s.rgbaq >> 32), sbits = static_cast<std::uint32_t>(s.st),
+                  tbits = static_cast<std::uint32_t>(s.st >> 32);
     std::memcpy(&v.q, &qbits, 4);
     std::memcpy(&v.s, &sbits, 4);
     std::memcpy(&v.t, &tbits, 4);
@@ -492,13 +525,15 @@ void vertex(std::uint32_t x, std::uint32_t y, std::uint32_t z, std::uint8_t f, b
 void write(std::uint32_t reg, std::uint64_t value) {
     State &s = g_state;
     if constexpr (kDiagnostics) ++g_writes[reg & 127u];
-    constexpr std::uint64_t kVertexRegs = (1ull << 0x01) | (1ull << 0x02) | (1ull << 0x03) | (1ull << 0x04) | (1ull << 0x05) | (1ull << 0x0A) | (1ull << 0x0C) | (1ull << 0x0D);
+    constexpr std::uint64_t kVertexRegs = (1ull << 0x01) | (1ull << 0x02) | (1ull << 0x03) | (1ull << 0x04) | (1ull << 0x05) |
+                                          (1ull << 0x0A) | (1ull << 0x0C) | (1ull << 0x0D);
     if (reg >= 64 || !((kVertexRegs >> reg) & 1u)) ++g_setup_generation;
     if constexpr (kDiagnostics) {
         static const char *seq = std::getenv("PS2_TRACE_GSSEQ");
         if (seq) {
             static std::uint64_t n = 0, start = std::strtoull(seq, nullptr, 10);
-            if (++n >= start && n < start + 100000) std::fprintf(stderr, "[gs] w %02X %016llX\n", reg, static_cast<unsigned long long>(value));
+            if (++n >= start && n < start + 100000)
+                std::fprintf(stderr, "[gs] w %02X %016llX\n", reg, static_cast<unsigned long long>(value));
         }
     }
     switch (reg) {
@@ -509,35 +544,50 @@ void write(std::uint32_t reg, std::uint64_t value) {
     case 0x01: s.rgbaq = value; break;
     case 0x02: s.st = value; break;
     case 0x03: s.uv = value; break;
-    case 0x04: vertex(static_cast<std::uint32_t>(value) & 0xFFFFu, static_cast<std::uint32_t>(value >> 16) & 0xFFFFu,
-                      static_cast<std::uint32_t>(value >> 32) & 0xFFFFFFu, static_cast<std::uint8_t>(value >> 56), true); break;
-    case 0x05: vertex(static_cast<std::uint32_t>(value) & 0xFFFFu, static_cast<std::uint32_t>(value >> 16) & 0xFFFFu,
-                      static_cast<std::uint32_t>(value >> 32), static_cast<std::uint8_t>(s.fog >> 56), true); break;
-    case 0x06: case 0x07:
+    case 0x04:
+        vertex(static_cast<std::uint32_t>(value) & 0xFFFFu, static_cast<std::uint32_t>(value >> 16) & 0xFFFFu,
+               static_cast<std::uint32_t>(value >> 32) & 0xFFFFFFu, static_cast<std::uint8_t>(value >> 56), true);
+        break;
+    case 0x05:
+        vertex(static_cast<std::uint32_t>(value) & 0xFFFFu, static_cast<std::uint32_t>(value >> 16) & 0xFFFFu,
+               static_cast<std::uint32_t>(value >> 32), static_cast<std::uint8_t>(s.fog >> 56), true);
+        break;
+    case 0x06:
+    case 0x07:
         s.ctx[reg - 6].tex0 = value;
         load_clut(value);
         break;
-    case 0x08: case 0x09: s.ctx[reg - 8].clamp = value; break;
+    case 0x08:
+    case 0x09: s.ctx[reg - 8].clamp = value; break;
     case 0x0A: s.fog = value; break;
-    case 0x0C: vertex(static_cast<std::uint32_t>(value) & 0xFFFFu, static_cast<std::uint32_t>(value >> 16) & 0xFFFFu,
-                      static_cast<std::uint32_t>(value >> 32) & 0xFFFFFFu, static_cast<std::uint8_t>(value >> 56), false); break;
-    case 0x0D: vertex(static_cast<std::uint32_t>(value) & 0xFFFFu, static_cast<std::uint32_t>(value >> 16) & 0xFFFFu,
-                      static_cast<std::uint32_t>(value >> 32), static_cast<std::uint8_t>(s.fog >> 56), false); break;
-    case 0x14: case 0x15: s.ctx[reg - 0x14].tex1 = value; break;
-    case 0x16: case 0x17: {
+    case 0x0C:
+        vertex(static_cast<std::uint32_t>(value) & 0xFFFFu, static_cast<std::uint32_t>(value >> 16) & 0xFFFFu,
+               static_cast<std::uint32_t>(value >> 32) & 0xFFFFFFu, static_cast<std::uint8_t>(value >> 56), false);
+        break;
+    case 0x0D:
+        vertex(static_cast<std::uint32_t>(value) & 0xFFFFu, static_cast<std::uint32_t>(value >> 16) & 0xFFFFu,
+               static_cast<std::uint32_t>(value >> 32), static_cast<std::uint8_t>(s.fog >> 56), false);
+        break;
+    case 0x14:
+    case 0x15: s.ctx[reg - 0x14].tex1 = value; break;
+    case 0x16:
+    case 0x17: {
         Context &c = s.ctx[reg - 0x16];
         const std::uint64_t mask = 0xFFFFFFE0'03F00000ull;
         c.tex0 = (c.tex0 & ~mask) | (value & mask);
         load_clut(c.tex0);
         break;
     }
-    case 0x18: case 0x19: s.ctx[reg - 0x18].xyoffset = value; break;
+    case 0x18:
+    case 0x19: s.ctx[reg - 0x18].xyoffset = value; break;
     case 0x1A: s.prmodecont = value; break;
     case 0x1B: s.prmode = value; break;
     case 0x1C: s.texclut = value; break;
     case 0x22: s.scanmsk = value; break;
-    case 0x34: case 0x35: s.ctx[reg - 0x34].miptbp1 = value; break;
-    case 0x36: case 0x37: s.ctx[reg - 0x36].miptbp2 = value; break;
+    case 0x34:
+    case 0x35: s.ctx[reg - 0x34].miptbp1 = value; break;
+    case 0x36:
+    case 0x37: s.ctx[reg - 0x36].miptbp2 = value; break;
     case 0x3B: s.texa = value; break;
     case 0x3D: s.fogcol = value; break;
     case 0x3F:
@@ -545,46 +595,58 @@ void write(std::uint32_t reg, std::uint64_t value) {
         if (gpu_on()) gpu::texflush();
 #endif
         break;
-    case 0x40: case 0x41: s.ctx[reg - 0x40].scissor = value; break;
-    case 0x42: case 0x43: s.ctx[reg - 0x42].alpha = value; break;
+    case 0x40:
+    case 0x41: s.ctx[reg - 0x40].scissor = value; break;
+    case 0x42:
+    case 0x43: s.ctx[reg - 0x42].alpha = value; break;
     case 0x44: s.dimx = value; break;
     case 0x45: s.dthe = value; break;
     case 0x46: s.colclamp = value; break;
-    case 0x47: case 0x48: s.ctx[reg - 0x47].test = value; break;
+    case 0x47:
+    case 0x48: s.ctx[reg - 0x47].test = value; break;
     case 0x49: s.pabe = value; break;
-    case 0x4A: case 0x4B: s.ctx[reg - 0x4A].fba = value; break;
-    case 0x4C: case 0x4D: s.ctx[reg - 0x4C].frame = value; break;
-    case 0x4E: case 0x4F: s.ctx[reg - 0x4E].zbuf = value; break;
+    case 0x4A:
+    case 0x4B: s.ctx[reg - 0x4A].fba = value; break;
+    case 0x4C:
+    case 0x4D: s.ctx[reg - 0x4C].frame = value; break;
+    case 0x4E:
+    case 0x4F: s.ctx[reg - 0x4E].zbuf = value; break;
     case 0x50: s.bitbltbuf = value; break;
     case 0x51: s.trxpos = value; break;
     case 0x52: s.trxreg = value; break;
     case 0x53:
         if (trace_display()) {
-            std::fprintf(stderr, "[gs] trx dir %llu buf 0x%016llX pos 0x%016llX reg 0x%016llX\n", static_cast<unsigned long long>(value & 3u),
-                         static_cast<unsigned long long>(s.bitbltbuf), static_cast<unsigned long long>(s.trxpos), static_cast<unsigned long long>(s.trxreg));
+            std::fprintf(stderr, "[gs] trx dir %llu buf 0x%016llX pos 0x%016llX reg 0x%016llX\n",
+                         static_cast<unsigned long long>(value & 3u), static_cast<unsigned long long>(s.bitbltbuf),
+                         static_cast<unsigned long long>(s.trxpos), static_cast<unsigned long long>(s.trxreg));
         }
         s.trxdir = value;
         g_transfer = Transfer{};
         g_carried = 0;
 #ifdef PS2_GPU
         if (gpu_on()) {
-            if ((value & 3u) == 0) gpu::image_begin(s);
-            else if ((value & 3u) == 2) gpu::local_copy(s);
-            else if ((value & 3u) == 1 && !cpu_raster()) download_source(s);
+            if ((value & 3u) == 0)
+                gpu::image_begin(s);
+            else if ((value & 3u) == 2)
+                gpu::local_copy(s);
+            else if ((value & 3u) == 1 && !cpu_raster())
+                download_source(s);
         }
 #endif
-        if ((value & 3u) == 0) g_transfer.active = true;
-        else if ((value & 3u) == 2) { if (cpu_raster()) local_copy(); }
-        else if ((value & 3u) == 1) g_transfer.active = true;
+        if ((value & 3u) == 0)
+            g_transfer.active = true;
+        else if ((value & 3u) == 2) {
+            if (cpu_raster()) local_copy();
+        } else if ((value & 3u) == 1)
+            g_transfer.active = true;
         break;
-    case 0x54:
-        feed_image(reinterpret_cast<const std::uint8_t *>(&value), 8);
-        break;
-    case 0x60: case 0x61: case 0x62:
+    case 0x54: feed_image(reinterpret_cast<const std::uint8_t *>(&value), 8); break;
+    case 0x60:
+    case 0x61:
+    case 0x62:
         if (!queue::active()) signal(reg, value);
         break;
-    default:
-        break;
+    default: break;
     }
 }
 
@@ -617,11 +679,10 @@ void write_textured_vertices(const std::uint8_t *data, std::uint32_t count) {
         std::memcpy(&s.q, &q, 4);
         std::memcpy(colour, data + 16, 16);
         std::memcpy(xyzf, data + 32, 16);
-        s.rgbaq = (colour[0] & 255u) | ((colour[1] & 255u) << 8) |
-                  ((colour[2] & 255u) << 16) | (colour[3] << 24) |
+        s.rgbaq = (colour[0] & 255u) | ((colour[1] & 255u) << 8) | ((colour[2] & 255u) << 16) | (colour[3] << 24) |
                   (static_cast<std::uint64_t>(q) << 32);
-        vertex(xyzf[0] & 65535u, xyzf[1] & 65535u, (xyzf[2] >> 4) & 0xffffffu,
-               static_cast<std::uint8_t>(xyzf[3] >> 4), !(xyzf[3] & 0x8000u));
+        vertex(xyzf[0] & 65535u, xyzf[1] & 65535u, (xyzf[2] >> 4) & 0xffffffu, static_cast<std::uint8_t>(xyzf[3] >> 4),
+               !(xyzf[3] & 0x8000u));
     }
 }
 
@@ -631,7 +692,8 @@ void write_packed(std::uint32_t reg, const Reg128 &q) {
         static const char *const seq = std::getenv("PS2_TRACE_GSSEQ");
         if (seq) [[unlikely]] {
             static std::uint64_t n = 0, start = std::strtoull(seq, nullptr, 10);
-            if (++n >= start && n < start + 100000) std::fprintf(stderr, "[gs] w %02X %016llX\n", reg, static_cast<unsigned long long>(q.d[0]));
+            if (++n >= start && n < start + 100000)
+                std::fprintf(stderr, "[gs] w %02X %016llX\n", reg, static_cast<unsigned long long>(q.d[0]));
         }
     }
     switch (reg) {
@@ -656,15 +718,20 @@ void write_packed(std::uint32_t reg, const Reg128 &q) {
         break;
     }
     case 0x5: {
-        const std::uint64_t v = (q.w[0] & 0xFFFFu) | (static_cast<std::uint64_t>(q.w[1] & 0xFFFFu) << 16) | (static_cast<std::uint64_t>(q.w[2]) << 32);
+        const std::uint64_t v =
+            (q.w[0] & 0xFFFFu) | (static_cast<std::uint64_t>(q.w[1] & 0xFFFFu) << 16) | (static_cast<std::uint64_t>(q.w[2]) << 32);
         write(((q.d[1] >> 47) & 1u) ? 0x0D : 0x05, v);
         break;
     }
     case 0xA: s.fog = static_cast<std::uint64_t>((q.w[3] >> 4) & 0xFFu) << 56; break;
-    case 0xC: write(0x0C, (q.w[0] & 0xFFFFu) | (static_cast<std::uint64_t>(q.w[1] & 0xFFFFu) << 16) |
-                              (static_cast<std::uint64_t>((q.w[2] >> 4) & 0xFFFFFFu) << 32) |
-                              (static_cast<std::uint64_t>((q.w[3] >> 4) & 0xFFu) << 56)); break;
-    case 0xD: write(0x0D, (q.w[0] & 0xFFFFu) | (static_cast<std::uint64_t>(q.w[1] & 0xFFFFu) << 16) | (static_cast<std::uint64_t>(q.w[2]) << 32)); break;
+    case 0xC:
+        write(0x0C, (q.w[0] & 0xFFFFu) | (static_cast<std::uint64_t>(q.w[1] & 0xFFFFu) << 16) |
+                        (static_cast<std::uint64_t>((q.w[2] >> 4) & 0xFFFFFFu) << 32) |
+                        (static_cast<std::uint64_t>((q.w[3] >> 4) & 0xFFu) << 56));
+        break;
+    case 0xD:
+        write(0x0D, (q.w[0] & 0xFFFFu) | (static_cast<std::uint64_t>(q.w[1] & 0xFFFFu) << 16) | (static_cast<std::uint64_t>(q.w[2]) << 32));
+        break;
     case 0xE: write(static_cast<std::uint32_t>(q.d[1] & 0xFFu), q.d[0]); break;
     case 0xF: break;
     default: write(reg, q.d[0]); break;
@@ -719,8 +786,10 @@ void render_read_image(std::uint8_t *data, std::uint32_t qwords) {
     }
     for (std::size_t bit = 0; bit + bits <= bytes * 8 && g_transfer.active; bit += bits) {
         const std::uint32_t v = next();
-        if (bits == 4) data[bit / 8] |= static_cast<std::uint8_t>((v & 15u) << (bit & 4));
-        else std::memcpy(data + bit / 8, &v, bits / 8);
+        if (bits == 4)
+            data[bit / 8] |= static_cast<std::uint8_t>((v & 15u) << (bit & 4));
+        else
+            std::memcpy(data + bit / 8, &v, bits / 8);
     }
 }
 
@@ -764,8 +833,10 @@ void write_privileged(std::uint32_t address, std::uint64_t value) {
         g_csr &= ~(value & 0x1Fu);
         if (value & 0x200u) {
             g_csr = 0x551B4000ull;
-            if (queue::active()) queue::post(queue::kVertexReset, 0, 0, nullptr, 0);
-            else g_state.count = 0;
+            if (queue::active())
+                queue::post(queue::kVertexReset, 0, 0, nullptr, 0);
+            else
+                g_state.count = 0;
         }
         break;
     case 0x1010:
@@ -784,14 +855,16 @@ void vblank(bool start) {
         raise(8);
         if (queue::active()) queue::post(queue::kVblank, 0, 0, nullptr, 0);
 #ifdef PS2_GPU
-        else if (gpu_on()) gpu::flush();
+        else if (gpu_on())
+            gpu::flush();
 #endif
     }
 }
 
 bool interlaced_odd_field() { return g_odd_field; }
 
-bool attach_window(int kind, void *display, std::uint64_t window, void *surface, const char *selector, std::uint32_t width, std::uint32_t height) {
+bool attach_window(int kind, void *display, std::uint64_t window, void *surface, const char *selector, std::uint32_t width,
+                   std::uint32_t height) {
 #ifdef PS2_GPU
     if (gpu::mode() != gpu::Mode::primary) return false;
     const gpu::SurfaceTarget target{static_cast<gpu::SurfaceTarget::Kind>(kind), display, window, surface, selector, width, height};
@@ -828,18 +901,28 @@ bool present(const DisplayRegs &r) {
     const int circuit = (r.pmode & 2u) ? 1 : (r.pmode & 1u) ? 0 : -1;
     if (circuit < 0) return true;
     const std::uint64_t fb = r.dispfb[circuit], disp = r.display[circuit];
-    const std::uint32_t magh = (static_cast<std::uint32_t>(disp >> 23) & 0xFu) + 1, magv = (static_cast<std::uint32_t>(disp >> 27) & 3u) + 1;
-    const std::uint32_t width = ((static_cast<std::uint32_t>(disp >> 32) & 0xFFFu) + 1) / magh, height = ((static_cast<std::uint32_t>(disp >> 44) & 0x7FFu) + 1) / magv;
+    const std::uint32_t magh = (static_cast<std::uint32_t>(disp >> 23) & 0xFu) + 1,
+                        magv = (static_cast<std::uint32_t>(disp >> 27) & 3u) + 1;
+    const std::uint32_t width = ((static_cast<std::uint32_t>(disp >> 32) & 0xFFFu) + 1) / magh,
+                        height = ((static_cast<std::uint32_t>(disp >> 44) & 0x7FFu) + 1) / magv;
     if (!width || !height || width > 2048 || height > 2048) return true;
-    const gpu::DisplaySource src{(static_cast<std::uint32_t>(fb) & 0x1FFu) * 32, static_cast<std::uint32_t>(fb >> 9) & 0x3Fu, static_cast<std::uint32_t>(fb >> 15) & 0x1Fu,
-                                 static_cast<std::uint32_t>(fb >> 32) & 0x7FFu, static_cast<std::uint32_t>(fb >> 43) & 0x7FFu, width, height, (r.smode2 & 3u) == 3u};
+    const gpu::DisplaySource src{(static_cast<std::uint32_t>(fb) & 0x1FFu) * 32,
+                                 static_cast<std::uint32_t>(fb >> 9) & 0x3Fu,
+                                 static_cast<std::uint32_t>(fb >> 15) & 0x1Fu,
+                                 static_cast<std::uint32_t>(fb >> 32) & 0x7FFu,
+                                 static_cast<std::uint32_t>(fb >> 43) & 0x7FFu,
+                                 width,
+                                 height,
+                                 (r.smode2 & 3u) == 3u};
     return gpu::present(src);
 #else
     return false;
 #endif
 }
 
-bool display(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) { return display(display_regs(), rgba, width, height); }
+bool display(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) {
+    return display(display_regs(), rgba, width, height);
+}
 
 bool display(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) {
     const int circuit = (r.pmode & 2u) ? 1 : (r.pmode & 1u) ? 0 : -1;
@@ -848,8 +931,10 @@ bool display(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uint32
     const std::uint32_t fbp = static_cast<std::uint32_t>(fb) & 0x1FFu, fbw = static_cast<std::uint32_t>(fb >> 9) & 0x3Fu;
     const std::uint32_t psm = static_cast<std::uint32_t>(fb >> 15) & 0x1Fu;
     const std::uint32_t dbx = static_cast<std::uint32_t>(fb >> 32) & 0x7FFu, dby = static_cast<std::uint32_t>(fb >> 43) & 0x7FFu;
-    const std::uint32_t magh = (static_cast<std::uint32_t>(disp >> 23) & 0xFu) + 1, magv = (static_cast<std::uint32_t>(disp >> 27) & 3u) + 1;
-    const std::uint32_t dw = (static_cast<std::uint32_t>(disp >> 32) & 0xFFFu) + 1, dh = (static_cast<std::uint32_t>(disp >> 44) & 0x7FFu) + 1;
+    const std::uint32_t magh = (static_cast<std::uint32_t>(disp >> 23) & 0xFu) + 1,
+                        magv = (static_cast<std::uint32_t>(disp >> 27) & 3u) + 1;
+    const std::uint32_t dw = (static_cast<std::uint32_t>(disp >> 32) & 0xFFFu) + 1,
+                        dh = (static_cast<std::uint32_t>(disp >> 44) & 0x7FFu) + 1;
     width = dw / magh;
     height = dh / magv;
     if (!width || !height || width > 2048 || height > 2048) return false;
@@ -867,8 +952,7 @@ bool display(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uint32
     for (std::uint32_t y = 0; y < height; ++y)
         for (std::uint32_t x = 0; x < width; ++x) {
             std::uint32_t c = read_pixel(psm, fbp * 32, fbw, dbx + x, dby + (halved ? y / 2 : y));
-            if (psm == PSMCT16 || psm == PSMCT16S)
-                c = ((c & 0x1Fu) << 3) | ((c & 0x3E0u) << 6) | ((c & 0x7C00u) << 9) | 0xFF000000u;
+            if (psm == PSMCT16 || psm == PSMCT16S) c = ((c & 0x1Fu) << 3) | ((c & 0x3E0u) << 6) | ((c & 0x7C00u) << 9) | 0xFF000000u;
             rgba[static_cast<std::size_t>(y) * width + x] = c | 0xFF000000u;
         }
 #ifdef PS2_GPU
@@ -878,7 +962,8 @@ bool display(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uint32
         for (std::size_t i = 0; i < rgba.size(); ++i) {
             int delta = 0;
             for (int ch = 0; ch < 24; ch += 8)
-                delta = std::max(delta, std::abs(static_cast<int>((rgba[i] >> ch) & 0xFFu) - static_cast<int>((g_gpu_frame[i] >> ch) & 0xFFu)));
+                delta =
+                    std::max(delta, std::abs(static_cast<int>((rgba[i] >> ch) & 0xFFu) - static_cast<int>((g_gpu_frame[i] >> ch) & 0xFFu)));
             if (delta > 2) ++differ;
             worst = std::max(worst, delta);
         }
@@ -889,7 +974,9 @@ bool display(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uint32
     return true;
 }
 
-bool copy_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) { return copy_frame(display_regs(), rgba, width, height); }
+bool copy_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) {
+    return copy_frame(display_regs(), rgba, width, height);
+}
 
 bool copy_frame(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height,
                 const std::uint32_t **borrowed) {
@@ -898,14 +985,12 @@ bool copy_frame(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uin
     // A published vector is read-only until its slot is released. The three
     // presenter slots can hold at most three allocations across both swaps.
     static std::vector<std::uint32_t> parked[3];
-    static const bool share = EM_ASM_INT({
-        return Module.borrowFrames = !!Module.pixelProducer?.retains;
+    static const bool share = EM_ASM_INT({ return Module.borrowFrames = !!Module.pixelProducer ?.retains;
     });
-    const auto pinned = [](const auto &v) {
-        return !v.empty() && EM_ASM_INT({ return Module.pixelProducer.retains($0 >>> 0); }, v.data());
-    };
+    const auto pinned = [](const auto &v) { return !v.empty() && EM_ASM_INT({ return Module.pixelProducer.retains($0 >>> 0); }, v.data()); };
     const auto spare = [&]() -> std::vector<std::uint32_t> & {
-        for (auto &v : parked) if (!pinned(v)) return v;
+        for (auto &v : parked)
+            if (!pinned(v)) return v;
         std::abort(); // Called only with at least one pin outside parked[].
     };
     if (share && pinned(rgba)) rgba.swap(spare());
@@ -916,11 +1001,19 @@ bool copy_frame(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uin
         const int circuit = (r.pmode & 2u) ? 1 : (r.pmode & 1u) ? 0 : -1;
         if (circuit < 0) return false;
         const std::uint64_t fb = r.dispfb[circuit], disp = r.display[circuit];
-        const std::uint32_t magh = (static_cast<std::uint32_t>(disp >> 23) & 0xFu) + 1, magv = (static_cast<std::uint32_t>(disp >> 27) & 3u) + 1;
-        const std::uint32_t w = ((static_cast<std::uint32_t>(disp >> 32) & 0xFFFu) + 1) / magh, h = ((static_cast<std::uint32_t>(disp >> 44) & 0x7FFu) + 1) / magv;
+        const std::uint32_t magh = (static_cast<std::uint32_t>(disp >> 23) & 0xFu) + 1,
+                            magv = (static_cast<std::uint32_t>(disp >> 27) & 3u) + 1;
+        const std::uint32_t w = ((static_cast<std::uint32_t>(disp >> 32) & 0xFFFu) + 1) / magh,
+                            h = ((static_cast<std::uint32_t>(disp >> 44) & 0x7FFu) + 1) / magv;
         if (!w || !h || w > 2048 || h > 2048) return false;
-        const gpu::DisplaySource src{(static_cast<std::uint32_t>(fb) & 0x1FFu) * 32, static_cast<std::uint32_t>(fb >> 9) & 0x3Fu, static_cast<std::uint32_t>(fb >> 15) & 0x1Fu,
-                                     static_cast<std::uint32_t>(fb >> 32) & 0x7FFu, static_cast<std::uint32_t>(fb >> 43) & 0x7FFu, w, h, (r.smode2 & 3u) == 3u};
+        const gpu::DisplaySource src{(static_cast<std::uint32_t>(fb) & 0x1FFu) * 32,
+                                     static_cast<std::uint32_t>(fb >> 9) & 0x3Fu,
+                                     static_cast<std::uint32_t>(fb >> 15) & 0x1Fu,
+                                     static_cast<std::uint32_t>(fb >> 32) & 0x7FFu,
+                                     static_cast<std::uint32_t>(fb >> 43) & 0x7FFu,
+                                     w,
+                                     h,
+                                     (r.smode2 & 3u) == 3u};
         got = gpu::display_async(src, rgba, width, height);
     } else
 #endif
@@ -1016,8 +1109,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
         if (!(n & 7u) && elapsed_ms() > budget_ms) return Rendered::busy;
         bool presented = false, submitted = false;
         switch (h.type) {
-        case queue::kGif:
-            gif::render(static_cast<int>(h.arg0), payload, h.arg1);
+        case queue::kGif: gif::render(static_cast<int>(h.arg0), payload, h.arg1);
 #if defined(PS2_GPU) && defined(__EMSCRIPTEN__)
             if (gpu_on()) submitted = gpu::flush_pending();
 #endif
@@ -1086,7 +1178,8 @@ void dump_region(const char *spec) {
     for (unsigned y = 0; y < h; ++y)
         for (unsigned x = 0; x < w; ++x) {
             const std::uint32_t c = read_pixel(psm, bp, bw, x, y);
-            const std::uint8_t px[3] = {static_cast<std::uint8_t>(c), static_cast<std::uint8_t>(c >> 8), static_cast<std::uint8_t>(c >> 16)};
+            const std::uint8_t px[3] = {static_cast<std::uint8_t>(c), static_cast<std::uint8_t>(c >> 8),
+                                        static_cast<std::uint8_t>(c >> 16)};
             std::fwrite(px, 1, 3, f);
         }
     std::fclose(f);
@@ -1106,7 +1199,7 @@ void stats() {
     }
 }
 
-}
+} // namespace ps2::gs
 
 namespace ps2::gs {
 
@@ -1166,7 +1259,7 @@ void render_state(ps2::state::Stream &s) {
 #endif
 }
 
-}
+} // namespace
 
 void serve_state(const void *payload) {
     std::uintptr_t target;
@@ -1194,4 +1287,4 @@ void state(ps2::state::Stream &s) {
     if (!g_state_error.empty()) throw std::runtime_error(g_state_error);
 }
 
-}
+} // namespace ps2::gs

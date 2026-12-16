@@ -25,8 +25,8 @@ void expect(bool ok, const char *message) {
 ps2::Reg128 program(unsigned immediate) {
     ps2::Reg128 code{};
     code.w[0] = (0x08u << 25) | (1u << 16) | immediate; // IADDIU VI1, VI0, immediate
-    code.w[1] = 0x400002FF; // NOP with E bit
-    code.w[2] = 0x8000033C; // NOP delay slot
+    code.w[1] = 0x400002FF;                             // NOP with E bit
+    code.w[2] = 0x8000033C;                             // NOP delay slot
     code.w[3] = 0x000002FF;
     return code;
 }
@@ -103,7 +103,7 @@ void check_vu0_flags(std::uint32_t alias) {
     expect(r.tpc == 16, "VU0 lost its E-bit delay slot");
 }
 
-}
+} // namespace
 
 int main() {
     try {

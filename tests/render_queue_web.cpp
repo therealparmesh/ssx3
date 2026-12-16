@@ -44,8 +44,10 @@ EM_JS(int, finish_wake_test, (), {
 
 void *produce(void *wake_only) {
     while (!armed.load()) emscripten_futex_wait(&armed, 0, 100);
-    if (wake_only) ps2::gs::queue::render().wake();
-    else ps2::gs::queue::render().post(ps2::gs::queue::kVblank, 0x1234, 0, nullptr, 0);
+    if (wake_only)
+        ps2::gs::queue::render().wake();
+    else
+        ps2::gs::queue::render().post(ps2::gs::queue::kVblank, 0x1234, 0, nullptr, 0);
     return nullptr;
 }
 
@@ -74,9 +76,9 @@ int main() {
             pthread_join(worker, nullptr);
         }
         if (!finish_wake_test()) throw std::runtime_error("Old wake paths ran or producer callback was not retired");
-        std::puts(proxy
-            ? "PASS: explicit Wasm producer wakes with old paths withheld; post/wake, command integrity and callback retirement pass"
-            : "PASS: native Wasm queue wait works with compatibility notification disabled");
+        std::puts(
+            proxy ? "PASS: explicit Wasm producer wakes with old paths withheld; post/wake, command integrity and callback retirement pass"
+                  : "PASS: native Wasm queue wait works with compatibility notification disabled");
     } catch (const std::exception &error) {
         std::fprintf(stderr, "FAIL: %s\n", error.what());
         emscripten_force_exit(1);

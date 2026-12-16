@@ -26,7 +26,6 @@ constexpr bool kDiagnostics = false;
 constexpr bool kDiagnostics = true;
 #endif
 
-
 using namespace tables;
 
 struct NeedData {};
@@ -40,7 +39,7 @@ constexpr std::uint8_t kDefaultIntra[64] = {
     22, 26, 27, 29, 32, 35, 40, 48, 26, 27, 29, 32, 35, 40, 48, 58, 26, 27, 29, 34, 38, 46, 56, 69, 27, 29, 35, 38, 46, 56, 69, 83,
 };
 
-constexpr std::uint8_t kNonLinearScale[32] = {0,  1,  2,  3,  4,  5,  6,  7,  8,  10, 12, 14, 16, 18, 20, 22,
+constexpr std::uint8_t kNonLinearScale[32] = {0,  1,  2,  3,  4,  5,  6,  7,  8,  10, 12, 14, 16, 18, 20,  22,
                                               24, 28, 32, 36, 40, 44, 48, 52, 56, 64, 72, 80, 88, 96, 104, 112};
 
 struct Entry {
@@ -64,26 +63,26 @@ struct DctLookup {
     std::vector<DctEntry> entries;
 };
 
-template <std::size_t N>
-Lookup build(const Vlc (&table)[N]) {
+template <std::size_t N> Lookup build(const Vlc (&table)[N]) {
     Lookup l;
     for (const Vlc &e : table) l.bits = std::max<unsigned>(l.bits, e.length);
     l.entries.resize(std::size_t{1} << l.bits);
     for (const Vlc &e : table) {
         const unsigned shift = l.bits - e.length;
-        for (std::uint32_t i = 0; i < (1u << shift); ++i) l.entries[(static_cast<std::uint32_t>(e.code) << shift) | i] = {e.length, e.value};
+        for (std::uint32_t i = 0; i < (1u << shift); ++i)
+            l.entries[(static_cast<std::uint32_t>(e.code) << shift) | i] = {e.length, e.value};
     }
     return l;
 }
 
-template <std::size_t N>
-DctLookup build(const Dct (&table)[N]) {
+template <std::size_t N> DctLookup build(const Dct (&table)[N]) {
     DctLookup l;
     for (const Dct &e : table) l.bits = std::max<unsigned>(l.bits, e.length);
     l.entries.resize(std::size_t{1} << l.bits);
     for (const Dct &e : table) {
         const unsigned shift = l.bits - e.length;
-        for (std::uint32_t i = 0; i < (1u << shift); ++i) l.entries[(static_cast<std::uint32_t>(e.code) << shift) | i] = {e.length, e.run, e.level};
+        for (std::uint32_t i = 0; i < (1u << shift); ++i)
+            l.entries[(static_cast<std::uint32_t>(e.code) << shift) | i] = {e.length, e.run, e.level};
     }
     return l;
 }
@@ -154,9 +153,7 @@ bool have(std::size_t bits) {
 
 std::size_t available() { return g_in.size() * 8 > g_bit ? g_in.size() * 8 - g_bit : 0; }
 
-std::uint32_t bits_at(std::size_t bit, unsigned n) {
-    return detail::read_bits(g_in.data(), g_in.size(), bit, n);
-}
+std::uint32_t bits_at(std::size_t bit, unsigned n) { return detail::read_bits(g_in.data(), g_in.size(), bit, n); }
 
 std::uint32_t peek(unsigned n) {
     if (!have(n)) throw NeedData{};
@@ -205,7 +202,8 @@ void commit() {
 }
 
 void top_up() {
-    while (g_in.size() < kFifoBytes && pull()) {}
+    while (g_in.size() < kFifoBytes && pull()) {
+    }
 }
 
 unsigned dc_precision() { return (g_ctrl >> 16) & 3u; }
@@ -249,9 +247,12 @@ bool read_coefficient(const DctLookup &l, int &run, int &level, unsigned eob_bit
         run = static_cast<int>(get(6));
         if (mpeg1()) {
             int v = static_cast<int>(get(8));
-            if (v == 0) v = static_cast<int>(get(8));
-            else if (v == 128) v = static_cast<int>(get(8)) - 256;
-            else if (v > 128) v -= 256;
+            if (v == 0)
+                v = static_cast<int>(get(8));
+            else if (v == 128)
+                v = static_cast<int>(get(8)) - 256;
+            else if (v > 128)
+                v -= 256;
             level = v;
         } else {
             const int v = static_cast<int>(get(12));
@@ -272,9 +273,7 @@ bool read_coefficient(const DctLookup &l, int &run, int &level, unsigned eob_bit
     return true;
 }
 
-void idct(const int *in, std::int16_t *out) {
-    detail::inverse_dct(in, out, tables().cosines_by_frequency);
-}
+void idct(const int *in, std::int16_t *out) { detail::inverse_dct(in, out, tables().cosines_by_frequency); }
 
 void decode_coefficients(int *coef, int channel, bool intra) {
     std::fill(coef, coef + 64, 0);
@@ -328,15 +327,20 @@ void decode_macroblock(std::int16_t *raw, bool intra, bool field, bool dc_reset,
     const unsigned cbp = intra ? 0x3Fu : decode(tables().cbp) & 0xFFu;
     if (dc_reset) g_dc[0] = g_dc[1] = g_dc[2] = static_cast<std::int16_t>(128 << dc_precision());
     auto &cached = g_macroblock;
-    const bool resume = cached.valid && cached.command == g_command && cached.ctrl == g_ctrl &&
-        cached.bit == g_bit && cached.intra == intra && cached.field == field &&
-        cached.dc_reset == dc_reset && cached.qsc == qsc && cached.cbp == cbp &&
-        std::equal(g_dc, g_dc + 3, cached.initial_dc);
+    const bool resume = cached.valid && cached.command == g_command && cached.ctrl == g_ctrl && cached.bit == g_bit &&
+                        cached.intra == intra && cached.field == field && cached.dc_reset == dc_reset && cached.qsc == qsc &&
+                        cached.cbp == cbp && std::equal(g_dc, g_dc + 3, cached.initial_dc);
     if (!resume) {
         cached.valid = true;
-        cached.command = g_command; cached.ctrl = g_ctrl; cached.bit = g_bit;
-        cached.intra = intra; cached.field = field; cached.dc_reset = dc_reset;
-        cached.qsc = qsc; cached.cbp = cbp; cached.next = 0;
+        cached.command = g_command;
+        cached.ctrl = g_ctrl;
+        cached.bit = g_bit;
+        cached.intra = intra;
+        cached.field = field;
+        cached.dc_reset = dc_reset;
+        cached.qsc = qsc;
+        cached.cbp = cbp;
+        cached.next = 0;
         cached.resume_bit = g_bit;
         std::copy(g_dc, g_dc + 3, cached.initial_dc);
         std::copy(g_dc, g_dc + 3, cached.resume_dc);
@@ -382,8 +386,7 @@ bool start_code_follows() {
     return avail >= 8 && next == 0;
 }
 
-template <typename F>
-bool atomic(F &&body) {
+template <typename F> bool atomic(F &&body) {
     const std::size_t bit = g_bit;
     std::int16_t dc[3];
     std::memcpy(dc, g_dc, sizeof dc);
@@ -457,9 +460,7 @@ bool run_idec() {
                 }
             });
             break;
-        default:
-            g_ctrl |= kScd;
-            return true;
+        default: g_ctrl |= kScd; return true;
         }
         if (!ok) return false;
         commit();
@@ -473,8 +474,7 @@ bool run_command() {
         g_in.clear();
         g_bit = cmd & 0x7Fu;
         return true;
-    case kIdec:
-        return run_idec();
+    case kIdec: return run_idec();
     case kBdec: {
         const bool ok = atomic([&] {
             skip(cmd & 0x3Fu);
@@ -492,7 +492,10 @@ bool run_command() {
     }
     case kVdec: {
         const auto skipped = cmd & 0x3Fu;
-        if (!have(skipped)) { if constexpr (kDiagnostics) ++g_stalls; return false; }
+        if (!have(skipped)) {
+            if constexpr (kDiagnostics) ++g_stalls;
+            return false;
+        }
         const Lookup *table = nullptr;
         switch ((cmd >> 26) & 3u) {
         case 0: table = &tables().mbai; break;
@@ -512,14 +515,23 @@ bool run_command() {
         // This avoids an exception-catching lambda for every VDEC command.
         have(skipped + table->bits);
         const auto avail = available();
-        if (avail < skipped) { if constexpr (kDiagnostics) ++g_stalls; return false; }
+        if (avail < skipped) {
+            if constexpr (kDiagnostics) ++g_stalls;
+            return false;
+        }
         const Entry &entry = table->entries[bits_at(g_bit + skipped, table->bits)];
         if (!entry.length) {
-            if (avail - skipped < table->bits) { if constexpr (kDiagnostics) ++g_stalls; return false; }
+            if (avail - skipped < table->bits) {
+                if constexpr (kDiagnostics) ++g_stalls;
+                return false;
+            }
             g_bit += skipped;
             throw BadCode{};
         }
-        if (entry.length > avail - skipped) { if constexpr (kDiagnostics) ++g_stalls; return false; }
+        if (entry.length > avail - skipped) {
+            if constexpr (kDiagnostics) ++g_stalls;
+            return false;
+        }
         g_bit += skipped + entry.length;
         g_result = entry.value;
         commit();
@@ -527,7 +539,10 @@ bool run_command() {
     }
     case kFdec: {
         const auto skipped = cmd & 0x3Fu;
-        if (!have(skipped + 32)) { if constexpr (kDiagnostics) ++g_stalls; return false; }
+        if (!have(skipped + 32)) {
+            if constexpr (kDiagnostics) ++g_stalls;
+            return false;
+        }
         g_bit += skipped;
         g_result = bits_at(g_bit, 32);
         commit();
@@ -572,9 +587,7 @@ bool run_command() {
         g_th0 = static_cast<std::uint16_t>(cmd & 0x1FFu);
         g_th1 = static_cast<std::uint16_t>((cmd >> 16) & 0x1FFu);
         return true;
-    default:
-        std::fprintf(stderr, "[ipu] command 0x%08X is not implemented\n", cmd);
-        return true;
+    default: std::fprintf(stderr, "[ipu] command 0x%08X is not implemented\n", cmd); return true;
     }
 }
 
@@ -610,7 +623,7 @@ void step() {
     top_up();
 }
 
-}
+} // namespace
 
 void reset() {
     g_macroblock.valid = false;
@@ -629,10 +642,8 @@ void reset() {
 
 std::uint32_t read32(std::uint32_t a) {
     switch (a & 0xFFFFFFFCu) {
-    case 0x10002000u:
-        return g_last == kVdec || g_last == kFdec ? g_result : peek_now();
-    case 0x10002004u:
-        return g_busy ? 0x80000000u : 0u;
+    case 0x10002000u: return g_last == kVdec || g_last == kFdec ? g_result : peek_now();
+    case 0x10002004u: return g_busy ? 0x80000000u : 0u;
     case 0x10002010u: {
         const std::uint32_t ifc = g_starved ? 0u : static_cast<std::uint32_t>(std::min<std::size_t>(8, g_in.size() / 16));
         const std::uint32_t ofc = static_cast<std::uint32_t>(std::min<std::size_t>(8, (g_out.size() - g_out_pos) / 16));
@@ -649,12 +660,9 @@ std::uint32_t read32(std::uint32_t a) {
         }
         return (fp << 16) | (std::min<std::uint32_t>(ifc, 8) << 8) | bp;
     }
-    case 0x10002030u:
-        return g_busy ? 0u : peek_now();
-    case 0x10002034u:
-        return g_busy || available() < 32 ? 0x80000000u : 0u;
-    default:
-        return 0;
+    case 0x10002030u: return g_busy ? 0u : peek_now();
+    case 0x10002034u: return g_busy || available() < 32 ? 0x80000000u : 0u;
+    default: return 0;
     }
 }
 
@@ -731,7 +739,7 @@ void stats() {
                  g_in.size(), g_bit, g_out.size() - g_out_pos);
 }
 
-}
+} // namespace ps2::ipu
 
 namespace ps2::ipu {
 
@@ -763,4 +771,4 @@ void state(ps2::state::Stream &s) {
     s.pod(g_dc);
 }
 
-}
+} // namespace ps2::ipu

@@ -1,28 +1,45 @@
 // Exercise real worker startup after the page's GPU capability check succeeds.
-const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
+const fs = require('node:fs'),
+  path = require('node:path'),
+  os = require('node:os');
 const assert = require('node:assert/strict');
 const puppeteer = require(process.env.PUPPETEER_MODULE || 'puppeteer-core');
 const kind = process.argv[2] || 'firefox';
 assert(['chrome', 'firefox'].includes(kind));
 const output = process.env.SSX3_TEST_OUTPUT || fs.mkdtempSync(path.join(os.tmpdir(), 'ssx3-gpu-startup-'));
-fs.mkdirSync(output, {recursive: true});
+fs.mkdirSync(output, { recursive: true });
 let browser;
 (async () => {
-  browser = await puppeteer.launch(kind === 'firefox'
-    ? {browser: 'firefox', executablePath: '/usr/bin/firefox', headless: false,
-       extraPrefsFirefox: {'dom.webgpu.enabled': true}}
-    : {executablePath: '/usr/bin/chromium', headless: false,
-       args: ['--enable-unsafe-webgpu', '--enable-features=Vulkan']});
+  browser = await puppeteer.launch(
+    kind === 'firefox'
+      ? {
+          browser: 'firefox',
+          executablePath: '/usr/bin/firefox',
+          headless: false,
+          extraPrefsFirefox: { 'dom.webgpu.enabled': true },
+        }
+      : {
+          executablePath: '/usr/bin/chromium',
+          headless: false,
+          args: ['--enable-unsafe-webgpu', '--enable-features=Vulkan'],
+        }
+  );
   const results = [];
   for (const rejectDevice of [false, true]) {
-    const page = await browser.newPage(), errors = [], warnings = [];
-    page.on('pageerror', error => errors.push(error.message));
-    page.on('console', message => {if (message.type() === 'warn') warnings.push(message.text());});
-    await page.evaluateOnNewDocument(rejectDevice => {
+    const page = await browser.newPage(),
+      errors = [],
+      warnings = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    page.on('console', (message) => {
+      if (message.type() === 'warn') warnings.push(message.text());
+    });
+    await page.evaluateOnNewDocument((rejectDevice) => {
       const NativeWorker = Worker;
       window.Worker = class extends NativeWorker {
         constructor(url, options) {
-          const runtime = options?.name === "ssx3-runtime" && new URL(url, location.href).pathname.endsWith('/game-runtime-worker.js');
+          const runtime =
+            options?.name === 'ssx3-runtime' &&
+            new URL(url, location.href).pathname.endsWith('/game-runtime-worker.js');
           let target = url;
           if (runtime) {
             const code = `
@@ -54,7 +71,7 @@ let browser;
                   pauseReady: Module._ps2web_pause_ready?.()});
               });
               importScripts(${JSON.stringify(new URL(url, location.href).href)});`;
-            target = URL.createObjectURL(new Blob([code], {type: 'application/javascript'}));
+            target = URL.createObjectURL(new Blob([code], { type: 'application/javascript' }));
           }
           super(target, options);
           if (runtime) window.qaGpuRuntime = this;
@@ -64,49 +81,69 @@ let browser;
     const url = new URL(process.env.SSX3_TEST_URL || 'http://127.0.0.1:8681/');
     if (!rejectDevice) url.searchParams.set('nocard', '');
     await page.goto(url.href);
-    await page.waitForFunction(() => Module.failed || !document.getElementById('start').disabled, {timeout: 120000});
-    assert(!await page.evaluate(() => Module.failed), 'The page GPU probe must succeed');
-    if (rejectDevice) await page.evaluate(async () => {
-      const card = new Uint8Array(8650752);
-      for (let i = 0; i < card.length; ++i) card[i] = (i * 17 + (i >>> 8)) & 255;
-      await Module.workerRuntime.request('writeCard', [card], [card.buffer]);
+    await page.waitForFunction(() => Module.failed || !document.getElementById('start').disabled, {
+      timeout: 120000,
     });
+    assert(!(await page.evaluate(() => Module.failed)), 'The page GPU probe must succeed');
+    if (rejectDevice)
+      await page.evaluate(async () => {
+        const card = new Uint8Array(8650752);
+        for (let i = 0; i < card.length; ++i) card[i] = (i * 17 + (i >>> 8)) & 255;
+        await Module.workerRuntime.request('writeCard', [card], [card.buffer]);
+      });
     await page.click('#start');
-    await page.waitForFunction(rejectDevice => rejectDevice ? Module.failed : Module._ps2web_frames() >= 5,
-      {timeout: 120000}, rejectDevice);
+    await page.waitForFunction(
+      (rejectDevice) => (rejectDevice ? Module.failed : Module._ps2web_frames() >= 5),
+      { timeout: 120000 },
+      rejectDevice
+    );
     // A stopped UI alone is insufficient: the old implementation subsequently
     // launched the game workers and loaded guest state behind the error screen.
-    if (rejectDevice) await new Promise(resolve => setTimeout(resolve, 5000));
-    const workers = await page.evaluate(() => new Promise((resolve, reject) => {
-      const id = crypto.randomUUID(), worker = qaGpuRuntime;
-      const timer = setTimeout(() => reject(Error('GPU startup observer timeout')), 10000);
-      function reply({data}) {
-        if (data?.qaGpuStartupReply !== id) return;
-        clearTimeout(timer); worker.removeEventListener('message', reply); resolve(data);
-      }
-      worker.addEventListener('message', reply); worker.postMessage({qaGpuStartup: true, id});
+    if (rejectDevice) await new Promise((resolve) => setTimeout(resolve, 5000));
+    const workers = await page.evaluate(
+      () =>
+        new Promise((resolve, reject) => {
+          const id = crypto.randomUUID(),
+            worker = qaGpuRuntime;
+          const timer = setTimeout(() => reject(Error('GPU startup observer timeout')), 10000);
+          function reply({ data }) {
+            if (data?.qaGpuStartupReply !== id) return;
+            clearTimeout(timer);
+            worker.removeEventListener('message', reply);
+            resolve(data);
+          }
+          worker.addEventListener('message', reply);
+          worker.postMessage({ qaGpuStartup: true, id });
+        })
+    );
+    const state = await page.evaluate(() => ({
+      frame: Module._ps2web_frames(),
+      failed: !!Module.failed,
+      running: Module.running,
+      audio: audio?.state,
+      start: document.getElementById('start').textContent,
     }));
-    const state = await page.evaluate(() => ({frame: Module._ps2web_frames(), failed: !!Module.failed,
-      running: Module.running, audio: audio?.state, start: document.getElementById('start').textContent}));
-    const observation = {rejectDevice, workers, state, errors, warnings};
+    const observation = { rejectDevice, workers, state, errors, warnings };
     results.push(observation);
     fs.writeFileSync(path.join(output, 'result.json'), JSON.stringify(results, null, 2) + '\n');
-    await page.screenshot({path: path.join(output, rejectDevice ? 'gpu-rejected.png' : 'gpu-ready.png')});
+    await page.screenshot({ path: path.join(output, rejectDevice ? 'gpu-rejected.png' : 'gpu-ready.png') });
     assert(workers.requests > 0, 'Observe the native runtime device request');
     assert.deepEqual(errors, []);
     if (rejectDevice) {
       assert.equal(workers.starts, 0, 'GPU failure must precede all native game-worker starts');
       assert.equal(workers.pauseReady, 1, 'The unmodified card must be exportable after failed startup');
-      assert.equal(state.frame, 0); assert(state.failed && !state.running);
-      assert.notEqual(state.audio, 'running'); assert.match(state.start, /Reload/);
+      assert.equal(state.frame, 0);
+      assert(state.failed && !state.running);
+      assert.notEqual(state.audio, 'running');
+      assert.match(state.start, /Reload/);
       const recovered = await page.evaluate(async () => {
         const card = await Module.workerRuntime.request('readCard');
         for (let i = 0; i < card.length; ++i)
-          if (card[i] !== ((i * 17 + (i >>> 8)) & 255)) return {length: card.length, intact: false};
-        return {length: card.length, intact: true};
+          if (card[i] !== ((i * 17 + (i >>> 8)) & 255)) return { length: card.length, intact: false };
+        return { length: card.length, intact: true };
       });
       observation.cardRecovery = recovered;
-      assert.deepEqual(recovered, {length: 8650752, intact: true});
+      assert.deepEqual(recovered, { length: 8650752, intact: true });
     } else {
       const inline = kind === 'firefox' && url.searchParams.get('presenter') !== 'direct';
       assert.equal(workers.starts, inline ? 1 : 2, 'Unexpected number of native worker starts');
@@ -116,7 +153,15 @@ let browser;
   }
   fs.writeFileSync(path.join(output, 'result.json'), JSON.stringify(results, null, 2) + '\n');
   console.log('PASS', kind, 'healthy GPU starts workers; rejected native GPU starts none');
-})().catch(error => {
-  fs.writeFileSync(path.join(output, 'failure.json'), JSON.stringify({error: error.message}, null, 2) + '\n');
-  console.error(error); process.exitCode = 1;
-}).finally(async () => {await browser?.close();});
+})()
+  .catch((error) => {
+    fs.writeFileSync(
+      path.join(output, 'failure.json'),
+      JSON.stringify({ error: error.message }, null, 2) + '\n'
+    );
+    console.error(error);
+    process.exitCode = 1;
+  })
+  .finally(async () => {
+    await browser?.close();
+  });

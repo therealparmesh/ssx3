@@ -1,8 +1,7 @@
 const qaImport = self.importScripts.bind(self);
-self.importScripts = (...urls) =>
-  qaImport(...urls.map((file) => new URL(file, QA_BASE).href));
+self.importScripts = (...urls) => qaImport(...urls.map((file) => new URL(file, QA_BASE).href));
 let qaInput = null;
-self.addEventListener("message", (e) => {
+self.addEventListener('message', (e) => {
   const m = e.data;
   if (!m?.qaInput) return;
   try {
@@ -15,15 +14,15 @@ self.addEventListener("message", (e) => {
         resumes: [],
       };
       for (const [name, kind] of [
-        ["_ps2web_pad", "pads"],
-        ["_ps2web_pad_connected", "connected"],
-        ["_ps2web_pressure", "pressure"],
-        ["_ps2web_pause", "pause"],
+        ['_ps2web_pad', 'pads'],
+        ['_ps2web_pad_connected', 'connected'],
+        ['_ps2web_pressure', 'pressure'],
+        ['_ps2web_pause', 'pause'],
       ]) {
         const native = Module[name];
         Module[name] = function (...args) {
           const result = native.apply(this, args);
-          if (kind === "pause") {
+          if (kind === 'pause') {
             if (!args[0])
               qaInput.resumes.push(
                 JSON.parse(
@@ -31,8 +30,8 @@ self.addEventListener("message", (e) => {
                     pads: qaInput.pads,
                     connected: qaInput.connected,
                     pressure: qaInput.pressure,
-                  }),
-                ),
+                  })
+                )
               );
           } else qaInput[kind][args[0]] = args.slice(1);
           if (qaInput.events.length < 500)
@@ -55,4 +54,4 @@ self.addEventListener("message", (e) => {
     self.postMessage({ qaInputReply: m.id, error: error.message });
   }
 });
-importScripts("./game-runtime-worker.js");
+importScripts('./game-runtime-worker.js');

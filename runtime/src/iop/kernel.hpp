@@ -124,4 +124,4 @@ void trace_hle(const char *library, const char *function, const Cpu &c);
 extern bool g_trace_hle;
 extern bool g_trace_modules;
 
-}
+} // namespace ps2::iop::kernel

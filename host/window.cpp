@@ -18,10 +18,22 @@
 namespace {
 
 enum Button : std::uint16_t {
-    kSelect = 1u << 0, kL3 = 1u << 1, kR3 = 1u << 2, kStart = 1u << 3,
-    kUp = 1u << 4, kRight = 1u << 5, kDown = 1u << 6, kLeft = 1u << 7,
-    kL2 = 1u << 8, kR2 = 1u << 9, kL1 = 1u << 10, kR1 = 1u << 11,
-    kTriangle = 1u << 12, kCircle = 1u << 13, kCross = 1u << 14, kSquare = 1u << 15,
+    kSelect = 1u << 0,
+    kL3 = 1u << 1,
+    kR3 = 1u << 2,
+    kStart = 1u << 3,
+    kUp = 1u << 4,
+    kRight = 1u << 5,
+    kDown = 1u << 6,
+    kLeft = 1u << 7,
+    kL2 = 1u << 8,
+    kR2 = 1u << 9,
+    kL1 = 1u << 10,
+    kR1 = 1u << 11,
+    kTriangle = 1u << 12,
+    kCircle = 1u << 13,
+    kCross = 1u << 14,
+    kSquare = 1u << 15,
 };
 
 struct KeyBinding {
@@ -30,11 +42,13 @@ struct KeyBinding {
 };
 
 constexpr KeyBinding kKeys[] = {
-    {SDL_SCANCODE_UP, kUp},         {SDL_SCANCODE_DOWN, kDown},     {SDL_SCANCODE_LEFT, kLeft},
-    {SDL_SCANCODE_RIGHT, kRight},   {SDL_SCANCODE_Z, kCross},       {SDL_SCANCODE_X, kCircle},
-    {SDL_SCANCODE_A, kSquare},      {SDL_SCANCODE_S, kTriangle},    {SDL_SCANCODE_Q, kL1},
-    {SDL_SCANCODE_W, kR1},          {SDL_SCANCODE_1, kL2},          {SDL_SCANCODE_2, kR2},
-    {SDL_SCANCODE_RETURN, kStart},  {SDL_SCANCODE_BACKSPACE, kSelect},
+    {SDL_SCANCODE_UP, kUp},        {SDL_SCANCODE_DOWN, kDown},
+    {SDL_SCANCODE_LEFT, kLeft},    {SDL_SCANCODE_RIGHT, kRight},
+    {SDL_SCANCODE_Z, kCross},      {SDL_SCANCODE_X, kCircle},
+    {SDL_SCANCODE_A, kSquare},     {SDL_SCANCODE_S, kTriangle},
+    {SDL_SCANCODE_Q, kL1},         {SDL_SCANCODE_W, kR1},
+    {SDL_SCANCODE_1, kL2},         {SDL_SCANCODE_2, kR2},
+    {SDL_SCANCODE_RETURN, kStart}, {SDL_SCANCODE_BACKSPACE, kSelect},
 };
 
 struct PadBinding {
@@ -43,13 +57,11 @@ struct PadBinding {
 };
 
 constexpr PadBinding kPadButtons[] = {
-    {SDL_CONTROLLER_BUTTON_A, kCross},          {SDL_CONTROLLER_BUTTON_B, kCircle},
-    {SDL_CONTROLLER_BUTTON_X, kSquare},         {SDL_CONTROLLER_BUTTON_Y, kTriangle},
-    {SDL_CONTROLLER_BUTTON_LEFTSHOULDER, kL1},  {SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, kR1},
-    {SDL_CONTROLLER_BUTTON_LEFTSTICK, kL3},     {SDL_CONTROLLER_BUTTON_RIGHTSTICK, kR3},
-    {SDL_CONTROLLER_BUTTON_BACK, kSelect},      {SDL_CONTROLLER_BUTTON_START, kStart},
-    {SDL_CONTROLLER_BUTTON_DPAD_UP, kUp},       {SDL_CONTROLLER_BUTTON_DPAD_DOWN, kDown},
-    {SDL_CONTROLLER_BUTTON_DPAD_LEFT, kLeft},   {SDL_CONTROLLER_BUTTON_DPAD_RIGHT, kRight},
+    {SDL_CONTROLLER_BUTTON_A, kCross},        {SDL_CONTROLLER_BUTTON_B, kCircle},         {SDL_CONTROLLER_BUTTON_X, kSquare},
+    {SDL_CONTROLLER_BUTTON_Y, kTriangle},     {SDL_CONTROLLER_BUTTON_LEFTSHOULDER, kL1},  {SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, kR1},
+    {SDL_CONTROLLER_BUTTON_LEFTSTICK, kL3},   {SDL_CONTROLLER_BUTTON_RIGHTSTICK, kR3},    {SDL_CONTROLLER_BUTTON_BACK, kSelect},
+    {SDL_CONTROLLER_BUTTON_START, kStart},    {SDL_CONTROLLER_BUTTON_DPAD_UP, kUp},       {SDL_CONTROLLER_BUTTON_DPAD_DOWN, kDown},
+    {SDL_CONTROLLER_BUTTON_DPAD_LEFT, kLeft}, {SDL_CONTROLLER_BUTTON_DPAD_RIGHT, kRight},
 };
 
 SDL_Window *g_window = nullptr;
@@ -118,7 +130,8 @@ void rumble(int port) {
     const double strong = (motors >> 8) < 16 ? 0.0 : std::sqrt((motors >> 8) / 255.0);
     const bool weak = motors & 1u;
     const Uint32 now = SDL_GetTicks();
-    if (std::fabs(strong - last_strong[port]) <= 0.08 && weak == last_weak[port] && (!(strong > 0.0 || weak) || now - sent[port] < 100)) return;
+    if (std::fabs(strong - last_strong[port]) <= 0.08 && weak == last_weak[port] && (!(strong > 0.0 || weak) || now - sent[port] < 100))
+        return;
     last_strong[port] = strong;
     last_weak[port] = weak;
     sent[port] = now;
@@ -174,8 +187,9 @@ void poll_port(int port) {
     }
     rumble(port);
     static std::uint64_t last[2] = {~0ull, ~0ull};
-    const std::uint64_t state = pressed | (static_cast<std::uint64_t>(rx) << 16) | (static_cast<std::uint64_t>(ry) << 24) | (static_cast<std::uint64_t>(lx) << 32) |
-                                (static_cast<std::uint64_t>(ly) << 40) | (static_cast<std::uint64_t>(l2) << 48) | (static_cast<std::uint64_t>(r2) << 56);
+    const std::uint64_t state = pressed | (static_cast<std::uint64_t>(rx) << 16) | (static_cast<std::uint64_t>(ry) << 24) |
+                                (static_cast<std::uint64_t>(lx) << 32) | (static_cast<std::uint64_t>(ly) << 40) |
+                                (static_cast<std::uint64_t>(l2) << 48) | (static_cast<std::uint64_t>(r2) << 56);
     if (state == last[port]) return;
     last[port] = state;
     ps2::set_pad_pressure(8, l2, port);
@@ -216,8 +230,10 @@ void poll() {
 void show_pixels(const std::uint32_t *rgba, std::uint32_t w, std::uint32_t h) {
     if (w != g_tex_w || h != g_tex_h) {
         if (g_texture) SDL_DestroyTexture(g_texture);
-        g_texture = SDL_CreateTexture(g_renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, static_cast<int>(w), static_cast<int>(h));
-        SDL_RenderSetLogicalSize(g_renderer, static_cast<int>(w), static_cast<int>(w) * (ps2::g_options.widescreen ? 9 : 3) / (ps2::g_options.widescreen ? 16 : 4));
+        g_texture =
+            SDL_CreateTexture(g_renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, static_cast<int>(w), static_cast<int>(h));
+        SDL_RenderSetLogicalSize(g_renderer, static_cast<int>(w),
+                                 static_cast<int>(w) * (ps2::g_options.widescreen ? 9 : 3) / (ps2::g_options.widescreen ? 16 : 4));
         g_tex_w = w;
         g_tex_h = h;
     }
@@ -258,7 +274,8 @@ void pace() {
 double process_cpu_seconds() {
     rusage usage{};
     getrusage(RUSAGE_SELF, &usage);
-    return static_cast<double>(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) + static_cast<double>(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) / 1e6;
+    return static_cast<double>(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) +
+           static_cast<double>(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) / 1e6;
 }
 
 double resident_mb() {
@@ -285,8 +302,9 @@ void show_speed() {
     const double cpu = process_cpu_seconds(), gpu = ps2::gpu_busy_ms();
     char title[192];
     const double queued = g_audio ? SDL_GetQueuedAudioSize(g_audio) / static_cast<double>(kAudioBytesPerMs) : 0.0;
-    std::snprintf(title, sizeof title, "ps2-web-recomp  %.1f fps  CPU %.0f%%  GPU %.0f%%  RAM %.0f MB  audio %.0f ms", static_cast<double>(frames) / seconds,
-                  (cpu - cpu_start) / seconds * 100.0, (gpu - gpu_start) / (seconds * 10.0), resident_mb(), queued);
+    std::snprintf(title, sizeof title, "ps2-web-recomp  %.1f fps  CPU %.0f%%  GPU %.0f%%  RAM %.0f MB  audio %.0f ms",
+                  static_cast<double>(frames) / seconds, (cpu - cpu_start) / seconds * 100.0, (gpu - gpu_start) / (seconds * 10.0),
+                  resident_mb(), queued);
     SDL_SetWindowTitle(g_window, title);
     start = now;
     frames = 0;
@@ -306,7 +324,7 @@ void queue_audio(const std::int16_t *samples, std::size_t frames) {
     SDL_QueueAudio(g_audio, samples, static_cast<Uint32>(frames * 4));
 }
 
-}
+} // namespace
 
 bool open_window(bool fullscreen) {
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER) != 0) {
@@ -314,7 +332,8 @@ bool open_window(bool fullscreen) {
         return false;
     }
     const Uint32 flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | (fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0u);
-    g_window = SDL_CreateWindow("ps2-web-recomp", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, ps2::g_options.widescreen ? 1280 : 960, 720, flags);
+    g_window = SDL_CreateWindow("ps2-web-recomp", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, ps2::g_options.widescreen ? 1280 : 960,
+                                720, flags);
     if (!g_window) {
         std::fprintf(stderr, "SDL: %s\n", SDL_GetError());
         return false;
@@ -365,7 +384,8 @@ int run_window(const std::function<int()> &emulate) {
     const std::function<void(const std::uint32_t *, std::uint32_t, std::uint32_t)> copy = show_pixels, none;
     while (!done.load()) {
         poll();
-        if (ps2::render_pending(g_gpu_present, g_gpu_present ? none : copy, show_speed, 8.0) == ps2::Rendered::idle) ps2::wait_render_work(4);
+        if (ps2::render_pending(g_gpu_present, g_gpu_present ? none : copy, show_speed, 8.0) == ps2::Rendered::idle)
+            ps2::wait_render_work(4);
     }
     emulation.join();
     SDL_Quit();

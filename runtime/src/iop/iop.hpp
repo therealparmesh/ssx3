@@ -77,4 +77,4 @@ std::int32_t load_module_buffer(const std::vector<std::uint8_t> &data, const std
                                 std::function<void(int, int)> done = {});
 void set_trace(bool modules, bool hle);
 
-}
+} // namespace ps2::iop

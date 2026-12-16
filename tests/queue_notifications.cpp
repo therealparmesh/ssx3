@@ -31,9 +31,8 @@ void testWait(std::atomic<unsigned> &word, unsigned seen, int timeout) {
     // Like a futex, test the word before blocking. A later store alone does
     // not wake the sleeper. Notify takes this mutex, so the second actor can
     // only deliver a notification after wait_for has released it.
-    timedOut = !notification.wait_for(lock, std::chrono::milliseconds(timeout < 0 ? 200 : timeout), [&] {
-        return notificationGeneration != generation;
-    });
+    timedOut = !notification.wait_for(lock, std::chrono::milliseconds(timeout < 0 ? 200 : timeout),
+                                      [&] { return notificationGeneration != generation; });
 }
 void testNotify() {
     std::lock_guard lock(testMutex);
@@ -53,7 +52,8 @@ int main() {
     std::uint8_t payload[48]{};
     for (unsigned i = 0; i < 4; ++i) q.post(kGif, i, 0, payload, sizeof payload);
     std::thread consumer([&] {
-        Header header{}; const std::uint8_t *bytes = nullptr;
+        Header header{};
+        const std::uint8_t *bytes = nullptr;
 #if TEST_EARLY
         while (!waiterReady.load()) std::this_thread::yield();
 #endif
@@ -118,8 +118,8 @@ int main() {
     valid = valid && !q.peek(h, data);
 #endif
 #endif
-    std::printf("{\"timedOut\":%s,\"contentsCorrect\":%s,\"notifications\":%u}\n",
-        timedOut ? "true" : "false", valid ? "true" : "false", notificationGeneration);
+    std::printf("{\"timedOut\":%s,\"contentsCorrect\":%s,\"notifications\":%u}\n", timedOut ? "true" : "false", valid ? "true" : "false",
+                notificationGeneration);
     return timedOut || !valid ? 1 : 0;
 }
 // END TEST

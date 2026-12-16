@@ -49,4 +49,4 @@ bool present(const DisplaySource &src);
 double busy_ms();
 void stats();
 
-}
+} // namespace ps2::gs::gpu

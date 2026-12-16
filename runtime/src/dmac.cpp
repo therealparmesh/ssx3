@@ -68,7 +68,8 @@ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
     if (!qwc) return;
     static std::vector<std::uint8_t> buffer;
     const std::size_t bytes = static_cast<std::size_t>(qwc) * 16;
-    const std::size_t room = (address & 0x80000000u) ? kScratchpadSize - (address & (kScratchpadSize - 1)) : kRamSize - (address & (kRamSize - 16));
+    const std::size_t room =
+        (address & 0x80000000u) ? kScratchpadSize - (address & (kScratchpadSize - 1)) : kRamSize - (address & (kRamSize - 16));
     const std::uint8_t *data = source(address);
     if (bytes > room || ch == 9) {
         buffer.resize(bytes);
@@ -80,13 +81,10 @@ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
     case 1: vif::transfer(1, data, qwc); break;
     case 2: gif::transfer(3, data, qwc); break;
     case 9:
-        for (std::uint32_t i = 0; i < qwc; ++i)
-            std::memcpy(g_spr + ((g_ch[9].sadr + i * 16) & (kScratchpadSize - 1)), data + i * 16, 16);
+        for (std::uint32_t i = 0; i < qwc; ++i) std::memcpy(g_spr + ((g_ch[9].sadr + i * 16) & (kScratchpadSize - 1)), data + i * 16, 16);
         g_ch[9].sadr = (g_ch[9].sadr + qwc * 16) & (kScratchpadSize - 1);
         break;
-    default:
-        std::fprintf(stderr, "[dma] channel %d data (%u qwords) not handled\n", ch, qwc);
-        break;
+    default: std::fprintf(stderr, "[dma] channel %d data (%u qwords) not handled\n", ch, qwc); break;
     }
 }
 
@@ -131,9 +129,7 @@ void spr_to_ram(Channel &c, std::uint32_t qwc) {
     c.sadr = (c.sadr + qwc * 16) & (kScratchpadSize - 1);
 }
 
-std::uint32_t spr_advance(std::uint32_t madr, std::uint32_t qwc) {
-    return mfifo_vif1() ? ring(madr + qwc * 16) : madr + qwc * 16;
-}
+std::uint32_t spr_advance(std::uint32_t madr, std::uint32_t qwc) { return mfifo_vif1() ? ring(madr + qwc * 16) : madr + qwc * 16; }
 
 void run_from_spr_chain() {
     Channel &c = g_ch[8];
@@ -239,10 +235,18 @@ void run_chain(int ch) {
         const std::uint32_t tag_at = c.tadr;
         std::uint32_t data = c.tadr + 16;
         switch (id) {
-        case 0: data = addr_full; c.tadr += 16; end = true; break;
+        case 0:
+            data = addr_full;
+            c.tadr += 16;
+            end = true;
+            break;
         case 1: c.tadr = data + qwc * 16; break;
         case 2: c.tadr = addr_full; break;
-        case 3: case 4: data = addr_full; c.tadr += 16; break;
+        case 3:
+        case 4:
+            data = addr_full;
+            c.tadr += 16;
+            break;
         case 5: {
             const std::uint32_t asp = (c.chcr >> 4) & 3u;
             if (asp < 2) c.asr[asp] = data + qwc * 16;
@@ -270,9 +274,12 @@ void run_chain(int ch) {
             c.tadr = ring(c.tadr);
         }
         c.madr = data;
-        if (kDiagnostics && ch == 2 && g_starts[2] <= 2) std::fprintf(stderr, "[dma] gif tag id %u qwc %u addr 0x%08X data 0x%08X\n", id, qwc, addr_full, data);
+        if (kDiagnostics && ch == 2 && g_starts[2] <= 2)
+            std::fprintf(stderr, "[dma] gif tag id %u qwc %u addr 0x%08X data 0x%08X\n", id, qwc, addr_full, data);
         static const bool trace_tags = kDiagnostics && std::getenv("PS2_TRACE_DMA1") != nullptr;
-        if (trace_tags && ch == 1) std::fprintf(stderr, "[dma] ch1 tag at 0x%08X id %u qwc %u irq %d addr 0x%08X next 0x%08X\n", tag_at, id, qwc, irq ? 1 : 0, addr_full, c.tadr);
+        if (trace_tags && ch == 1)
+            std::fprintf(stderr, "[dma] ch1 tag at 0x%08X id %u qwc %u irq %d addr 0x%08X next 0x%08X\n", tag_at, id, qwc, irq ? 1 : 0,
+                         addr_full, c.tadr);
         if (mfifo && (id == 1 || id == 7)) {
             deliver_ring(ch, data, qwc);
             c.madr = ring(data + qwc * 16);
@@ -296,24 +303,30 @@ void start(int ch) {
     c.tag_end = c.qwc && chain_ends_after_current(c);
     if constexpr (kDiagnostics) ++g_starts[ch];
     static const bool trace = kDiagnostics && std::getenv("PS2_TRACE_DMA") != nullptr;
-    if (trace) std::fprintf(stderr, "[dma] ch%d chcr 0x%08X madr 0x%08X qwc %u tadr 0x%08X thread %d%s\n", ch, c.chcr, c.madr, c.qwc, c.tadr,
-                            kernel::current_thread(), kernel::in_handler() ? " (handler)" : "");
+    if (trace)
+        std::fprintf(stderr, "[dma] ch%d chcr 0x%08X madr 0x%08X qwc %u tadr 0x%08X thread %d%s\n", ch, c.chcr, c.madr, c.qwc, c.tadr,
+                     kernel::current_thread(), kernel::in_handler() ? " (handler)" : "");
     if (ch == 5 || ch == 6 || ch == 7) {
         finish(ch);
         return;
     }
     if (ch == 3 || ch == 4) {
-        if (ch == 3 && !c.qwc) finish(ch);
-        else ipu::dma_started(ch);
+        if (ch == 3 && !c.qwc)
+            finish(ch);
+        else
+            ipu::dma_started(ch);
         return;
     }
     const std::uint32_t mode = (c.chcr >> 2) & 3u;
-    if (mode == 1 && ch == 8) run_from_spr_chain();
-    else if (mode == 1) run_chain(ch);
-    else run_normal(ch);
+    if (mode == 1 && ch == 8)
+        run_from_spr_chain();
+    else if (mode == 1)
+        run_chain(ch);
+    else
+        run_normal(ch);
 }
 
-}
+} // namespace
 
 void resume(int ch) {
     Channel &c = g_ch[ch];
@@ -345,15 +358,25 @@ bool ipu_pull(std::uint8_t *qword) {
         const bool irq = (tag >> 31) & 1u, tie = c.chcr & 0x80u;
         std::uint32_t data = c.tadr + 16;
         switch (id) {
-        case 0: data = addr; c.tadr += 16; c.tag_end = true; break;
+        case 0:
+            data = addr;
+            c.tadr += 16;
+            c.tag_end = true;
+            break;
         case 1: c.tadr = data + qwc * 16; break;
         case 2: c.tadr = addr; break;
-        case 3: case 4: data = addr; c.tadr += 16; break;
+        case 3:
+        case 4:
+            data = addr;
+            c.tadr += 16;
+            break;
         default: c.tag_end = true; break;
         }
         if (tie && irq) c.tag_end = true;
         static const bool trace = kDiagnostics && std::getenv("PS2_TRACE_DMA") != nullptr;
-        if (trace) std::fprintf(stderr, "[dma] ch4 tag id %u qwc %u addr 0x%08X data 0x%08X next 0x%08X end %d\n", id, qwc, addr, data, c.tadr, c.tag_end);
+        if (trace)
+            std::fprintf(stderr, "[dma] ch4 tag id %u qwc %u addr 0x%08X data 0x%08X next 0x%08X end %d\n", id, qwc, addr, data, c.tadr,
+                         c.tag_end);
         c.madr = data;
         c.qwc = qwc;
         if (!qwc && c.tag_end) {
@@ -407,7 +430,8 @@ std::uint32_t read(std::uint32_t a) {
         const Channel &c = g_ch[ch];
         static const bool trace = kDiagnostics && std::getenv("PS2_TRACE_DMA") != nullptr;
         if (trace && ch == 4)
-            std::fprintf(stderr, "[dma] ch4 read 0x%02X chcr 0x%08X madr 0x%08X qwc %u tadr 0x%08X\n", a - kBase[ch], c.chcr, c.madr, c.qwc, c.tadr);
+            std::fprintf(stderr, "[dma] ch4 read 0x%02X chcr 0x%08X madr 0x%08X qwc %u tadr 0x%08X\n", a - kBase[ch], c.chcr, c.madr, c.qwc,
+                         c.tadr);
         switch (a - kBase[ch]) {
         case 0x00: return c.chcr;
         case 0x10: return c.madr;
@@ -458,7 +482,7 @@ void write(std::uint32_t a, std::uint32_t v) {
     }
 }
 
-}
+} // namespace ps2::dmac
 
 namespace ps2::dmac {
 
@@ -478,4 +502,4 @@ void state(ps2::state::Stream &s) {
     }
 }
 
-}
+} // namespace ps2::dmac

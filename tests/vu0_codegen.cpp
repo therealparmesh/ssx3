@@ -24,7 +24,7 @@ Program fixture() {
     instruction(p, 16 + 14 * 8, 0x8000033Cu, 0x400002FFu);
     return p;
 }
-}
+} // namespace
 
 int main() {
     try {
@@ -36,27 +36,31 @@ int main() {
                "VU0 code without whole-image flag readers changed its flag policy");
         instruction(p, 2048, 0x14u << 25, 0x000002FFu);
         const auto with_flags = generate(p, name, true);
-        expect(with_flags.find("flags(r,") != std::string::npos,
-               "A flag reader outside the executed block was ignored");
+        expect(with_flags.find("flags(r,") != std::string::npos, "A flag reader outside the executed block was ignored");
 
-        p = fixture(); p.entry = 17;
+        p = fixture();
+        p.entry = 17;
         expect(!vu0_straightline(p), "Unaligned entry accepted");
         p.entry = 4096;
         expect(!vu0_straightline(p), "Entry outside VU0 code accepted");
-        p = fixture(); instruction(p, 16, 0x8000033Cu, 0x400002FFu);
+        p = fixture();
+        instruction(p, 16, 0x8000033Cu, 0x400002FFu);
         expect(!vu0_straightline(p), "Short program accepted despite guard overhead");
-        p = fixture(); instruction(p, 128, 0x8000033Cu, 0x000002FFu);
+        p = fixture();
+        instruction(p, 128, 0x8000033Cu, 0x000002FFu);
         expect(!vu0_straightline(p), "Unbounded program accepted");
 
-        for (const auto lo : {0x20u << 25, 0x24u << 25, 0x00u << 25,
-                              0x01u << 25, 0x800003BCu, 0x800003FCu, 0x800006FCu}) {
-            p = fixture(); instruction(p, 24, lo, 0x000002FFu);
+        for (const auto lo : {0x20u << 25, 0x24u << 25, 0x00u << 25, 0x01u << 25, 0x800003BCu, 0x800003FCu, 0x800006FCu}) {
+            p = fixture();
+            instruction(p, 24, lo, 0x000002FFu);
             expect(!vu0_straightline(p), "Branch, memory, Q or hardware instruction accepted");
         }
-        p = fixture(); instruction(p, 136, 0x20u << 25, 0x000002FFu);
+        p = fixture();
+        instruction(p, 136, 0x20u << 25, 0x000002FFu);
         expect(!vu0_straightline(p), "Branch in E delay slot accepted");
         for (const auto hi : {0x0000001Cu, 0x00000030u, 0x000007FFu}) {
-            p = fixture(); instruction(p, 24, 0x8000033Cu, hi);
+            p = fixture();
+            instruction(p, 24, 0x8000033Cu, hi);
             expect(!vu0_straightline(p), "Q read or unsupported upper instruction accepted");
         }
         std::puts("VU0 admission, end-delay and whole-image flag policy passed");

@@ -35,4 +35,4 @@ std::optional<Snr2Module> read_snr2_module(std::vector<std::uint8_t> bytes);
 Links snr2_imports(const Image &image);
 Image snr2_image(const Snr2Module &module);
 
-}
+} // namespace recomp

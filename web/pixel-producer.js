@@ -1,8 +1,14 @@
 // Three owned pixel slots bridge the Wasm readback producer and the lightweight
 // presenter. A slot remains pinned until the upload call has copied its contents.
-(function(root) {
+(function (root) {
   'use strict';
-  const VERSION = 3, FREE = 0, READY = 1, READING = 2, WRITING = 3, COUNT = 3, WORDS = 9;
+  const VERSION = 3,
+    FREE = 0,
+    READY = 1,
+    READING = 2,
+    WRITING = 3,
+    COUNT = 3,
+    WORDS = 9;
   function create(options) {
     const primeFrames = options.primeFrames === undefined ? 2 : options.primeFrames;
     if (!Number.isInteger(primeFrames) || primeFrames < 2 || primeFrames > COUNT)
@@ -11,12 +17,29 @@
     // State, generation, dimensions, aspect, buffer version and 64-bit order.
     // READY publishes the pixels and all metadata in one release operation.
     const state = new Int32Array(new SharedArrayBuffer(COUNT * WORDS * 4));
-    const slots = Array.from({ length: COUNT }, (_, id) => ({ id,
-      bytes: new Uint8Array(new SharedArrayBuffer(options.slotBytes || 1024 * 1024)), sequence: 0, bufferVersion: 0 }));
-    const frames = [], free = slots.slice();
-    let closed = false, failed = false, initialized = false, lastShown = 0, refresh = 1000 / 60, resolveReady, rejectReady;
-    let replacements = 0, publicationOrder = 0, notifyFrames = true, wakeOnEmpty = false;
-    const ready = new Promise((resolve, reject) => { resolveReady = resolve; rejectReady = reject; });
+    const slots = Array.from({ length: COUNT }, (_, id) => ({
+      id,
+      bytes: new Uint8Array(new SharedArrayBuffer(options.slotBytes || 1024 * 1024)),
+      sequence: 0,
+      bufferVersion: 0,
+    }));
+    const frames = [],
+      free = slots.slice();
+    let closed = false,
+      failed = false,
+      initialized = false,
+      lastShown = 0,
+      refresh = 1000 / 60,
+      resolveReady,
+      rejectReady;
+    let replacements = 0,
+      publicationOrder = 0,
+      notifyFrames = true,
+      wakeOnEmpty = false;
+    const ready = new Promise((resolve, reject) => {
+      resolveReady = resolve;
+      rejectReady = reject;
+    });
     ready.catch(() => {});
     function failure(error) {
       if (closed || failed) return;
@@ -24,27 +47,48 @@
       rejectReady(error);
       options.onFailure?.(error);
     }
-    function onError(event) { event.preventDefault?.(); failure(new Error(event.message || 'The presenter stopped.')); }
-    function onMessageError() { failure(new Error('Could not receive a presenter message.')); }
+    function onError(event) {
+      event.preventDefault?.();
+      failure(new Error(event.message || 'The presenter stopped.'));
+    }
+    function onMessageError() {
+      failure(new Error('Could not receive a presenter message.'));
+    }
     function onMessage({ data: message }) {
       if (closed || failed || !message) return;
       if (message.type === 'ready') {
-        if (message.version !== VERSION) { failure(new Error('Presenter version mismatch.')); return; }
+        if (message.version !== VERSION) {
+          failure(new Error('Presenter version mismatch.'));
+          return;
+        }
         if (initialized) return;
         notifyFrames = message.notifyFrames !== false;
         wakeOnEmpty = message.wakeOnEmpty === true;
-        initialized = true; resolveReady();
+        initialized = true;
+        resolveReady();
       } else if (message.type === 'failure') {
         failure(new Error(message.error || 'The presenter could not continue.'));
       } else if (message.type === 'release') {
-        if (!Number.isInteger(message.id) || message.id < 0 || message.id >= COUNT ||
-            !Number.isInteger(message.sequence) || message.sequence < 0 || message.sequence > 0xFFFFFFFF ||
-            !Number.isSafeInteger(message.shown) || message.shown < 1) { failure(new Error('Invalid presenter slot release.')); return; }
+        if (
+          !Number.isInteger(message.id) ||
+          message.id < 0 ||
+          message.id >= COUNT ||
+          !Number.isInteger(message.sequence) ||
+          message.sequence < 0 ||
+          message.sequence > 0xffffffff ||
+          !Number.isSafeInteger(message.shown) ||
+          message.shown < 1
+        ) {
+          failure(new Error('Invalid presenter slot release.'));
+          return;
+        }
         if (message.shown <= lastShown) return;
         lastShown = message.shown;
         if (Number.isFinite(message.refresh) && message.refresh > 0) refresh = message.refresh;
         options.onPresent?.();
-        const index = frames.findIndex(frame => frame.id === message.id && frame.sequence === message.sequence);
+        const index = frames.findIndex(
+          (frame) => frame.id === message.id && frame.sequence === message.sequence
+        );
         // A consumed slot can be reused before its release event is delivered.
         // Its old event must not free the newer generation a second time.
         if (index < 0) return;
@@ -56,21 +100,43 @@
     worker.addEventListener('error', onError);
     worker.addEventListener('messageerror', onMessageError);
     worker.start?.();
-    worker.postMessage({ type: 'init', version: VERSION, canvas: options.canvas,
-      buffers: slots.map(slot => slot.bytes.buffer), slotState: state.buffer,
-      primeFrames, lowPower: !!options.lowPower }, [options.canvas]);
+    worker.postMessage(
+      {
+        type: 'init',
+        version: VERSION,
+        canvas: options.canvas,
+        buffers: slots.map((slot) => slot.bytes.buffer),
+        slotState: state.buffer,
+        primeFrames,
+        lowPower: !!options.lowPower,
+      },
+      [options.canvas]
+    );
     return {
-      ready, frames, free,
+      ready,
+      frames,
+      free,
       clock: { refreshInterval: () => refresh },
       retains(pointer) {
-        return frames.some(frame => frame.borrowed && frame.bytes.byteOffset === pointer);
+        return frames.some((frame) => frame.borrowed && frame.bytes.byteOffset === pointer);
       },
-      get replacements() { return replacements; },
+      get replacements() {
+        return replacements;
+      },
       publish(bytes, width, height, wide, borrow = false) {
         if (closed || failed) return;
         const size = width * height * 4;
-        if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 ||
-            width > 4096 || height > 4096 || size > 64 * 1024 * 1024 || !(bytes instanceof Uint8Array) || bytes.byteLength !== size)
+        if (
+          !Number.isInteger(width) ||
+          !Number.isInteger(height) ||
+          width < 1 ||
+          height < 1 ||
+          width > 4096 ||
+          height > 4096 ||
+          size > 64 * 1024 * 1024 ||
+          !(bytes instanceof Uint8Array) ||
+          bytes.byteLength !== size
+        )
           throw new Error('Invalid game frame dimensions.');
         if (borrow && (!(bytes.buffer instanceof SharedArrayBuffer) || bytes.byteOffset % 4))
           throw new Error('Invalid shared game frame.');
@@ -80,7 +146,7 @@
           if (Atomics.compareExchange(state, frame.id * WORDS, FREE, WRITING) !== FREE)
             throw new Error('Presenter slot was not free.');
         } else {
-          const index = frames.findIndex(candidate => {
+          const index = frames.findIndex((candidate) => {
             const value = Atomics.load(state, candidate.id * WORDS);
             if (value !== FREE && value !== READY) return false;
             if (Atomics.compareExchange(state, candidate.id * WORDS, value, WRITING) !== value) return false;
@@ -109,9 +175,12 @@
         state[offset + 8] = frame.bytes.byteOffset;
         frames.push(frame);
         const order = ++publicationOrder;
-        state[offset + 2] = width; state[offset + 3] = height; state[offset + 4] = wide ? 1 : 0;
+        state[offset + 2] = width;
+        state[offset + 3] = height;
+        state[offset + 4] = wide ? 1 : 0;
         state[offset + 5] = frame.bufferVersion;
-        state[offset + 6] = order >>> 0; state[offset + 7] = Math.floor(order / 0x100000000);
+        state[offset + 6] = order >>> 0;
+        state[offset + 7] = Math.floor(order / 0x100000000);
         Atomics.store(state, offset, READY);
         // The presenter reads READY slots at refresh. Only early uploads
         // need a wake for every frame. Older workers keep their notifications.
@@ -129,20 +198,36 @@
         }
         // A larger backing store travels with its generation. The consumer
         // cannot pin that generation before receiving the matching metadata.
-        worker.postMessage({ type: 'frame', id: frame.id, sequence: frame.sequence,
-          width, height, wide: !!wide, bufferVersion: frame.bufferVersion, buffer });
+        worker.postMessage({
+          type: 'frame',
+          id: frame.id,
+          sequence: frame.sequence,
+          width,
+          height,
+          wide: !!wide,
+          bufferVersion: frame.bufferVersion,
+          buffer,
+        });
       },
-      pause(value) { if (!closed) worker.postMessage({ type: 'pause', value: !!value }); },
-      resize(width, height) { if (!closed) worker.postMessage({ type: 'resize', width, height }); },
+      pause(value) {
+        if (!closed) worker.postMessage({ type: 'pause', value: !!value });
+      },
+      resize(width, height) {
+        if (!closed) worker.postMessage({ type: 'resize', width, height });
+      },
       close() {
         if (closed) return;
         closed = true;
-        const error = new Error('Presenter stopped.'); error.name = 'AbortError'; rejectReady(error);
+        const error = new Error('Presenter stopped.');
+        error.name = 'AbortError';
+        rejectReady(error);
         worker.removeEventListener('message', onMessage);
         worker.removeEventListener('error', onError);
         worker.removeEventListener('messageerror', onMessageError);
-        if (options.port) { worker.postMessage({ type: 'stop' }); worker.close(); }
-        else worker.terminate();
+        if (options.port) {
+          worker.postMessage({ type: 'stop' });
+          worker.close();
+        } else worker.terminate();
         frames.length = free.length = slots.length = 0;
       },
     };

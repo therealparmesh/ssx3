@@ -42,7 +42,10 @@ std::string format(Cpu &c, std::uint32_t fmt_address, int first) {
     std::string out;
     int next = first;
     for (std::size_t i = 0; i < fmt.size(); ++i) {
-        if (fmt[i] != '%') { out += fmt[i]; continue; }
+        if (fmt[i] != '%') {
+            out += fmt[i];
+            continue;
+        }
         std::string spec = "%";
         ++i;
         while (i < fmt.size() && std::strchr("-+ #0", fmt[i])) spec += fmt[i++];
@@ -52,9 +55,12 @@ std::string format(Cpu &c, std::uint32_t fmt_address, int first) {
         const char conv = fmt[i];
         char buf[512];
         switch (conv) {
-        case 'd': case 'i': std::snprintf(buf, sizeof buf, (spec + "d").c_str(), static_cast<int>(arg(c, next++))); break;
+        case 'd':
+        case 'i': std::snprintf(buf, sizeof buf, (spec + "d").c_str(), static_cast<int>(arg(c, next++))); break;
         case 'u': std::snprintf(buf, sizeof buf, (spec + "u").c_str(), arg(c, next++)); break;
-        case 'x': case 'X': case 'o': std::snprintf(buf, sizeof buf, (spec + conv).c_str(), arg(c, next++)); break;
+        case 'x':
+        case 'X':
+        case 'o': std::snprintf(buf, sizeof buf, (spec + conv).c_str(), arg(c, next++)); break;
         case 'p': std::snprintf(buf, sizeof buf, "%08x", arg(c, next++)); break;
         case 'c': std::snprintf(buf, sizeof buf, (spec + "c").c_str(), static_cast<int>(arg(c, next++))); break;
         case 's': std::snprintf(buf, sizeof buf, (spec + "s").c_str(), ram_string(arg(c, next++)).c_str()); break;
@@ -140,7 +146,10 @@ std::uint32_t g_next_hard_timer = 1;
 
 void signal_sema(Cpu &c, int id, bool from_interrupt) {
     auto it = g_semas.find(id);
-    if (it == g_semas.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownSema); return; }
+    if (it == g_semas.end()) {
+        c.r[2] = static_cast<std::uint32_t>(kErrorUnknownSema);
+        return;
+    }
     Sema &s = it->second;
     c.r[2] = 0;
     if (!s.waiters.empty()) {
@@ -165,7 +174,10 @@ void event_take(EventFlag &e, std::uint32_t bits, std::uint32_t mode, std::uint3
 
 void set_event(Cpu &c, int id, std::uint32_t bits, bool from_interrupt) {
     auto it = g_events.find(id);
-    if (it == g_events.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownEvent); return; }
+    if (it == g_events.end()) {
+        c.r[2] = static_cast<std::uint32_t>(kErrorUnknownEvent);
+        return;
+    }
     EventFlag &e = it->second;
     e.bits |= bits;
     c.r[2] = 0;
@@ -184,7 +196,10 @@ void set_event(Cpu &c, int id, std::uint32_t bits, bool from_interrupt) {
 
 void send_mbx(Cpu &c, int id, std::uint32_t message, bool from_interrupt) {
     auto it = g_mbxs.find(id);
-    if (it == g_mbxs.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownMbx); return; }
+    if (it == g_mbxs.end()) {
+        c.r[2] = static_cast<std::uint32_t>(kErrorUnknownMbx);
+        return;
+    }
     Mbx &m = it->second;
     c.r[2] = 0;
     if (!m.waiters.empty()) {
@@ -240,7 +255,8 @@ void arm_hard_timer(std::uint32_t id) {
     HardTimer &t = g_hard_timers[id];
     const std::uint64_t generation = ++t.generation;
     if (!t.running || !t.handler || !t.compare) return;
-    schedule(now() + timer_cycles(t, t.compare), Job{kJobHardTimer, id, static_cast<std::uint32_t>(generation), static_cast<std::uint32_t>(generation >> 32)});
+    schedule(now() + timer_cycles(t, t.compare),
+             Job{kJobHardTimer, id, static_cast<std::uint32_t>(generation), static_cast<std::uint32_t>(generation >> 32)});
 }
 
 void fire_alarm(std::uint64_t key) {
@@ -261,20 +277,24 @@ void write_clock(std::uint32_t p, std::uint64_t cycles) {
     write32(p + 4, static_cast<std::uint32_t>(cycles >> 32));
 }
 
-std::uint64_t read_clock(std::uint32_t p) {
-    return read32(p) | (static_cast<std::uint64_t>(read32(p + 4)) << 32);
-}
+std::uint64_t read_clock(std::uint32_t p) { return read32(p) | (static_cast<std::uint64_t>(read32(p + 4)) << 32); }
 
 void install_sysmem() {
     register_hle_library("sysmem", 0x0101);
     def("sysmem", 4, "AllocSysMemory", [](Cpu &c) { c.r[2] = alloc(arg(c, 1), static_cast<int>(arg(c, 0)), arg(c, 2)); });
-    def("sysmem", 5, "FreeSysMemory", [](Cpu &c) { free(arg(c, 0)); c.r[2] = 0; });
+    def("sysmem", 5, "FreeSysMemory", [](Cpu &c) {
+        free(arg(c, 0));
+        c.r[2] = 0;
+    });
     def("sysmem", 6, "QueryMemSize", [](Cpu &c) { c.r[2] = kRamSize; });
     def("sysmem", 7, "QueryMaxFreeMemSize", [](Cpu &c) { c.r[2] = free_max(); });
     def("sysmem", 8, "QueryTotalFreeMemSize", [](Cpu &c) { c.r[2] = free_total(); });
     def("sysmem", 9, "QueryBlockTopAddress", [](Cpu &c) { c.r[2] = arg(c, 0); });
     def("sysmem", 10, "QueryBlockSize", [](Cpu &c) { c.r[2] = 0; });
-    def("sysmem", 14, "Kprintf", [](Cpu &c) { print(format(c, arg(c, 0), 1)); c.r[2] = 0; });
+    def("sysmem", 14, "Kprintf", [](Cpu &c) {
+        print(format(c, arg(c, 0), 1));
+        c.r[2] = 0;
+    });
 }
 
 void install_loadcore() {
@@ -299,15 +319,27 @@ void install_intrman() {
         register_interrupt(arg(c, 0), arg(c, 2), arg(c, 3), arg(c, 1));
         c.r[2] = 0;
     });
-    def("intrman", 5, "ReleaseIntrHandler", [](Cpu &c) { release_interrupt(arg(c, 0)); c.r[2] = 0; });
-    def("intrman", 6, "EnableIntr", [](Cpu &c) { enable_interrupt(arg(c, 0), true); c.r[2] = 0; });
+    def("intrman", 5, "ReleaseIntrHandler", [](Cpu &c) {
+        release_interrupt(arg(c, 0));
+        c.r[2] = 0;
+    });
+    def("intrman", 6, "EnableIntr", [](Cpu &c) {
+        enable_interrupt(arg(c, 0), true);
+        c.r[2] = 0;
+    });
     def("intrman", 7, "DisableIntr", [](Cpu &c) {
         enable_interrupt(arg(c, 0), false);
         if (arg(c, 1)) write32(arg(c, 1), arg(c, 0));
         c.r[2] = 0;
     });
-    def("intrman", 8, "CpuDisableIntr", [](Cpu &c) { interrupt_state(true); c.r[2] = 0; });
-    def("intrman", 9, "CpuEnableIntr", [](Cpu &c) { interrupt_state(false); c.r[2] = 0; });
+    def("intrman", 8, "CpuDisableIntr", [](Cpu &c) {
+        interrupt_state(true);
+        c.r[2] = 0;
+    });
+    def("intrman", 9, "CpuEnableIntr", [](Cpu &c) {
+        interrupt_state(false);
+        c.r[2] = 0;
+    });
     def("intrman", 17, "CpuSuspendIntr", [](Cpu &c) {
         const bool was = interrupts_suspended();
         if (arg(c, 0)) write32(arg(c, 0), was ? 0u : 1u);
@@ -325,22 +357,32 @@ void install_thbase() {
     register_hle_library("thbase", 0x0101);
     def("thbase", 4, "CreateThread", [](Cpu &c) {
         const std::uint32_t p = arg(c, 0);
-        c.r[2] = static_cast<std::uint32_t>(create_thread(read32(p + 8), read32(p + 12), static_cast<int>(read32(p + 16)), c.r[28], read32(p), read32(p + 4)));
+        c.r[2] = static_cast<std::uint32_t>(
+            create_thread(read32(p + 8), read32(p + 12), static_cast<int>(read32(p + 16)), c.r[28], read32(p), read32(p + 4)));
     });
     def("thbase", 5, "DeleteThread", [](Cpu &c) {
         Thread *t = thread(static_cast<int>(arg(c, 0)));
-        if (!t) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownThread); return; }
+        if (!t) {
+            c.r[2] = static_cast<std::uint32_t>(kErrorUnknownThread);
+            return;
+        }
         c.r[2] = delete_thread(t->id) ? 0u : static_cast<std::uint32_t>(-414);
     });
     def("thbase", 6, "StartThread", [](Cpu &c) {
         Thread *t = thread(static_cast<int>(arg(c, 0)));
-        if (!t) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownThread); return; }
+        if (!t) {
+            c.r[2] = static_cast<std::uint32_t>(kErrorUnknownThread);
+            return;
+        }
         start_thread(t->id, arg(c, 1));
         c.r[2] = 0;
     });
     def("thbase", 7, "StartThreadArgs", [](Cpu &c) {
         Thread *t = thread(static_cast<int>(arg(c, 0)));
-        if (!t) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownThread); return; }
+        if (!t) {
+            c.r[2] = static_cast<std::uint32_t>(kErrorUnknownThread);
+            return;
+        }
         start_thread(t->id, arg(c, 1), arg(c, 2));
         c.r[2] = 0;
     });
@@ -375,7 +417,10 @@ void install_thbase() {
     def("thbase", 13, "EnableDispatchThread", [](Cpu &c) { c.r[2] = 0; });
     auto change_priority = [](Cpu &c) {
         Thread *t = thread(static_cast<int>(arg(c, 0)));
-        if (!t) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownThread); return; }
+        if (!t) {
+            c.r[2] = static_cast<std::uint32_t>(kErrorUnknownThread);
+            return;
+        }
         int prio = static_cast<int>(arg(c, 1));
         if (prio == 0) prio = t->init_priority;
         t->priority = prio;
@@ -411,7 +456,10 @@ void install_thbase() {
     auto refer = [](Cpu &c) {
         Thread *t = thread(static_cast<int>(arg(c, 0)));
         const std::uint32_t p = arg(c, 1);
-        if (!t) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownThread); return; }
+        if (!t) {
+            c.r[2] = static_cast<std::uint32_t>(kErrorUnknownThread);
+            return;
+        }
         if (p) {
             write32(p + 0, t->attr);
             write32(p + 4, t->option);
@@ -433,12 +481,18 @@ void install_thbase() {
     def("thbase", 24, "SleepThread", [](Cpu &c) {
         Thread *t = current();
         c.r[2] = 0;
-        if (t && t->wakeups > 0) { --t->wakeups; return; }
+        if (t && t->wakeups > 0) {
+            --t->wakeups;
+            return;
+        }
         block(c, kWaitSleep, 0);
     });
     auto wakeup = [](Cpu &c) {
         Thread *t = thread(static_cast<int>(arg(c, 0)));
-        if (!t) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownThread); return; }
+        if (!t) {
+            c.r[2] = static_cast<std::uint32_t>(kErrorUnknownThread);
+            return;
+        }
         if (t->status == kWait && t->wait == kWaitSleep) {
             wake(*t, 0);
             reschedule();
@@ -466,12 +520,16 @@ void install_thbase() {
         block(c, kWaitDelay, 0);
         schedule(now() + std::max<std::uint64_t>(1, usec_to_cycles(arg(c, 0))), Job{kJobDelayWake, static_cast<std::uint32_t>(id)});
     });
-    def("thbase", 34, "GetSystemTime", [](Cpu &c) { write_clock(arg(c, 0), now()); c.r[2] = 0; });
+    def("thbase", 34, "GetSystemTime", [](Cpu &c) {
+        write_clock(arg(c, 0), now());
+        c.r[2] = 0;
+    });
     auto set_alarm = [](Cpu &c) {
         const std::uint64_t delay = read_clock(arg(c, 0));
         const std::uint64_t key = g_next_alarm++;
         g_alarms[key] = Alarm{arg(c, 1), arg(c, 2), true};
-        schedule(now() + std::max<std::uint64_t>(1, delay), Job{kJobAlarm, static_cast<std::uint32_t>(key), static_cast<std::uint32_t>(key >> 32)});
+        schedule(now() + std::max<std::uint64_t>(1, delay),
+                 Job{kJobAlarm, static_cast<std::uint32_t>(key), static_cast<std::uint32_t>(key >> 32)});
         c.r[2] = 0;
     };
     def("thbase", 35, "SetAlarm", set_alarm);
@@ -483,7 +541,10 @@ void install_thbase() {
     };
     def("thbase", 37, "CancelAlarm", cancel_alarm);
     def("thbase", 38, "iCancelAlarm", cancel_alarm);
-    def("thbase", 39, "USec2SysClock", [](Cpu &c) { write_clock(arg(c, 1), usec_to_cycles(arg(c, 0))); c.r[2] = 0; });
+    def("thbase", 39, "USec2SysClock", [](Cpu &c) {
+        write_clock(arg(c, 1), usec_to_cycles(arg(c, 0)));
+        c.r[2] = 0;
+    });
     def("thbase", 40, "SysClock2USec", [](Cpu &c) {
         const std::uint64_t usec = read_clock(arg(c, 0)) * 1000u / 36864u;
         write32(arg(c, 1), static_cast<std::uint32_t>(usec / 1000000u));
@@ -504,7 +565,10 @@ void install_thsemap() {
     });
     def("thsemap", 5, "DeleteSema", [](Cpu &c) {
         auto it = g_semas.find(static_cast<int>(arg(c, 0)));
-        if (it == g_semas.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownSema); return; }
+        if (it == g_semas.end()) {
+            c.r[2] = static_cast<std::uint32_t>(kErrorUnknownSema);
+            return;
+        }
         for (int t : it->second.waiters)
             if (Thread *th = thread(t)) wake(*th, static_cast<std::uint32_t>(-425));
         g_semas.erase(it);
@@ -515,21 +579,36 @@ void install_thsemap() {
     def("thsemap", 7, "iSignalSema", [](Cpu &c) { signal_sema(c, static_cast<int>(arg(c, 0)), true); });
     def("thsemap", 8, "WaitSema", [](Cpu &c) {
         auto it = g_semas.find(static_cast<int>(arg(c, 0)));
-        if (it == g_semas.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownSema); return; }
+        if (it == g_semas.end()) {
+            c.r[2] = static_cast<std::uint32_t>(kErrorUnknownSema);
+            return;
+        }
         c.r[2] = 0;
-        if (it->second.count > 0) { --it->second.count; return; }
+        if (it->second.count > 0) {
+            --it->second.count;
+            return;
+        }
         it->second.waiters.push_back(current() ? current()->id : 0);
         block(c, kWaitSema, it->first);
     });
     def("thsemap", 9, "PollSema", [](Cpu &c) {
         auto it = g_semas.find(static_cast<int>(arg(c, 0)));
-        if (it == g_semas.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownSema); return; }
-        if (it->second.count > 0) { --it->second.count; c.r[2] = 0; }
-        else c.r[2] = static_cast<std::uint32_t>(kErrorSemaZero);
+        if (it == g_semas.end()) {
+            c.r[2] = static_cast<std::uint32_t>(kErrorUnknownSema);
+            return;
+        }
+        if (it->second.count > 0) {
+            --it->second.count;
+            c.r[2] = 0;
+        } else
+            c.r[2] = static_cast<std::uint32_t>(kErrorSemaZero);
     });
     auto refer = [](Cpu &c) {
         auto it = g_semas.find(static_cast<int>(arg(c, 0)));
-        if (it == g_semas.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownSema); return; }
+        if (it == g_semas.end()) {
+            c.r[2] = static_cast<std::uint32_t>(kErrorUnknownSema);
+            return;
+        }
         const std::uint32_t p = arg(c, 1);
         write32(p + 0, it->second.attr);
         write32(p + 4, it->second.option);
@@ -553,7 +632,10 @@ void install_thevent() {
     });
     def("thevent", 5, "DeleteEventFlag", [](Cpu &c) {
         auto it = g_events.find(static_cast<int>(arg(c, 0)));
-        if (it == g_events.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownEvent); return; }
+        if (it == g_events.end()) {
+            c.r[2] = static_cast<std::uint32_t>(kErrorUnknownEvent);
+            return;
+        }
         for (int t : it->second.waiters)
             if (Thread *th = thread(t)) wake(*th, static_cast<std::uint32_t>(-425));
         g_events.erase(it);
@@ -563,7 +645,10 @@ void install_thevent() {
     def("thevent", 7, "iSetEventFlag", [](Cpu &c) { set_event(c, static_cast<int>(arg(c, 0)), arg(c, 1), true); });
     auto clear = [](Cpu &c) {
         auto it = g_events.find(static_cast<int>(arg(c, 0)));
-        if (it == g_events.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownEvent); return; }
+        if (it == g_events.end()) {
+            c.r[2] = static_cast<std::uint32_t>(kErrorUnknownEvent);
+            return;
+        }
         it->second.bits &= arg(c, 1);
         c.r[2] = 0;
     };
@@ -571,7 +656,10 @@ void install_thevent() {
     def("thevent", 9, "iClearEventFlag", clear);
     def("thevent", 10, "WaitEventFlag", [](Cpu &c) {
         auto it = g_events.find(static_cast<int>(arg(c, 0)));
-        if (it == g_events.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownEvent); return; }
+        if (it == g_events.end()) {
+            c.r[2] = static_cast<std::uint32_t>(kErrorUnknownEvent);
+            return;
+        }
         EventFlag &e = it->second;
         c.r[2] = 0;
         if (event_matches(e, arg(c, 1), arg(c, 2))) {
@@ -588,7 +676,10 @@ void install_thevent() {
     });
     auto poll = [](Cpu &c) {
         auto it = g_events.find(static_cast<int>(arg(c, 0)));
-        if (it == g_events.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownEvent); return; }
+        if (it == g_events.end()) {
+            c.r[2] = static_cast<std::uint32_t>(kErrorUnknownEvent);
+            return;
+        }
         if (event_matches(it->second, arg(c, 1), arg(c, 2))) {
             event_take(it->second, arg(c, 1), arg(c, 2), arg(c, 3));
             c.r[2] = 0;
@@ -600,7 +691,10 @@ void install_thevent() {
     def("thevent", 12, "iPollEventFlag", poll);
     auto refer = [](Cpu &c) {
         auto it = g_events.find(static_cast<int>(arg(c, 0)));
-        if (it == g_events.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownEvent); return; }
+        if (it == g_events.end()) {
+            c.r[2] = static_cast<std::uint32_t>(kErrorUnknownEvent);
+            return;
+        }
         const std::uint32_t p = arg(c, 1);
         write32(p + 0, it->second.attr);
         write32(p + 4, it->second.option);
@@ -621,12 +715,18 @@ void install_thmsgbx() {
         g_mbxs[id] = Mbx{read32(p), read32(p + 4), {}, {}};
         c.r[2] = static_cast<std::uint32_t>(id);
     });
-    def("thmsgbx", 5, "DeleteMbx", [](Cpu &c) { g_mbxs.erase(static_cast<int>(arg(c, 0))); c.r[2] = 0; });
+    def("thmsgbx", 5, "DeleteMbx", [](Cpu &c) {
+        g_mbxs.erase(static_cast<int>(arg(c, 0)));
+        c.r[2] = 0;
+    });
     def("thmsgbx", 6, "SendMbx", [](Cpu &c) { send_mbx(c, static_cast<int>(arg(c, 0)), arg(c, 1), false); });
     def("thmsgbx", 7, "iSendMbx", [](Cpu &c) { send_mbx(c, static_cast<int>(arg(c, 0)), arg(c, 1), true); });
     def("thmsgbx", 8, "ReceiveMbx", [](Cpu &c) {
         auto it = g_mbxs.find(static_cast<int>(arg(c, 1)));
-        if (it == g_mbxs.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownMbx); return; }
+        if (it == g_mbxs.end()) {
+            c.r[2] = static_cast<std::uint32_t>(kErrorUnknownMbx);
+            return;
+        }
         c.r[2] = 0;
         if (!it->second.messages.empty()) {
             write32(arg(c, 0), it->second.messages.front());
@@ -641,8 +741,14 @@ void install_thmsgbx() {
     });
     def("thmsgbx", 9, "PollMbx", [](Cpu &c) {
         auto it = g_mbxs.find(static_cast<int>(arg(c, 1)));
-        if (it == g_mbxs.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownMbx); return; }
-        if (it->second.messages.empty()) { c.r[2] = static_cast<std::uint32_t>(kErrorMbxNone); return; }
+        if (it == g_mbxs.end()) {
+            c.r[2] = static_cast<std::uint32_t>(kErrorUnknownMbx);
+            return;
+        }
+        if (it->second.messages.empty()) {
+            c.r[2] = static_cast<std::uint32_t>(kErrorMbxNone);
+            return;
+        }
         write32(arg(c, 0), it->second.messages.front());
         it->second.messages.pop_front();
         c.r[2] = 0;
@@ -655,7 +761,10 @@ void install_thfpool() {
         const std::uint32_t p = arg(c, 0);
         Fpl f{read32(p), read32(p + 4), (read32(p + 8) + 3u) & ~3u, read32(p + 12), 0, {}, {}};
         f.base = alloc(f.block_size * f.blocks);
-        if (!f.base) { c.r[2] = static_cast<std::uint32_t>(kErrorNoMemory); return; }
+        if (!f.base) {
+            c.r[2] = static_cast<std::uint32_t>(kErrorNoMemory);
+            return;
+        }
         for (std::uint32_t i = f.blocks; i-- > 0;) f.free.push_back(f.base + i * f.block_size);
         const int id = g_next_object++;
         g_fpls[id] = f;
@@ -663,20 +772,36 @@ void install_thfpool() {
     });
     def("thfpool", 5, "DeleteFpl", [](Cpu &c) {
         auto it = g_fpls.find(static_cast<int>(arg(c, 0)));
-        if (it != g_fpls.end()) { free(it->second.base); g_fpls.erase(it); }
+        if (it != g_fpls.end()) {
+            free(it->second.base);
+            g_fpls.erase(it);
+        }
         c.r[2] = 0;
     });
     def("thfpool", 6, "AllocateFpl", [](Cpu &c) {
         auto it = g_fpls.find(static_cast<int>(arg(c, 0)));
-        if (it == g_fpls.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownFpl); return; }
-        if (!it->second.free.empty()) { c.r[2] = it->second.free.back(); it->second.free.pop_back(); return; }
+        if (it == g_fpls.end()) {
+            c.r[2] = static_cast<std::uint32_t>(kErrorUnknownFpl);
+            return;
+        }
+        if (!it->second.free.empty()) {
+            c.r[2] = it->second.free.back();
+            it->second.free.pop_back();
+            return;
+        }
         it->second.waiters.push_back(current() ? current()->id : 0);
         block(c, kWaitFpl, it->first);
     });
     auto poll = [](Cpu &c) {
         auto it = g_fpls.find(static_cast<int>(arg(c, 0)));
-        if (it == g_fpls.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownFpl); return; }
-        if (it->second.free.empty()) { c.r[2] = 0; return; }
+        if (it == g_fpls.end()) {
+            c.r[2] = static_cast<std::uint32_t>(kErrorUnknownFpl);
+            return;
+        }
+        if (it->second.free.empty()) {
+            c.r[2] = 0;
+            return;
+        }
         c.r[2] = it->second.free.back();
         it->second.free.pop_back();
     };
@@ -684,7 +809,10 @@ void install_thfpool() {
     def("thfpool", 8, "ipAllocateFpl", poll);
     def("thfpool", 9, "FreeFpl", [](Cpu &c) {
         auto it = g_fpls.find(static_cast<int>(arg(c, 0)));
-        if (it == g_fpls.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownFpl); return; }
+        if (it == g_fpls.end()) {
+            c.r[2] = static_cast<std::uint32_t>(kErrorUnknownFpl);
+            return;
+        }
         if (!it->second.waiters.empty()) {
             const int t = it->second.waiters.front();
             it->second.waiters.pop_front();
@@ -725,14 +853,20 @@ void install_thvpool() {
         const std::uint32_t p = arg(c, 0);
         Vpl v{read32(p), read32(p + 4), 0, (read32(p + 8) + 7u) & ~7u, {}, {}};
         v.base = alloc(v.size);
-        if (!v.base) { c.r[2] = static_cast<std::uint32_t>(kErrorNoMemory); return; }
+        if (!v.base) {
+            c.r[2] = static_cast<std::uint32_t>(kErrorNoMemory);
+            return;
+        }
         const int id = g_next_object++;
         g_vpls[id] = v;
         c.r[2] = static_cast<std::uint32_t>(id);
     });
     def("thvpool", 5, "DeleteVpl", [](Cpu &c) {
         auto it = g_vpls.find(static_cast<int>(arg(c, 0)));
-        if (it == g_vpls.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownVpl); return; }
+        if (it == g_vpls.end()) {
+            c.r[2] = static_cast<std::uint32_t>(kErrorUnknownVpl);
+            return;
+        }
         for (const VplWaiter &w : it->second.waiters)
             if (Thread *th = thread(w.thread)) wake(*th, static_cast<std::uint32_t>(kErrorWaitDelete));
         if (!it->second.waiters.empty()) reschedule();
@@ -742,14 +876,23 @@ void install_thvpool() {
     });
     def("thvpool", 6, "AllocateVpl", [](Cpu &c) {
         auto it = g_vpls.find(static_cast<int>(arg(c, 0)));
-        if (it == g_vpls.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownVpl); return; }
-        if (const std::uint32_t at = vpl_take(it->second, arg(c, 1))) { c.r[2] = at; return; }
+        if (it == g_vpls.end()) {
+            c.r[2] = static_cast<std::uint32_t>(kErrorUnknownVpl);
+            return;
+        }
+        if (const std::uint32_t at = vpl_take(it->second, arg(c, 1))) {
+            c.r[2] = at;
+            return;
+        }
         it->second.waiters.push_back(VplWaiter{current() ? current()->id : 0, arg(c, 1)});
         block(c, kWaitVpl, it->first);
     });
     auto poll = [](Cpu &c) {
         auto it = g_vpls.find(static_cast<int>(arg(c, 0)));
-        if (it == g_vpls.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownVpl); return; }
+        if (it == g_vpls.end()) {
+            c.r[2] = static_cast<std::uint32_t>(kErrorUnknownVpl);
+            return;
+        }
         const std::uint32_t at = vpl_take(it->second, arg(c, 1));
         c.r[2] = at ? at : static_cast<std::uint32_t>(kErrorNoMemory);
     };
@@ -757,7 +900,10 @@ void install_thvpool() {
     def("thvpool", 8, "ipAllocateVpl", poll);
     def("thvpool", 9, "FreeVpl", [](Cpu &c) {
         auto it = g_vpls.find(static_cast<int>(arg(c, 0)));
-        if (it == g_vpls.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownVpl); return; }
+        if (it == g_vpls.end()) {
+            c.r[2] = static_cast<std::uint32_t>(kErrorUnknownVpl);
+            return;
+        }
         Vpl &v = it->second;
         v.blocks.erase(arg(c, 1));
         bool woke = false;
@@ -773,7 +919,10 @@ void install_thvpool() {
     });
     auto refer = [](Cpu &c) {
         auto it = g_vpls.find(static_cast<int>(arg(c, 0)));
-        if (it == g_vpls.end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownVpl); return; }
+        if (it == g_vpls.end()) {
+            c.r[2] = static_cast<std::uint32_t>(kErrorUnknownVpl);
+            return;
+        }
         const Vpl &v = it->second;
         if (const std::uint32_t p = arg(c, 1)) {
             write32(p + 0, v.attr);
@@ -820,31 +969,46 @@ void install_sysclib() {
     });
     def("sysclib", 10, "memchr", [](Cpu &c) {
         for (std::uint32_t i = 0; i < arg(c, 2); ++i)
-            if (read8(arg(c, 0) + i) == (arg(c, 1) & 0xFF)) { c.r[2] = arg(c, 0) + i; return; }
+            if (read8(arg(c, 0) + i) == (arg(c, 1) & 0xFF)) {
+                c.r[2] = arg(c, 0) + i;
+                return;
+            }
         c.r[2] = 0;
     });
     def("sysclib", 11, "memcmp", [](Cpu &c) {
         for (std::uint32_t i = 0; i < arg(c, 2); ++i) {
             const int d = read8(arg(c, 0) + i) - read8(arg(c, 1) + i);
-            if (d) { c.r[2] = static_cast<std::uint32_t>(d); return; }
+            if (d) {
+                c.r[2] = static_cast<std::uint32_t>(d);
+                return;
+            }
         }
         c.r[2] = 0;
     });
     auto copy = [](std::uint32_t dst, std::uint32_t src, std::uint32_t n) {
-        if (phys(dst) + n <= kRamSize && phys(src) + n <= kRamSize) std::memmove(ram_ptr(dst), ram_ptr(src), n);
-        else if (dst < src) for (std::uint32_t i = 0; i < n; ++i) write8(dst + i, read8(src + i));
-        else for (std::uint32_t i = n; i-- > 0;) write8(dst + i, read8(src + i));
+        if (phys(dst) + n <= kRamSize && phys(src) + n <= kRamSize)
+            std::memmove(ram_ptr(dst), ram_ptr(src), n);
+        else if (dst < src)
+            for (std::uint32_t i = 0; i < n; ++i) write8(dst + i, read8(src + i));
+        else
+            for (std::uint32_t i = n; i-- > 0;) write8(dst + i, read8(src + i));
     };
-    def("sysclib", 12, "memcpy", [copy](Cpu &c) { copy(arg(c, 0), arg(c, 1), arg(c, 2)); c.r[2] = arg(c, 0); });
-    def("sysclib", 13, "memmove", [copy](Cpu &c) { copy(arg(c, 0), arg(c, 1), arg(c, 2)); c.r[2] = arg(c, 0); });
-    def("sysclib", 14, "memset", [](Cpu &c) {
-        if (phys(arg(c, 0)) + arg(c, 2) <= kRamSize) std::memset(ram_ptr(arg(c, 0)), static_cast<int>(arg(c, 1) & 0xFF), arg(c, 2));
-        else for (std::uint32_t i = 0; i < arg(c, 2); ++i) write8(arg(c, 0) + i, static_cast<std::uint8_t>(arg(c, 1)));
+    def("sysclib", 12, "memcpy", [copy](Cpu &c) {
+        copy(arg(c, 0), arg(c, 1), arg(c, 2));
         c.r[2] = arg(c, 0);
     });
-    def("sysclib", 15, "bcmp", [](Cpu &c) {
-        c.r[2] = std::memcmp(ram_ptr(arg(c, 0)), ram_ptr(arg(c, 1)), arg(c, 2)) ? 1u : 0u;
+    def("sysclib", 13, "memmove", [copy](Cpu &c) {
+        copy(arg(c, 0), arg(c, 1), arg(c, 2));
+        c.r[2] = arg(c, 0);
     });
+    def("sysclib", 14, "memset", [](Cpu &c) {
+        if (phys(arg(c, 0)) + arg(c, 2) <= kRamSize)
+            std::memset(ram_ptr(arg(c, 0)), static_cast<int>(arg(c, 1) & 0xFF), arg(c, 2));
+        else
+            for (std::uint32_t i = 0; i < arg(c, 2); ++i) write8(arg(c, 0) + i, static_cast<std::uint8_t>(arg(c, 1)));
+        c.r[2] = arg(c, 0);
+    });
+    def("sysclib", 15, "bcmp", [](Cpu &c) { c.r[2] = std::memcmp(ram_ptr(arg(c, 0)), ram_ptr(arg(c, 1)), arg(c, 2)) ? 1u : 0u; });
     def("sysclib", 16, "bcopy", [copy](Cpu &c) { copy(arg(c, 1), arg(c, 0), arg(c, 2)); });
     def("sysclib", 17, "bzero", [](Cpu &c) { std::memset(ram_ptr(arg(c, 0)), 0, arg(c, 1)); });
     def("sysclib", 19, "sprintf", [](Cpu &c) {
@@ -860,8 +1024,14 @@ void install_sysclib() {
     def("sysclib", 21, "strchr", [](Cpu &c) {
         for (std::uint32_t p = arg(c, 0);; ++p) {
             const std::uint8_t ch = read8(p);
-            if (ch == (arg(c, 1) & 0xFF)) { c.r[2] = p; return; }
-            if (!ch) { c.r[2] = 0; return; }
+            if (ch == (arg(c, 1) & 0xFF)) {
+                c.r[2] = p;
+                return;
+            }
+            if (!ch) {
+                c.r[2] = 0;
+                return;
+            }
         }
     });
     def("sysclib", 22, "strcmp", [](Cpu &c) {
@@ -937,7 +1107,10 @@ void install_sysclib() {
         if (arg(c, 1)) write32(arg(c, 1), arg(c, 0) + static_cast<std::uint32_t>(end - s.c_str()));
         c.r[2] = static_cast<std::uint32_t>(v);
     });
-    def("sysclib", 40, "_wmemcopy", [copy](Cpu &c) { copy(arg(c, 0), arg(c, 1), arg(c, 2)); c.r[2] = arg(c, 0); });
+    def("sysclib", 40, "_wmemcopy", [copy](Cpu &c) {
+        copy(arg(c, 0), arg(c, 1), arg(c, 2));
+        c.r[2] = arg(c, 0);
+    });
     def("sysclib", 41, "_wmemset", [](Cpu &c) {
         for (std::uint32_t i = 0; i < arg(c, 2); i += 4) write32(arg(c, 0) + i, arg(c, 1));
         c.r[2] = arg(c, 0);
@@ -948,7 +1121,10 @@ void install_sysclib() {
         const std::string fmt = ram_string(arg(c, 1), 1024);
         std::uint32_t ap = list;
         for (std::size_t i = 0; i < fmt.size(); ++i) {
-            if (fmt[i] != '%') { out += fmt[i]; continue; }
+            if (fmt[i] != '%') {
+                out += fmt[i];
+                continue;
+            }
             std::string spec = "%";
             ++i;
             while (i < fmt.size() && std::strchr("-+ #0.0123456789", fmt[i])) spec += fmt[i++];
@@ -956,13 +1132,20 @@ void install_sysclib() {
             if (i >= fmt.size()) break;
             char buf[512];
             const char conv = fmt[i];
-            if (conv == '%') { out += '%'; continue; }
+            if (conv == '%') {
+                out += '%';
+                continue;
+            }
             const std::uint32_t v = read32(ap);
             ap += 4;
-            if (conv == 's') std::snprintf(buf, sizeof buf, (spec + "s").c_str(), ram_string(v).c_str());
-            else if (conv == 'd' || conv == 'i') std::snprintf(buf, sizeof buf, (spec + "d").c_str(), static_cast<int>(v));
-            else if (conv == 'c') std::snprintf(buf, sizeof buf, (spec + "c").c_str(), static_cast<int>(v));
-            else std::snprintf(buf, sizeof buf, (spec + conv).c_str(), v);
+            if (conv == 's')
+                std::snprintf(buf, sizeof buf, (spec + "s").c_str(), ram_string(v).c_str());
+            else if (conv == 'd' || conv == 'i')
+                std::snprintf(buf, sizeof buf, (spec + "d").c_str(), static_cast<int>(v));
+            else if (conv == 'c')
+                std::snprintf(buf, sizeof buf, (spec + "c").c_str(), static_cast<int>(v));
+            else
+                std::snprintf(buf, sizeof buf, (spec + conv).c_str(), v);
             out += buf;
         }
         std::memcpy(ram_ptr(arg(c, 0)), out.c_str(), out.size() + 1);
@@ -977,8 +1160,14 @@ void install_stdio() {
         print(s);
         c.r[2] = static_cast<std::uint32_t>(s.size());
     });
-    def("stdio", 6, "putchar", [](Cpu &c) { print(std::string(1, static_cast<char>(arg(c, 0)))); c.r[2] = arg(c, 0); });
-    def("stdio", 7, "puts", [](Cpu &c) { print(ram_string(arg(c, 0), 4096) + "\n"); c.r[2] = 0; });
+    def("stdio", 6, "putchar", [](Cpu &c) {
+        print(std::string(1, static_cast<char>(arg(c, 0))));
+        c.r[2] = arg(c, 0);
+    });
+    def("stdio", 7, "puts", [](Cpu &c) {
+        print(ram_string(arg(c, 0), 4096) + "\n");
+        c.r[2] = 0;
+    });
 }
 
 void install_modload() {
@@ -1009,7 +1198,10 @@ void install_modload() {
     });
     def("modload", 17, "ReferModuleStatus", [](Cpu &c) {
         auto it = modules().find(static_cast<int>(arg(c, 0)));
-        if (it == modules().end()) { c.r[2] = static_cast<std::uint32_t>(kErrorUnknownModule); return; }
+        if (it == modules().end()) {
+            c.r[2] = static_cast<std::uint32_t>(kErrorUnknownModule);
+            return;
+        }
         const std::uint32_t p = arg(c, 1);
         std::memset(ram_ptr(p), 0, 0x50);
         std::memcpy(ram_ptr(p), it->second.name.c_str(), std::min<std::size_t>(it->second.name.size(), 55));
@@ -1026,7 +1218,10 @@ void install_modload() {
             std::string a = m.name, b = name;
             for (char &ch : a) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
             for (char &ch : b) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-            if (a == b) { c.r[2] = static_cast<std::uint32_t>(id); return; }
+            if (a == b) {
+                c.r[2] = static_cast<std::uint32_t>(id);
+                return;
+            }
         }
         c.r[2] = static_cast<std::uint32_t>(kErrorUnknownModule);
     });
@@ -1063,9 +1258,10 @@ void install_vblank() {
         c.r[2] = 0;
     });
     def("vblank", 9, "ReleaseVblankHandler", [](Cpu &c) {
-        g_vblank_handlers.erase(std::remove_if(g_vblank_handlers.begin(), g_vblank_handlers.end(), [&](const VblankHandler &h) {
-            return h.edge == static_cast<int>(arg(c, 0)) && h.handler == arg(c, 1);
-        }), g_vblank_handlers.end());
+        g_vblank_handlers.erase(
+            std::remove_if(g_vblank_handlers.begin(), g_vblank_handlers.end(),
+                           [&](const VblankHandler &h) { return h.edge == static_cast<int>(arg(c, 0)) && h.handler == arg(c, 1); }),
+            g_vblank_handlers.end());
         c.r[2] = 0;
     });
 }
@@ -1078,7 +1274,9 @@ void install_timrman() {
     def("timrman", 7, "SetTimerMode", [](Cpu &c) { c.r[2] = 0; });
     def("timrman", 9, "SetTimerCounter", [](Cpu &c) {
         const auto it = g_hard_timers.find(arg(c, 0));
-        if (it != g_hard_timers.end()) g_hard_timer_start[arg(c, 0)] = now() - std::min<std::uint64_t>(now(), static_cast<std::uint64_t>(arg(c, 1)) * timer_cycles(it->second, 1));
+        if (it != g_hard_timers.end())
+            g_hard_timer_start[arg(c, 0)] =
+                now() - std::min<std::uint64_t>(now(), static_cast<std::uint64_t>(arg(c, 1)) * timer_cycles(it->second, 1));
         c.r[2] = 0;
     });
     def("timrman", 10, "GetTimerCounter", [](Cpu &c) { c.r[2] = hard_timer_counter(arg(c, 0)); });
@@ -1170,7 +1368,7 @@ void install_misc() {
     def("secrman", 6, "SecrAuthCard", [](Cpu &c) { c.r[2] = 1; });
 }
 
-}
+} // namespace
 
 void vblank_edge(bool start) {
     auto &waiters = start ? g_vblank_start_waiters : g_vblank_end_waiters;
@@ -1279,7 +1477,7 @@ void libs_state(ps2::state::Stream &s) {
     s.pod(g_dma_direction);
 }
 
-}
+} // namespace ps2::iop::kernel
 
 namespace ps2::iop {
 
@@ -1288,4 +1486,4 @@ void vblank(bool start) {
     kernel::vblank_edge(start);
 }
 
-}
+} // namespace ps2::iop

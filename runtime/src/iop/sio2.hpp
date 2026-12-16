@@ -24,4 +24,4 @@ void flush_cards();
 bool card_pending();
 const std::atomic<bool> *card_pending_flag();
 
-}
+} // namespace ps2::iop::sio2

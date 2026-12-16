@@ -106,8 +106,9 @@ void check_irq(std::uint32_t address, std::uint32_t words) {
         if (((k.irqa - address) & kRamMask) >= words) continue;
         k.irq = true;
         static const bool trace = kDiagnostics && std::getenv("PS2_TRACE_SPU2") != nullptr;
-        if (trace) std::fprintf(stderr, "[spu2] core %d irq at 0x%05X (access 0x%05X+%u) time %llu\n", static_cast<int>(&k - g_cores), k.irqa, address, words,
-                                static_cast<unsigned long long>(kernel::now()));
+        if (trace)
+            std::fprintf(stderr, "[spu2] core %d irq at 0x%05X (access 0x%05X+%u) time %llu\n", static_cast<int>(&k - g_cores), k.irqa,
+                         address, words, static_cast<unsigned long long>(kernel::now()));
         hw::raise_interrupt(kSpuLine);
     }
 }
@@ -165,15 +166,12 @@ void update_envelope(Voice &v) {
         e.step(((v.adsr1 >> 4) & 0xF) << 2, true, true);
         if (e.level <= ((v.adsr1 & 0xF) + 1) * 0x800) v.phase = kSustain;
         break;
-    case kSustain:
-        e.step((v.adsr2 >> 6) & 0x7F, v.adsr2 & 0x4000u, v.adsr2 & 0x8000u);
-        break;
+    case kSustain: e.step((v.adsr2 >> 6) & 0x7F, v.adsr2 & 0x4000u, v.adsr2 & 0x8000u); break;
     case kRelease:
         e.step((v.adsr2 & 0x1F) << 2, true, v.adsr2 & 0x20u);
         if (e.level <= 0) v.phase = kOff;
         break;
-    default:
-        break;
+    default: break;
     }
 }
 
@@ -194,7 +192,8 @@ void render_voice(Voice &v, std::int32_t (*dry)[2], std::int32_t (*wet)[2], unsi
     for (unsigned n = 0; n < kBatch; ++n) {
         if (v.phase == kOff) break;
         const std::uint32_t index = position >> 12, frac = position & 0xFFFu;
-        const std::int32_t sample = (v.buffer[index] * static_cast<std::int32_t>(0x1000 - frac) + v.buffer[index + 1] * static_cast<std::int32_t>(frac)) >> 12;
+        const std::int32_t sample =
+            (v.buffer[index] * static_cast<std::int32_t>(0x1000 - frac) + v.buffer[index + 1] * static_cast<std::int32_t>(frac)) >> 12;
         position += step;
         while ((position >> 12) >= 28) {
             position -= 28u << 12;
@@ -272,11 +271,9 @@ std::uint32_t effect_address(const Core &k, unsigned offset) {
 // Hardware Q15 arithmetic and filter coefficients, described in psx-spx's
 // SPU reverb documentation. PS2SDK libsd defines the SPU2 register layout;
 // addresses here are halfwords, unlike the PSX's eight-byte register units.
-constexpr std::int16_t kEffectFilter[39] = {
-    -1, 0, 2, 0, -10, 0, 35, 0, -103, 0, 266, 0, -616, 0, 1332, 0,
-    -2960, 0, 10246, 16384, 10246, 0, -2960, 0, 1332, 0, -616, 0,
-    266, 0, -103, 0, 35, 0, -10, 0, 2, 0, -1
-};
+constexpr std::int16_t kEffectFilter[39] = {-1,   0,    2,   0,     -10,  0,     35,    0,     -103, 0,     266, 0,    -616,
+                                            0,    1332, 0,   -2960, 0,    10246, 16384, 10246, 0,    -2960, 0,   1332, 0,
+                                            -616, 0,    266, 0,     -103, 0,     35,    0,     -10,  0,     2,   0,    -1};
 
 std::int32_t effect_multiply(std::int32_t sample, std::int32_t coefficient) {
     return static_cast<std::int32_t>((static_cast<std::int64_t>(sample) * coefficient) >> 15);
@@ -293,7 +290,10 @@ void render_effect(int core, const std::int32_t input[2], std::int16_t output[2]
     Core &k = g_cores[core];
     const auto start = effect_address(k, 0x2E0) & kRamMask;
     const auto end = ((static_cast<std::uint32_t>(k.regs[0x33C / 2]) << 16) | 0xFFFFu) & kRamMask;
-    if (start > end) { output[0] = output[1] = 0; return; }
+    if (start > end) {
+        output[0] = output[1] = 0;
+        return;
+    }
     const auto length = end - start + 1;
     const unsigned at = k.effect_sample & 63;
     for (unsigned ch = 0; ch < 2; ++ch) {
@@ -335,8 +335,7 @@ void render_effect(int core, const std::int32_t input[2], std::int16_t output[2]
                     reflected[cross * 2 + ch] = coef[0] == -32768 ? -value : value;
                 }
             }
-            for (unsigned cross = 0; cross < 2; ++cross)
-                store(offset((cross ? 10 : 2) + ch), reflected[cross * 2 + ch]);
+            for (unsigned cross = 0; cross < 2; ++cross) store(offset((cross ? 10 : 2) + ch), reflected[cross * 2 + ch]);
         }
         {
             std::int64_t accumulated = 0;
@@ -437,8 +436,9 @@ void tick() {
     write_rings(0, rings[0]);
     write_rings(1, rings[1]);
     if (count && ++ticks % 15000 == 0)
-        std::fprintf(stderr, "[spu2] %.1f voices per batch (attack %.1f decay %.1f sustain %.1f release %.1f)\n", static_cast<double>(active) / ticks,
-                     static_cast<double>(phases[1]) / ticks, static_cast<double>(phases[2]) / ticks, static_cast<double>(phases[3]) / ticks, static_cast<double>(phases[4]) / ticks);
+        std::fprintf(stderr, "[spu2] %.1f voices per batch (attack %.1f decay %.1f sustain %.1f release %.1f)\n",
+                     static_cast<double>(active) / ticks, static_cast<double>(phases[1]) / ticks, static_cast<double>(phases[2]) / ticks,
+                     static_cast<double>(phases[3]) / ticks, static_cast<double>(phases[4]) / ticks);
 #if !defined(__EMSCRIPTEN__) || defined(PS2_DEVELOPER_TOOLS)
     if (g_record) g_audio.insert(g_audio.end(), out, out + kBatch * 2);
 #endif
@@ -509,8 +509,14 @@ void write_voice(Core &k, std::uint32_t off, std::uint32_t value) {
     switch ((off - 0x1C0u) % 12) {
     case 0: v.ssa = set_hi(v.ssa, value); break;
     case 2: v.ssa = set_lo(v.ssa, value); break;
-    case 4: v.lsax = set_hi(v.lsax, value); v.lsax_written = true; break;
-    case 6: v.lsax = set_lo(v.lsax, value); v.lsax_written = true; break;
+    case 4:
+        v.lsax = set_hi(v.lsax, value);
+        v.lsax_written = true;
+        break;
+    case 6:
+        v.lsax = set_lo(v.lsax, value);
+        v.lsax_written = true;
+        break;
     case 8: v.next = set_hi(v.next, value); break;
     default: v.next = set_lo(v.next, value); break;
     }
@@ -520,9 +526,12 @@ void key(Core &k, std::uint32_t mask, bool on) {
     for (int i = 0; i < 24; ++i) {
         if (!(mask & (1u << i))) continue;
         Voice &v = k.voices[i];
-        if (on) v.key_on = true;
-        else if (v.key_on) v.key_on = false;
-        else if (v.phase != kOff) v.phase = kRelease;
+        if (on)
+            v.key_on = true;
+        else if (v.key_on)
+            v.key_on = false;
+        else if (v.phase != kOff)
+            v.phase = kRelease;
     }
 }
 
@@ -560,9 +569,7 @@ void write_core(int core, std::uint32_t off, std::uint32_t value) {
     k.regs[off >> 1] = static_cast<std::uint16_t>(value);
     switch (off) {
     case 0x2E0:
-    case 0x2E2:
-        k.effect_position = 0;
-        break;
+    case 0x2E2: k.effect_position = 0; break;
     case 0x19A:
         k.attr = static_cast<std::uint16_t>(value);
         if (!(value & 0x40u)) k.irq = false;
@@ -606,8 +613,7 @@ std::uint16_t *master_reg(int core, std::uint32_t off) {
     case 0xC: return &k.bvol[0];
     case 0xE: return &k.bvol[1];
     default:
-        if (off >= 0x14 && off < 0x28)
-            return reinterpret_cast<std::uint16_t *>(&k.effect_coefficients[(off - 0x14) / 2]);
+        if (off >= 0x14 && off < 0x28) return reinterpret_cast<std::uint16_t *>(&k.effect_coefficients[(off - 0x14) / 2]);
         return nullptr;
     }
 }
@@ -631,7 +637,7 @@ void write_global(std::uint32_t off, std::uint32_t value) {
     }
 }
 
-}
+} // namespace
 
 void reset() {
     kernel::register_job(kernel::kJobSpuTick, [](const kernel::Job &) { tick(); });
@@ -667,10 +673,12 @@ std::uint32_t read(std::uint32_t a, unsigned size) {
     keep_ticking();
     const std::uint32_t off = a & 0x7FEu;
     std::uint32_t value = 0;
-    if (off < 0x760u) value = read_core((off & 0x400u) ? 1 : 0, off & 0x3FEu);
+    if (off < 0x760u)
+        value = read_core((off & 0x400u) ? 1 : 0, off & 0x3FEu);
     else if (off < 0x7B0u) {
         if (const std::uint16_t *reg = master_reg((off - 0x760u) / 0x28, (off - 0x760u) % 0x28)) value = *reg;
-    } else value = read_global(off);
+    } else
+        value = read_global(off);
     if (size == 4) value |= read(a + 2, 2) << 16;
     return value;
 }
@@ -684,10 +692,12 @@ void write(std::uint32_t a, std::uint32_t v, unsigned size) {
     }
     const std::uint32_t off = a & 0x7FEu;
     v &= 0xFFFFu;
-    if (off < 0x760u) write_core((off & 0x400u) ? 1 : 0, off & 0x3FEu, v);
+    if (off < 0x760u)
+        write_core((off & 0x400u) ? 1 : 0, off & 0x3FEu, v);
     else if (off < 0x7B0u) {
         if (std::uint16_t *reg = master_reg((off - 0x760u) / 0x28, (off - 0x760u) % 0x28)) *reg = static_cast<std::uint16_t>(v);
-    } else write_global(off, v);
+    } else
+        write_global(off, v);
 }
 
 void dma(int core, std::uint32_t madr, std::uint32_t words, bool to_spu, int channel) {
@@ -703,11 +713,14 @@ void dma(int core, std::uint32_t madr, std::uint32_t words, bool to_spu, int cha
     for (std::uint32_t i = 0; i < halfwords; ++i) {
         std::uint16_t *spu = &g_ram[(k.tsa + i) & kRamMask];
         std::uint8_t *iop = ram_ptr(madr + i * 2);
-        if (to_spu) std::memcpy(spu, iop, 2);
-        else std::memcpy(iop, spu, 2);
+        if (to_spu)
+            std::memcpy(spu, iop, 2);
+        else
+            std::memcpy(iop, spu, 2);
     }
     k.tsa = (k.tsa + halfwords) & kRamMask;
-    if (channel >= 0) kernel::schedule(kernel::now() + 64 + words / 4, kernel::Job{kernel::kJobDmaDone, static_cast<std::uint32_t>(channel)});
+    if (channel >= 0)
+        kernel::schedule(kernel::now() + 64 + words / 4, kernel::Job{kernel::kJobDmaDone, static_cast<std::uint32_t>(channel)});
 }
 
 void set_sink(std::function<void(const std::int16_t *, std::size_t)> sink) { g_sink = std::move(sink); }
@@ -719,8 +732,10 @@ void dump_voices() {
             const Voice &v = g_cores[c].voices[i];
             if (v.phase == kOff && !v.end) continue;
             const std::uint16_t header = g_ram[v.block[0] & kRamMask];
-            std::fprintf(stderr, "[spu2] core %d voice %d phase %d ssa 0x%05X lsax 0x%05X block 0x%05X flags %X next 0x%05X pitch 0x%04X env %d end %d\n", c, i,
-                         static_cast<int>(v.phase), v.ssa, v.lsax, v.block[0], header >> 8, v.next, v.pitch, v.env.level, v.end ? 1 : 0);
+            std::fprintf(
+                stderr,
+                "[spu2] core %d voice %d phase %d ssa 0x%05X lsax 0x%05X block 0x%05X flags %X next 0x%05X pitch 0x%04X env %d end %d\n", c,
+                i, static_cast<int>(v.phase), v.ssa, v.lsax, v.block[0], header >> 8, v.next, v.pitch, v.env.level, v.end ? 1 : 0);
         }
 }
 
@@ -728,7 +743,7 @@ void dump_audio(const char *path) {
     std::FILE *f = std::fopen(path, "wb");
     if (!f) return;
     const std::uint32_t bytes = static_cast<std::uint32_t>(g_audio.size() * 2);
-    const std::uint32_t header[] = {0x46464952u, 36 + bytes, 0x45564157u, 0x20746D66u, 16,         0x00020001u,
+    const std::uint32_t header[] = {0x46464952u, 36 + bytes, 0x45564157u, 0x20746D66u, 16,   0x00020001u,
                                     48000,       48000 * 4,  0x00100004u, 0x61746164u, bytes};
     std::fwrite(header, 4, sizeof header / 4, f);
     std::fwrite(g_audio.data(), 2, g_audio.size(), f);
@@ -736,7 +751,7 @@ void dump_audio(const char *path) {
 }
 #endif
 
-}
+} // namespace ps2::iop::spu2
 
 namespace ps2::iop::spu2 {
 
@@ -786,4 +801,4 @@ void state(ps2::state::Stream &s) {
     s.pod(g_tick_pending);
 }
 
-}
+} // namespace ps2::iop::spu2

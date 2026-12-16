@@ -8,8 +8,13 @@
 #include <vector>
 
 namespace {
-void expect(bool ok, const char *why) { if (!ok) throw std::runtime_error(why); }
-void reset() { ps2::dmac::reset(); ps2::ipu::reset(); }
+void expect(bool ok, const char *why) {
+    if (!ok) throw std::runtime_error(why);
+}
+void reset() {
+    ps2::dmac::reset();
+    ps2::ipu::reset();
+}
 bool busy() { return (ps2::ipu::read32(0x10002004) & 0x80000000u) != 0; }
 std::uint32_t result() { return ps2::ipu::read32(0x10002000); }
 void command(std::uint32_t value) { ps2::ipu::write32(0x10002000, value); }
@@ -28,8 +33,10 @@ void partial_fixed_decode() {
     command(0x4000003F); // Requires 158 bits, but the FIFO currently has 128.
     expect(busy(), "Incomplete FDEC finished without its remaining input");
     // Round-trip a waiting command before supplying the second FIFO qword.
-    ps2::state::Writer saved; ps2::ipu::state(saved);
-    ps2::state::Reader restored(saved.out.data(), saved.out.size()); ps2::ipu::state(restored);
+    ps2::state::Writer saved;
+    ps2::ipu::state(saved);
+    ps2::state::Reader restored(saved.out.data(), saved.out.size());
+    ps2::ipu::state(restored);
     ps2::ipu::write_fifo(data.data() + 16);
     expect(!busy() && result() == bits(data, 126, 32), "Resumed FDEC lost its original bit position");
 }
@@ -52,9 +59,11 @@ void short_variable_decode() {
 void invalid_variable_decode() {
     reset();
     std::array<std::uint8_t, 16> zero{};
-    ps2::ipu::write_fifo(zero.data()); command(0x30000000);
+    ps2::ipu::write_fifo(zero.data());
+    command(0x30000000);
     expect(!busy() && (ps2::ipu::read32(0x10002010) & 0x4000), "Invalid VLC did not set ECD and release BUSY");
-    reset(); command(0x3400003F); // Invalid picture type, but the skip is incomplete.
+    reset();
+    command(0x3400003F); // Invalid picture type, but the skip is incomplete.
     expect(busy(), "VDEC reported picture-type failure before receiving its skip bits");
     ps2::ipu::write_fifo(zero.data());
     expect(!busy() && (ps2::ipu::read32(0x10002010) & 0x4000), "Invalid picture-type recovery failed");
@@ -82,7 +91,8 @@ std::vector<std::uint8_t> dense_input(const char *ac = "110") {
 
 void streamed_macroblock(bool restore_state) {
     auto input = dense_input();
-    reset(); command(0x2C080000u); // BDEC, intra, reset DC, progressive, QSC 8.
+    reset();
+    command(0x2C080000u); // BDEC, intra, reset DC, progressive, QSC 8.
     for (unsigned at = 0; at < input.size(); at += 16) {
         ps2::ipu::write_fifo(input.data() + at);
         const auto control = ps2::ipu::read32(0x10002010u);
@@ -90,11 +100,14 @@ void streamed_macroblock(bool restore_state) {
         if (at + 16 < input.size()) {
             expect(busy() && !(control & 0xF0u), "Partial macroblock committed output early");
             std::array<std::uint8_t, 16> empty;
-            empty.fill(0xFF); ps2::ipu::read_fifo(empty.data());
+            empty.fill(0xFF);
+            ps2::ipu::read_fifo(empty.data());
             for (auto value : empty) expect(value == 0, "Partial macroblock exposed temporary pixels");
             if (restore_state) {
-                ps2::state::Writer saved; ps2::ipu::state(saved);
-                ps2::state::Reader restored(saved.out.data(), saved.out.size()); ps2::ipu::state(restored);
+                ps2::state::Writer saved;
+                ps2::ipu::state(saved);
+                ps2::state::Reader restored(saved.out.data(), saved.out.size());
+                ps2::ipu::state(restored);
             }
         }
     }
@@ -123,24 +136,35 @@ void feed(const std::vector<std::uint8_t> &input, unsigned start = 0, unsigned l
 }
 void replace_partial_macroblock() {
     const auto positive = dense_input(), negative = dense_input("111");
-    reset(); command(0x2C080000u); feed(negative);
+    reset();
+    command(0x2C080000u);
+    feed(negative);
     const auto expected_negative = drain_macroblock();
 
-    reset(); command(0x2C080000u); feed(positive, 0, 96);
+    reset();
+    command(0x2C080000u);
+    feed(positive, 0, 96);
     expect(busy(), "Partial snapshot setup completed early");
-    ps2::state::Writer saved; ps2::ipu::state(saved);
-    reset(); command(0x2C080000u); feed(negative, 0, 96);
+    ps2::state::Writer saved;
+    ps2::ipu::state(saved);
+    reset();
+    command(0x2C080000u);
+    feed(negative, 0, 96);
     expect(busy(), "Replacement snapshot setup completed early");
-    ps2::state::Reader restored(saved.out.data(), saved.out.size()); ps2::ipu::state(restored);
+    ps2::state::Reader restored(saved.out.data(), saved.out.size());
+    ps2::ipu::state(restored);
     feed(positive, 96);
     const auto positive_output = drain_macroblock();
     std::uint32_t hash = 2166136261u;
     for (auto value : positive_output) hash = (hash ^ value) * 16777619u;
     expect(hash == 0x8F66ACF5u, "Loading a partial state reused coefficients from different input");
 
-    reset(); command(0x2C080000u); feed(positive, 0, 96);
+    reset();
+    command(0x2C080000u);
+    feed(positive, 0, 96);
     command(0); // BCLR replaces the input while retaining the same future bit offset.
-    command(0x2C080000u); feed(negative);
+    command(0x2C080000u);
+    feed(negative);
     expect(drain_macroblock() == expected_negative, "New command reused coefficients from aborted input");
 }
 std::vector<std::uint8_t> idec_input(bool field) {
@@ -148,7 +172,7 @@ std::vector<std::uint8_t> idec_input(bool field) {
     unsigned count = 0;
     for (unsigned mb = 0; mb < 2; ++mb) {
         if (mb) append_bits(input, count, "1"); // Address increment 1.
-        append_bits(input, count, "1"); // Intra macroblock type.
+        append_bits(input, count, "1");         // Intra macroblock type.
         if (field) append_bits(input, count, "1");
         for (unsigned block = 0; block < 6; ++block) {
             // Size-one DC code plus +1, so later blocks/MBs need the predictor.
@@ -162,8 +186,7 @@ std::vector<std::uint8_t> idec_input(bool field) {
     input.resize((input.size() + 15) / 16 * 16, 0);
     return input;
 }
-std::vector<std::uint8_t> idec_decode(const std::vector<std::uint8_t> &input, bool field,
-                                    bool rgb16, unsigned precision, unsigned mode) {
+std::vector<std::uint8_t> idec_decode(const std::vector<std::uint8_t> &input, bool field, bool rgb16, unsigned precision, unsigned mode) {
     reset();
     ps2::ipu::write32(0x10002010u, precision << 16);
     if (!mode) feed(input);
@@ -173,8 +196,10 @@ std::vector<std::uint8_t> idec_decode(const std::vector<std::uint8_t> &input, bo
             ps2::ipu::write_fifo(input.data() + at);
             expect(!(ps2::ipu::read32(0x10002010u) & 0x4000u), "Valid IDEC stream raised ECD");
             if (mode == 2) {
-                ps2::state::Writer saved; ps2::ipu::state(saved);
-                ps2::state::Reader restored(saved.out.data(), saved.out.size()); ps2::ipu::state(restored);
+                ps2::state::Writer saved;
+                ps2::ipu::state(saved);
+                ps2::state::Reader restored(saved.out.data(), saved.out.size());
+                ps2::ipu::state(restored);
             }
         }
     std::vector<std::uint8_t> output(rgb16 ? 1024 : 2048);
@@ -198,19 +223,30 @@ void sparse_macroblock() {
     reset();
     std::array<std::uint8_t, 16> input{};
     input[0] = 0xAA; // CBP 32 (1010), first coefficient +1 (10), EOB (10).
-    command(0x20080000u); ps2::ipu::write_fifo(input.data());
+    command(0x20080000u);
+    ps2::ipu::write_fifo(input.data());
     std::array<std::int16_t, 384> output{};
-    for (unsigned at = 0; at < sizeof output; at += 16)
-        ps2::ipu::read_fifo(reinterpret_cast<std::uint8_t *>(output.data()) + at);
+    for (unsigned at = 0; at < sizeof output; at += 16) ps2::ipu::read_fifo(reinterpret_cast<std::uint8_t *>(output.data()) + at);
     for (unsigned at = 0; at < output.size(); ++at)
         expect(output[at] == (at < 128 && at % 16 < 8 ? 3 : 0), "Sparse CBP reconstructed an unselected block or lost its coefficient");
     expect(!busy() && !(ps2::ipu::read32(0x10002010u) & 0x4000u), "Sparse macroblock did not complete cleanly");
 }
 
-}
+} // namespace
 int main() {
     try {
-        partial_fixed_decode(); short_variable_decode(); invalid_variable_decode(); streamed_macroblock(false); streamed_macroblock(true); replace_partial_macroblock(); streamed_idec(); sparse_macroblock();
-        std::puts("PASS: IPU unaligned FDEC, partial FIFO/state resume, short VLC, invalid-code handling, streamed macroblocks and sparse CBP");
-    } catch (const std::exception &error) { std::fprintf(stderr, "FAIL: %s\n", error.what()); return 1; }
+        partial_fixed_decode();
+        short_variable_decode();
+        invalid_variable_decode();
+        streamed_macroblock(false);
+        streamed_macroblock(true);
+        replace_partial_macroblock();
+        streamed_idec();
+        sparse_macroblock();
+        std::puts(
+            "PASS: IPU unaligned FDEC, partial FIFO/state resume, short VLC, invalid-code handling, streamed macroblocks and sparse CBP");
+    } catch (const std::exception &error) {
+        std::fprintf(stderr, "FAIL: %s\n", error.what());
+        return 1;
+    }
 }

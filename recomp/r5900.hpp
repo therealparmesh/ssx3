@@ -49,7 +49,7 @@ enum class Op : std::uint16_t {
 #define X(name) name,
     R5900_OPS(X)
 #undef X
-    Count
+        Count
 };
 
 struct Insn {
@@ -83,4 +83,4 @@ Flow flow(Op op);
 bool has_delay_slot(Op op);
 std::string disassemble(const Insn &insn);
 
-}
+} // namespace recomp

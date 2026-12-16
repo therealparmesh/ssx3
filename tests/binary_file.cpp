@@ -26,12 +26,14 @@ struct Cookie {
 };
 ssize_t read_cookie(void *opaque, char *out, std::size_t size) {
     auto &c = *static_cast<Cookie *>(opaque);
-    if (c.read_error && c.at >= c.limit) { errno = EIO; return -1; }
+    if (c.read_error && c.at >= c.limit) {
+        errno = EIO;
+        return -1;
+    }
     const auto available = (c.sparse ? c.virtual_size : c.bytes.size()) - c.at;
     const auto remaining = c.read_error ? c.limit - c.at : std::numeric_limits<std::uint64_t>::max();
     const auto count = static_cast<std::size_t>(std::min<std::uint64_t>({size, available, remaining}));
-    for (std::size_t i = 0; i < count; ++i)
-        out[i] = static_cast<char>(c.sparse ? (c.at + i) % 251 : c.bytes[c.at + i]);
+    for (std::size_t i = 0; i < count; ++i) out[i] = static_cast<char>(c.sparse ? (c.at + i) % 251 : c.bytes[c.at + i]);
     c.at += count;
     return static_cast<ssize_t>(count);
 }
@@ -48,7 +50,10 @@ ssize_t write_cookie(void *opaque, const char *data, std::size_t size) {
 }
 int seek_cookie(void *opaque, off64_t *offset, int whence) {
     auto &c = *static_cast<Cookie *>(opaque);
-    if (c.seek_error) { errno = ESPIPE; return -1; }
+    if (c.seek_error) {
+        errno = ESPIPE;
+        return -1;
+    }
     const auto base = whence == SEEK_END ? c.virtual_size : whence == SEEK_CUR ? c.at : 0;
     if (*offset < 0 && static_cast<std::uint64_t>(-(*offset + 1)) + 1 > base) return -1;
     c.at = *offset < 0 ? base - (static_cast<std::uint64_t>(-(*offset + 1)) + 1) : base + static_cast<std::uint64_t>(*offset);
@@ -58,7 +63,10 @@ int seek_cookie(void *opaque, off64_t *offset, int whence) {
 int close_cookie(void *opaque) {
     auto &c = *static_cast<Cookie *>(opaque);
     ++c.closed;
-    if (c.close_error) { errno = EIO; return -1; }
+    if (c.close_error) {
+        errno = EIO;
+        return -1;
+    }
     return 0;
 }
 ps2::file::Handle open_cookie(Cookie &cookie, const char *mode) {
@@ -68,7 +76,8 @@ ps2::file::Handle open_cookie(Cookie &cookie, const char *mode) {
 
 void cookie_cases() {
     for (std::size_t size : {0u, 1u, 16383u, 16384u, 16385u, 65535u, 65536u, 65537u, 131072u, 131073u}) {
-        Cookie input; input.bytes = pattern(size);
+        Cookie input;
+        input.bytes = pattern(size);
         {
             auto file = open_cookie(input, "rb");
             check(bool(file), "Cannot open read fixture");
@@ -81,23 +90,32 @@ void cookie_cases() {
         check(output.bytes == input.bytes && output.closed == 1, "Buffered write changed bytes or leaked a file");
     }
     const auto bytes = pattern(131073);
-    Cookie short_write; short_write.limit = 37;
+    Cookie short_write;
+    short_write.limit = 37;
     check(!ps2::file::write_and_close(open_cookie(short_write, "wb"), bytes.data(), bytes.size()), "Short write reported success");
     check(short_write.closed == 1, "Short write leaked its file");
-    Cookie flush_error; flush_error.limit = 0;
-    check(!ps2::file::write_and_close(open_cookie(flush_error, "wb"), bytes.data(), 17), "Buffered close-time write failure reported success");
+    Cookie flush_error;
+    flush_error.limit = 0;
+    check(!ps2::file::write_and_close(open_cookie(flush_error, "wb"), bytes.data(), 17),
+          "Buffered close-time write failure reported success");
     check(flush_error.closed == 1 && flush_error.writes, "Buffered write fixture did not reach close");
-    Cookie close_error; close_error.close_error = true;
+    Cookie close_error;
+    close_error.close_error = true;
     check(!ps2::file::write_and_close(open_cookie(close_error, "wb"), bytes.data(), 17), "Close failure reported success");
     check(close_error.closed == 1 && close_error.bytes.size() == 17, "Close failure fixture lost the completed write or closed twice");
-    Cookie bad_read; bad_read.bytes = bytes; bad_read.limit = 37; bad_read.read_error = true;
+    Cookie bad_read;
+    bad_read.bytes = bytes;
+    bad_read.limit = 37;
+    bad_read.read_error = true;
     {
         auto file = open_cookie(bad_read, "rb");
         std::vector<std::uint8_t> got;
         check(!ps2::file::read_all(file.get(), got), "Read error was treated as EOF");
     }
     check(bad_read.closed == 1, "Read error leaked its file");
-    Cookie sparse; sparse.sparse = true; sparse.virtual_size = (5ull << 30) + 0x1234;
+    Cookie sparse;
+    sparse.sparse = true;
+    sparse.virtual_size = (5ull << 30) + 0x1234;
     {
         auto file = open_cookie(sparse, "rb");
         std::uint64_t size = 0;
@@ -110,15 +128,18 @@ void cookie_cases() {
         }
         check(!ps2::file::seek(file.get(), std::numeric_limits<std::uint64_t>::max()), "Unrepresentable file offset accepted");
     }
-    Cookie no_seek; no_seek.seek_error = true;
+    Cookie no_seek;
+    no_seek.seek_error = true;
     {
-        auto file = open_cookie(no_seek, "rb"); std::uint64_t size = 123;
+        auto file = open_cookie(no_seek, "rb");
+        std::uint64_t size = 123;
         check(!ps2::file::size(file.get(), size) && size == 123, "Failed size query published a result");
     }
-    std::puts("PASS: binary block boundaries, EOF/read errors, short writes, buffered flush/close failures, exact closes and virtual 5 GiB offsets");
+    std::puts(
+        "PASS: binary block boundaries, EOF/read errors, short writes, buffered flush/close failures, exact closes and virtual 5 GiB offsets");
 }
 #endif
-}
+} // namespace
 
 int main() {
     try {
@@ -137,6 +158,7 @@ int main() {
 #endif
         return 0;
     } catch (const std::exception &e) {
-        std::fprintf(stderr, "FAIL: %s\n", e.what()); return 1;
+        std::fprintf(stderr, "FAIL: %s\n", e.what());
+        return 1;
     }
 }

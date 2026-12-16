@@ -14,7 +14,7 @@ namespace ps2::audio {
 // frequencies above the lowest supported output Nyquist frequency. No heap
 // allocation, growing queue, or accumulating floating-point time coordinate.
 class RateConverter {
-public:
+  public:
     static constexpr double kMinimumRatio = 0.995;
     static constexpr double kMaximumRatio = 1.005;
     static constexpr std::size_t kTaps = 96, kPhases = 256, kHistory = 128;
@@ -32,10 +32,8 @@ public:
 
     // Ratio is output frames per input frame. Invalid arguments consume
     // nothing. The caller reserves max_output_frames(frames) output slots.
-    template<class Emit>
-    bool process(const std::int16_t *input, std::size_t frames, double ratio, Emit &&emit) {
-        if (!std::isfinite(ratio) || ratio < kMinimumRatio || ratio > kMaximumRatio ||
-            (frames && !input)) return false;
+    template <class Emit> bool process(const std::int16_t *input, std::size_t frames, double ratio, Emit &&emit) {
+        if (!std::isfinite(ratio) || ratio < kMinimumRatio || ratio > kMaximumRatio || (frames && !input)) return false;
         const double step = 1.0 / ratio;
         const auto &coefficients = tables();
         for (std::size_t i = 0; i < frames; ++i) {
@@ -70,7 +68,7 @@ public:
         return true;
     }
 
-private:
+  private:
     using Tables = std::array<std::array<float, kTaps>, kPhases + 1>;
     static const Tables &tables() {
         static const Tables coefficients = [] {
@@ -83,14 +81,12 @@ private:
                 double sum = 0;
                 for (std::size_t tap = 0; tap < kTaps; ++tap) {
                     const double x = static_cast<double>(tap) - (kLookahead - 1) - fraction;
-                    const double window = 0.42 + 0.5 * std::cos(pi * x / kLookahead) +
-                                          0.08 * std::cos(2 * pi * x / kLookahead);
+                    const double window = 0.42 + 0.5 * std::cos(pi * x / kLookahead) + 0.08 * std::cos(2 * pi * x / kLookahead);
                     const double sinc = std::abs(x) < 1e-12 ? 2 * cutoff : std::sin(2 * pi * cutoff * x) / (pi * x);
                     weights[tap] = sinc * window;
                     sum += weights[tap];
                 }
-                for (std::size_t tap = 0; tap < kTaps; ++tap)
-                    result[phase][tap] = static_cast<float>(weights[tap] / sum);
+                for (std::size_t tap = 0; tap < kTaps; ++tap) result[phase][tap] = static_cast<float>(weights[tap] / sum);
             }
             return result;
         }();
@@ -107,7 +103,7 @@ private:
 // clipping. A shared stereo gain ramps continuously across block boundaries;
 // release is about 10 ms. Every accepted input frame is emitted once on flush.
 class PeakLimiter {
-public:
+  public:
     static constexpr std::size_t kBlock = 32;
     static constexpr double kCeiling = 32766.0 / 32768.0;
 
@@ -118,8 +114,7 @@ public:
         return input > limit - extra ? limit : input + extra;
     }
 
-    template<class Emit>
-    bool push(float left, float right, Emit &&emit) {
+    template <class Emit> bool push(float left, float right, Emit &&emit) {
         if (!std::isfinite(left) || !std::isfinite(right)) return false;
         incoming_[incoming_count_++] = {left, right};
         incoming_peak_ = std::max({incoming_peak_, std::abs(static_cast<double>(left)), std::abs(static_cast<double>(right))});
@@ -135,8 +130,7 @@ public:
         return true;
     }
 
-    template<class Emit>
-    void flush(Emit &&emit) {
+    template <class Emit> void flush(Emit &&emit) {
         publish(incoming_peak_, emit);
         if (incoming_count_) {
             pending_.swap(incoming_);
@@ -152,13 +146,15 @@ public:
     double maximum_input_peak() const { return maximum_peak_; }
     std::uint64_t limited_frames() const { return limited_frames_; }
 
-private:
-    template<class Emit>
-    void publish(double next_peak, Emit &emit) {
+  private:
+    template <class Emit> void publish(double next_peak, Emit &emit) {
         if (!pending_count_) return;
         const double required = pending_peak_ > kCeiling ? kCeiling / pending_peak_ : 1.0;
         const double next_required = next_peak > kCeiling ? kCeiling / next_peak : 1.0;
-        if (!started_) { gain_ = required; started_ = true; }
+        if (!started_) {
+            gain_ = required;
+            started_ = true;
+        }
         double end = std::min(required, next_required);
         if (end > gain_) end = std::min(end, gain_ + (1.0 - gain_) * pending_count_ / 480.0);
         minimum_gain_ = std::min({minimum_gain_, gain_, end});

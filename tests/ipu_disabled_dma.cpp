@@ -6,7 +6,7 @@ namespace ps2::dmac {
 void reset() {}
 bool ipu_pull(std::uint8_t *) { return false; }
 bool ipu_push(const std::uint8_t *) { return false; }
-}
+} // namespace ps2::dmac
 namespace ps2::hw {
 void intc_raise(unsigned) {}
-}
+} // namespace ps2::hw

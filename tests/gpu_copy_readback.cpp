@@ -12,10 +12,15 @@ using ps2::gs::gpu::DisplaySource;
 std::uint32_t pixel(std::uint32_t seed, std::uint32_t index) {
     return 0xff000000u | seed | (((index * 7 + seed * 3) & 255u) << 8) | (((index * 11 + seed * 5) & 255u) << 16);
 }
-void check(bool ok, const char *what) { if (!ok) { std::fprintf(stderr, "PROBE_FAIL: %s\n", what); std::abort(); } }
+void check(bool ok, const char *what) {
+    if (!ok) {
+        std::fprintf(stderr, "PROBE_FAIL: %s\n", what);
+        std::abort();
+    }
+}
 DisplaySource source(std::uint32_t seed) {
     const std::uint32_t widths[] = {32, 64, 128, 64}, heights[] = {16, 32, 64, 16};
-    return {0, (widths[(seed-1)%4]+63)/64, ps2::gs::PSMCT32, 0, 0, widths[(seed-1)%4], heights[(seed-1)%4], false};
+    return {0, (widths[(seed - 1) % 4] + 63) / 64, ps2::gs::PSMCT32, 0, 0, widths[(seed - 1) % 4], heights[(seed - 1) % 4], false};
 }
 
 constexpr DisplaySource color_source{0, 1, ps2::gs::PSMCT32, 0, 0, 32, 16, false};
@@ -35,8 +40,8 @@ void color_rectangle(bool textured, std::uint32_t rgba) {
     auto &context = state.ctx[0];
     context.frame = static_cast<std::uint64_t>(color_source.fbw) << 16;
     context.zbuf = 1ull << 32;
-    context.scissor = (static_cast<std::uint64_t>(color_source.width - 1) << 16) |
-                      (static_cast<std::uint64_t>(color_source.height - 1) << 48);
+    context.scissor =
+        (static_cast<std::uint64_t>(color_source.width - 1) << 16) | (static_cast<std::uint64_t>(color_source.height - 1) << 48);
     // PSMCT32, 32x16 texture, neutral alpha, MODULATE. Reading and writing
     // the same framebuffer follows the game's final color-pass path.
     context.tex0 = (1ull << 14) | (5ull << 26) | (4ull << 30) | (1ull << 34);
@@ -58,8 +63,7 @@ void expect_color(std::uint32_t rgb, std::uint32_t scale) {
     std::vector<std::uint32_t> output;
     std::uint32_t width = 0, height = 0;
     check(ps2::gs::gpu::display(color_source, output, width, height), "Color fixture readback");
-    check(width == color_source.width * scale && height == color_source.height * scale,
-          "Color fixture scaled dimensions");
+    check(width == color_source.width * scale && height == color_source.height * scale, "Color fixture scaled dimensions");
     check(output.size() == static_cast<std::size_t>(width) * height, "Color fixture pixel count");
     for (auto value : output) check((value & 0xFFFFFFu) == rgb, "GS fade and modulation pixels");
 }
@@ -97,22 +101,23 @@ void check_varying_color(std::uint32_t scale) {
     const unsigned xy[3][2] = {{1, 1}, {29, 1}, {1, 15}};
     const unsigned red[3] = {0, 128, 255};
     for (unsigned i = 0; i < 3; ++i) {
-        vertices[i].x = xy[i][0] * 16; vertices[i].y = xy[i][1] * 16;
-        vertices[i].r = red[i]; vertices[i].g = vertices[i].b = vertices[i].a = 128;
+        vertices[i].x = xy[i][0] * 16;
+        vertices[i].y = xy[i][1] * 16;
+        vertices[i].r = red[i];
+        vertices[i].g = vertices[i].b = vertices[i].a = 128;
         vertices[i].q = 1;
     }
     ps2::gs::gpu::draw(state, vertices, 3);
     std::vector<std::uint32_t> output;
     std::uint32_t width = 0, height = 0;
     check(ps2::gs::gpu::display(color_source, output, width, height), "Varying-color readback");
-    check(width == color_source.width * scale && height == color_source.height * scale,
-          "Varying-color scaled dimensions");
+    check(width == color_source.width * scale && height == color_source.height * scale, "Varying-color scaled dimensions");
     // Independent GS sample coordinates: R=floor(128*(x-1)/28+255*(y-1)/14).
     // Every selected value is away from an integer boundary. Green/blue stay 128.
     const unsigned samples[3][3] = {{4, 4, 68}, {18, 2, 95}, {2, 10, 168}};
     for (const auto &sample : samples)
-        check((output[sample[1] * scale * width + sample[0] * scale] & 0xffffffu) ==
-                  (0x808000u | sample[2]), "Varying red and constant green/blue remain exact");
+        check((output[sample[1] * scale * width + sample[0] * scale] & 0xffffffu) == (0x808000u | sample[2]),
+              "Varying red and constant green/blue remain exact");
 }
 void check_varying_line_color(std::uint32_t scale) {
     fill_color(0x80123456u);
@@ -123,8 +128,13 @@ void check_varying_line_color(std::uint32_t scale) {
     state.ctx[0].zbuf = 1ull << 32;
     state.ctx[0].scissor = (31ull << 16) | (15ull << 48);
     ps2::gs::Vertex vertices[2]{};
-    vertices[0].x = 2 * 16; vertices[1].x = 30 * 16;
-    for (auto &v : vertices) { v.y = 3 * 16; v.g = v.b = v.a = 128; v.q = 1; }
+    vertices[0].x = 2 * 16;
+    vertices[1].x = 30 * 16;
+    for (auto &v : vertices) {
+        v.y = 3 * 16;
+        v.g = v.b = v.a = 128;
+        v.q = 1;
+    }
     vertices[1].r = 128;
     ps2::gs::gpu::draw(state, vertices, 2);
     std::vector<std::uint32_t> output;
@@ -137,7 +147,8 @@ void check_varying_line_color(std::uint32_t scale) {
     for (const auto &sample : samples) {
         const auto actual = output[3 * scale * width + sample[0] * scale] & 0xffffffu;
         const auto expected = 0x808000u | sample[1];
-        if (actual != expected) std::fprintf(stderr, "PROBE_LINE_DETAILS x=%u scale=%u actual=%06x expected=%06x\n", sample[0], scale, actual, expected);
+        if (actual != expected)
+            std::fprintf(stderr, "PROBE_LINE_DETAILS x=%u scale=%u actual=%06x expected=%06x\n", sample[0], scale, actual, expected);
         check(actual == expected, "Varying line red and constant green/blue remain exact");
     }
 }
@@ -158,7 +169,11 @@ void check_triangle_coverage(std::uint32_t scale, bool fractional, bool reversed
     for (unsigned i = 0; i < 3; ++i) {
         vertices[i].x = 32 + left + (i == 1 ? 28 * 16 : 0);
         vertices[i].y = 32 + top + (i == 2 ? 14 * 16 : 0);
-        vertices[i].r = 17; vertices[i].g = 90; vertices[i].b = 165; vertices[i].a = 128; vertices[i].q = 1;
+        vertices[i].r = 17;
+        vertices[i].g = 90;
+        vertices[i].b = 165;
+        vertices[i].a = 128;
+        vertices[i].q = 1;
     }
     if (reversed) std::swap(vertices[1], vertices[2]);
     ps2::gs::gpu::draw(state, vertices, 3);
@@ -167,13 +182,14 @@ void check_triangle_coverage(std::uint32_t scale, bool fractional, bool reversed
     check(ps2::gs::gpu::display(color_source, output, width, height), "Triangle coverage readback");
     check(width == 32 * scale && height == 16 * scale, "Triangle coverage dimensions");
     // Integer-coordinate oracle: left/top edges included, diagonal excluded.
-    for (unsigned y = 0; y < height; ++y) for (unsigned x = 0; x < width; ++x) {
-        const int dx = static_cast<int>(16 * x) - left * static_cast<int>(scale);
-        const int dy = static_cast<int>(16 * y) - top * static_cast<int>(scale);
-        const bool inside = dx >= 0 && dy >= 0 && dx + 2 * dy < 28 * 16 * static_cast<int>(scale);
-        const unsigned expected = inside ? 0xa55a11u : 0x123456u;
-        check((output[y * width + x] & 0xffffffu) == expected, "Exact triangle coverage and untouched pixels");
-    }
+    for (unsigned y = 0; y < height; ++y)
+        for (unsigned x = 0; x < width; ++x) {
+            const int dx = static_cast<int>(16 * x) - left * static_cast<int>(scale);
+            const int dy = static_cast<int>(16 * y) - top * static_cast<int>(scale);
+            const bool inside = dx >= 0 && dy >= 0 && dx + 2 * dy < 28 * 16 * static_cast<int>(scale);
+            const unsigned expected = inside ? 0xa55a11u : 0x123456u;
+            check((output[y * width + x] & 0xffffffu) == expected, "Exact triangle coverage and untouched pixels");
+        }
 }
 void check_disjoint_setups(std::uint32_t scale) {
     fill_color(0x80123456u);
@@ -188,7 +204,11 @@ void check_disjoint_setups(std::uint32_t scale) {
         state.ctx[0].frame = (1ull << 16) | (static_cast<std::uint64_t>(masks[n]) << 32);
         ++ps2::gs::g_setup_generation;
         ps2::gs::Vertex vertices[3]{};
-        for (auto &v : vertices) { v.r = v.g = v.b = 255; v.a = 128; v.q = 1; }
+        for (auto &v : vertices) {
+            v.r = v.g = v.b = 255;
+            v.a = 128;
+            v.q = 1;
+        }
         vertices[0].x = vertices[2].x = origins[n][0] * 16;
         vertices[0].y = vertices[1].y = origins[n][1] * 16;
         vertices[1].x = (origins[n][0] + 3) * 16;
@@ -222,7 +242,9 @@ void check_fade_and_modulation(std::uint32_t scale) {
         expect_color(sample[2], scale);
     }
     const std::uint32_t fades[][2] = {
-        {0, 0x4B1F11u}, {64, 0xA58F88u}, {128, 0xFFFFFFu},
+        {0, 0x4B1F11u},
+        {64, 0xA58F88u},
+        {128, 0xFFFFFFu},
     };
     for (const auto &sample : fades) {
         fill_color(0x804B1F11u);
@@ -254,12 +276,15 @@ void check_decoded_textures(std::uint32_t scale) {
         context.frame = std::uint64_t(bw) << 16;
         context.zbuf = 1ull << 32;
         context.scissor = (std::uint64_t(across - 1) << 16) | (std::uint64_t(down - 1) << 48);
-        context.tex0 = 8192ull | (std::uint64_t(bw) << 14) | (std::uint64_t(tw[test]) << 26) |
-                       (std::uint64_t(th[test]) << 30) | (1ull << 34);
+        context.tex0 =
+            8192ull | (std::uint64_t(bw) << 14) | (std::uint64_t(tw[test]) << 26) | (std::uint64_t(th[test]) << 30) | (1ull << 34);
         context.clamp = 5;
         ++ps2::gs::g_setup_generation;
         ps2::gs::Vertex vertices[2]{};
-        for (auto &vertex : vertices) { vertex.r = vertex.g = vertex.b = vertex.a = 128; vertex.q = 1; }
+        for (auto &vertex : vertices) {
+            vertex.r = vertex.g = vertex.b = vertex.a = 128;
+            vertex.q = 1;
+        }
         vertices[1].x = vertices[1].u = across * 16;
         vertices[1].y = vertices[1].v = down * 16;
         for (unsigned primitive = 0; primitive < 65; ++primitive) ps2::gs::gpu::draw(state, vertices, 2);
@@ -268,9 +293,10 @@ void check_decoded_textures(std::uint32_t scale) {
         const DisplaySource src{0, bw, ps2::gs::PSMCT32, 0, 0, across, down, false};
         check(ps2::gs::gpu::display(src, output, width, height), "Decoded texture readback");
         check(width == across * scale && height == down * scale, "Decoded texture dimensions");
-        for (unsigned y = 0; y < height; ++y) for (unsigned x = 0; x < width; ++x)
-            check((output[y * width + x] & 0xffffffu) == (input[(y / scale) * across + x / scale] & 0xffffffu),
-                  "Decoded texture pixels remain exact");
+        for (unsigned y = 0; y < height; ++y)
+            for (unsigned x = 0; x < width; ++x)
+                check((output[y * width + x] & 0xffffffu) == (input[(y / scale) * across + x / scale] & 0xffffffu),
+                      "Decoded texture pixels remain exact");
     }
     // Four different setup keys fill the original 16 MiB decoded budget; a
     // fifth keeps the existing direct-sampling fallback. All samples read a
@@ -289,7 +315,10 @@ void check_decoded_textures(std::uint32_t scale) {
     state.ctx[0].tex0 = 8192ull | (16ull << 14) | (10ull << 26) | (10ull << 30) | (1ull << 34);
     state.ctx[0].clamp = 5;
     ps2::gs::Vertex vertices[2]{};
-    for (auto &vertex : vertices) { vertex.r = vertex.g = vertex.b = vertex.a = 128; vertex.q = 1; }
+    for (auto &vertex : vertices) {
+        vertex.r = vertex.g = vertex.b = vertex.a = 128;
+        vertex.q = 1;
+    }
     vertices[1].x = vertices[1].u = vertices[1].y = vertices[1].v = 32;
     for (unsigned setup = 1; setup <= 5; ++setup) {
         state.texa = setup;
@@ -304,58 +333,60 @@ void check_decoded_textures(std::uint32_t scale) {
     check(ps2::gs::gpu::display(src, output, width, height), "Decoded capacity readback");
     check(output.size() == 20 * scale * scale, "Decoded capacity dimensions");
     for (auto value : output) check((value & 0xffffffu) == 0x123456u, "Decoded capacity and fallback pixels remain exact");
-
 }
 
-}
+} // namespace
 int main() {
     const bool loss = EM_ASM_INT({ return !!window.qaTestDeviceLoss; });
-    if (loss) EM_ASM({ Module.transferFrame = function() {}; });
+    if (loss) EM_ASM({ Module.transferFrame = function(){}; });
     ps2::gs::init();
     check(ps2::gs::gpu::mode() == ps2::gs::gpu::Mode::primary, "Actual GS GPU initialization");
     const std::uint32_t scale = std::getenv("PS2_SCALE") ? std::atoi(std::getenv("PS2_SCALE")) : 1;
     std::vector<std::uint32_t> input, output;
-    std::uint32_t width=0, height=0, received=0, pixels=0, hash=2166136261u;
+    std::uint32_t width = 0, height = 0, received = 0, pixels = 0, hash = 2166136261u;
     auto verify = [&] {
         check(!output.empty(), "Nonempty readback");
         const auto seed = output[0] & 255u;
-        check(seed == received+1 && seed <= 64, "Every asynchronous frame remains ordered and distinct");
+        check(seed == received + 1 && seed <= 64, "Every asynchronous frame remains ordered and distinct");
         const auto src = source(seed);
-        check(width == src.width*scale && height == src.height*scale, "Resized readback dimensions");
-        check(output.size() == static_cast<std::size_t>(width)*height, "Readback pixel count");
-        for (std::uint32_t y=0; y<height; ++y) for (std::uint32_t x=0; x<width; ++x) {
-            const auto value = output[y*width+x];
-            check(value == pixel(seed, (y/scale)*src.width+x/scale), "Display shader pixels and readback copy ordering");
-            hash = (hash ^ value) * 16777619u; ++pixels;
-        }
+        check(width == src.width * scale && height == src.height * scale, "Resized readback dimensions");
+        check(output.size() == static_cast<std::size_t>(width) * height, "Readback pixel count");
+        for (std::uint32_t y = 0; y < height; ++y)
+            for (std::uint32_t x = 0; x < width; ++x) {
+                const auto value = output[y * width + x];
+                check(value == pixel(seed, (y / scale) * src.width + x / scale), "Display shader pixels and readback copy ordering");
+                hash = (hash ^ value) * 16777619u;
+                ++pixels;
+            }
         ++received;
     };
-    for (std::uint32_t seed=1; seed<=64; ++seed) {
+    for (std::uint32_t seed = 1; seed <= 64; ++seed) {
         const auto src = source(seed);
-        input.resize(src.width*src.height);
-        for (std::uint32_t i=0; i<input.size(); ++i) input[i]=pixel(seed,i);
+        input.resize(src.width * src.height);
+        for (std::uint32_t i = 0; i < input.size(); ++i) input[i] = pixel(seed, i);
         ps2::gs::State state{};
-        state.bitbltbuf=static_cast<std::uint64_t>(src.fbw)<<48;
-        state.trxreg=src.width | (static_cast<std::uint64_t>(src.height)<<32);
+        state.bitbltbuf = static_cast<std::uint64_t>(src.fbw) << 48;
+        state.trxreg = src.width | (static_cast<std::uint64_t>(src.height) << 32);
         ps2::gs::gpu::image_begin(state);
-        ps2::gs::gpu::image_data(reinterpret_cast<const std::uint8_t*>(input.data()),input.size()*4);
-        if (ps2::gs::gpu::display_async(src,output,width,height)) verify();
+        ps2::gs::gpu::image_data(reinterpret_cast<const std::uint8_t *>(input.data()), input.size() * 4);
+        if (ps2::gs::gpu::display_async(src, output, width, height)) verify();
     }
-    if (ps2::gs::gpu::display_async(source(64),output,width,height)) verify();
-    check(received==64,"All requested frames returned");
-    check(ps2::gs::gpu::display(source(64),output,width,height), "Synchronous display readback");
-    const auto syncsrc=source(64);
-    check(width==syncsrc.width*scale && height==syncsrc.height*scale,"Synchronous dimensions");
-    for (std::uint32_t y=0;y<height;++y) for(std::uint32_t x=0;x<width;++x)
-        check(output[y*width+x]==pixel(64,(y/scale)*syncsrc.width+x/scale),"Synchronous pixels");
-    const auto offset=ps2::gs::address32(0,2,64,40);
-    check(offset>=8192,"Exercise a nonzero source-copy offset");
+    if (ps2::gs::gpu::display_async(source(64), output, width, height)) verify();
+    check(received == 64, "All requested frames returned");
+    check(ps2::gs::gpu::display(source(64), output, width, height), "Synchronous display readback");
+    const auto syncsrc = source(64);
+    check(width == syncsrc.width * scale && height == syncsrc.height * scale, "Synchronous dimensions");
+    for (std::uint32_t y = 0; y < height; ++y)
+        for (std::uint32_t x = 0; x < width; ++x)
+            check(output[y * width + x] == pixel(64, (y / scale) * syncsrc.width + x / scale), "Synchronous pixels");
+    const auto offset = ps2::gs::address32(0, 2, 64, 40);
+    check(offset >= 8192, "Exercise a nonzero source-copy offset");
     std::vector<std::uint8_t> memory(ps2::gs::kMemorySize);
-    ps2::gs::gpu::download(memory.data(),offset,4,offset);
-    for (const auto x: {64u,80u,127u}) {
-        std::uint32_t value=0;
-        std::memcpy(&value,memory.data()+ps2::gs::address32(0,2,x,40),4);
-        check(value==pixel(63,40*128+x),"Nonzero-offset synchronous VRAM readback");
+    ps2::gs::gpu::download(memory.data(), offset, 4, offset);
+    for (const auto x : {64u, 80u, 127u}) {
+        std::uint32_t value = 0;
+        std::memcpy(&value, memory.data() + ps2::gs::address32(0, 2, x, 40), 4);
+        check(value == pixel(63, 40 * 128 + x), "Nonzero-offset synchronous VRAM readback");
     }
     if (loss) {
         // Force a checkpoint with unique uploads, then change only a corner
@@ -398,8 +429,9 @@ int main() {
         check(ps2::gs::gpu::display_async(syncsrc, output, width, height), "Asynchronous readback recovers");
         ++failed_readback_cases;
         check(width == syncsrc.width * scale && height == syncsrc.height * scale, "Recovered readback dimensions");
-        for (std::uint32_t y = 0; y < height; ++y) for (std::uint32_t x = 0; x < width; ++x)
-            check(output[y * width + x] == pixel(64, (y / scale) * syncsrc.width + x / scale), "Recovered readback pixels");
+        for (std::uint32_t y = 0; y < height; ++y)
+            for (std::uint32_t x = 0; x < width; ++x)
+                check(output[y * width + x] == pixel(64, (y / scale) * syncsrc.width + x / scale), "Recovered readback pixels");
     }
     check_constant_alpha(scale);
     check_varying_color(scale);

@@ -5,9 +5,20 @@
   'use strict';
   const VERSION = 2;
   const fields = Object.freeze([
-    'frames', 'primitives', 'gpuMs', 'eeIdleMs', 'renderIdleMs', 'vuIdleMs',
-    'vuInterpreted', 'pauseReady', 'cardPending', 'rumble0', 'rumble1',
-    'presented', 'audioQueuedMs', 'pauseSequence',
+    'frames',
+    'primitives',
+    'gpuMs',
+    'eeIdleMs',
+    'renderIdleMs',
+    'vuIdleMs',
+    'vuInterpreted',
+    'pauseReady',
+    'cardPending',
+    'rumble0',
+    'rumble1',
+    'presented',
+    'audioQueuedMs',
+    'pauseSequence',
   ]);
   const indexes = Object.fromEntries(fields.map((name, index) => [name, index]));
   const statusBytes = 16 + fields.length * 8;
@@ -23,8 +34,12 @@
     return error;
   }
   function serialized(error) {
-    return { name: error?.name || 'Error', message: String(error?.message || error),
-      code: error?.code, stack: error?.stack };
+    return {
+      name: error?.name || 'Error',
+      message: String(error?.message || error),
+      code: error?.code,
+      stack: error?.stack,
+    };
   }
   function makeStatus() {
     const buffer = new SharedArrayBuffer(statusBytes);
@@ -37,8 +52,7 @@
     return (Atomics.add(new Int32Array(buffer, 0, 4), 2, 1) + 1) >>> 0;
   }
   function publishStatus(buffer, values) {
-    if (values.length !== fields.length)
-      throw new TypeError('Invalid runtime status');
+    if (values.length !== fields.length) throw new TypeError('Invalid runtime status');
     for (let i = 0; i < fields.length; ++i)
       if (!Number.isFinite(values[i])) throw new TypeError('Invalid runtime status');
     let views = publishers.get(buffer);
@@ -54,17 +68,30 @@
   }
 
   function createBridge(worker, options = {}) {
-    const session = options.session || 'runtime-' + (++serial);
+    const session = options.session || 'runtime-' + ++serial;
     const pending = new Map();
-    let phase = 'connecting', started = false, nextId = 0, memory, heap, header, data;
-    let lastSequence = -1, snapshot = new Float64Array(fields.length), scratch = new Float64Array(fields.length);
+    let phase = 'connecting',
+      started = false,
+      nextId = 0,
+      memory,
+      heap,
+      header,
+      data;
+    let lastSequence = -1,
+      snapshot = new Float64Array(fields.length),
+      scratch = new Float64Array(fields.length);
     let resolveReady, rejectReady;
-    const ready = new Promise((resolve, reject) => { resolveReady = resolve; rejectReady = reject; });
+    const ready = new Promise((resolve, reject) => {
+      resolveReady = resolve;
+      rejectReady = reject;
+    });
     // The UI also receives onFatal; keep startup failures from becoming an
     // unhandled rejection before its asynchronous loader attaches to ready.
     ready.catch(() => {});
-    const readyTimer = setTimeout(() => fail(new Error('Worker runtime startup timed out')),
-      options.readyTimeoutMs ?? 120000);
+    const readyTimer = setTimeout(
+      () => fail(new Error('Worker runtime startup timed out')),
+      options.readyTimeoutMs ?? 120000
+    );
 
     function detach() {
       worker.removeEventListener('message', onMessage);
@@ -86,20 +113,28 @@
       worker.terminate();
       if (failed) options.onFatal?.(error);
     }
-    function fail(error) { finish(error, true); }
+    function fail(error) {
+      finish(error, true);
+    }
     function onError(event) {
       event.preventDefault?.();
       fail(new Error(event.message || 'Worker runtime crashed'));
     }
-    function onMessageError() { fail(new Error('Worker runtime message could not be decoded')); }
+    function onMessageError() {
+      fail(new Error('Worker runtime message could not be decoded'));
+    }
     function onMessage(event) {
       const value = event.data;
       if (!value || value.session !== session || phase === 'closed' || phase === 'failed') return;
       if (value.type === 'ready') {
         if (phase !== 'connecting' || !started) return;
-        if (value.version !== VERSION || !(value.memory instanceof WebAssembly.Memory) ||
-            !(value.memory.buffer instanceof SharedArrayBuffer) ||
-            !(value.status instanceof SharedArrayBuffer) || value.status.byteLength < statusBytes) {
+        if (
+          value.version !== VERSION ||
+          !(value.memory instanceof WebAssembly.Memory) ||
+          !(value.memory.buffer instanceof SharedArrayBuffer) ||
+          !(value.status instanceof SharedArrayBuffer) ||
+          value.status.byteLength < statusBytes
+        ) {
           fail(new Error('Invalid worker runtime handshake'));
           return;
         }
@@ -134,13 +169,20 @@
 
     return {
       ready,
-      get phase() { return phase; },
-      get pendingCount() { return pending.size; },
+      get phase() {
+        return phase;
+      },
+      get pendingCount() {
+        return pending.size;
+      },
       start(config, transfer = []) {
         if (started || phase !== 'connecting') throw new Error('Worker runtime already started');
         started = true;
-        try { worker.postMessage({ type: 'init', session, config }, transfer); }
-        catch (error) { fail(error); }
+        try {
+          worker.postMessage({ type: 'init', session, config }, transfer);
+        } catch (error) {
+          fail(error);
+        }
       },
       async request(method, args = [], transfer = []) {
         await ready;
@@ -150,15 +192,21 @@
           const timer = setTimeout(() => {
             if (!pending.delete(id)) return;
             const error = new Error('Worker runtime request timed out: ' + method);
-            error.code = 'RuntimeRequestTimeout'; error.method = method;
+            error.code = 'RuntimeRequestTimeout';
+            error.method = method;
             // A timeout does not establish whether a stateful operation ran.
             // The UI must reconcile its result before offering a retry.
             error.outcome = 'unknown';
             reject(error);
           }, options.timeoutMs ?? 10000);
           pending.set(id, { resolve, reject, timer });
-          try { worker.postMessage({ type: 'request', session, id, method, args }, transfer); }
-          catch (error) { pending.delete(id); clearTimeout(timer); reject(error); }
+          try {
+            worker.postMessage({ type: 'request', session, id, method, args }, transfer);
+          } catch (error) {
+            pending.delete(id);
+            clearTimeout(timer);
+            reject(error);
+          }
         });
       },
       notify(method, args = [], transfer = []) {
@@ -174,19 +222,26 @@
         if (sequence !== lastSequence && !(sequence & 1)) {
           for (let i = 0; i < fields.length; ++i) scratch[i] = data[i];
           if (sequence === Atomics.load(header, 1)) {
-            const old = snapshot; snapshot = scratch; scratch = old; lastSequence = sequence;
+            const old = snapshot;
+            snapshot = scratch;
+            scratch = old;
+            lastSequence = sequence;
           }
         }
         return snapshot[index];
       },
-      cardGeneration() { return header ? Atomics.load(header, 2) >>> 0 : 0; },
+      cardGeneration() {
+        return header ? Atomics.load(header, 2) >>> 0 : 0;
+      },
       heap() {
         if (!memory) throw new Error('Worker runtime is not ready');
         if (heap.byteLength !== memory.buffer.byteLength) heap = new Uint8Array(memory.buffer);
         return heap;
       },
       close(reason = 'Worker runtime stopped') {
-        const error = new Error(reason); error.name = 'AbortError'; finish(error, false);
+        const error = new Error(reason);
+        error.name = 'AbortError';
+        finish(error, false);
       },
     };
   }
@@ -194,19 +249,23 @@
   function installHost(scope, session, handlers, options = {}) {
     let closed = false;
     const send = scope.postMessage.bind(scope);
-    const post = (value, transfer = []) => { if (!closed) send({ ...value, session }, transfer); };
-    const onMessage = async event => {
+    const post = (value, transfer = []) => {
+      if (!closed) send({ ...value, session }, transfer);
+    };
+    const onMessage = async (event) => {
       const message = event.data;
-      if (closed || !message || message.session !== session ||
-          !['request', 'notify'].includes(message.type)) return;
+      if (closed || !message || message.session !== session || !['request', 'notify'].includes(message.type))
+        return;
       try {
         if (!Object.hasOwn(handlers, message.method) || typeof handlers[message.method] !== 'function')
           throw new Error('Unknown worker runtime method: ' + message.method);
         const result = await handlers[message.method](...(message.args || []));
         if (message.type === 'request') {
           const transferred = result?.[transferTag];
-          post({ type: 'reply', id: message.id, result: transferred ? result.value : result },
-            transferred ? result.transfer : []);
+          post(
+            { type: 'reply', id: message.id, result: transferred ? result.value : result },
+            transferred ? result.transfer : []
+          );
         }
       } catch (error) {
         if (message.type === 'request') post({ type: 'reply', id: message.id, error: serialized(error) });
@@ -216,15 +275,35 @@
     };
     scope.addEventListener('message', onMessage);
     return {
-      ready(payload, transfer = []) { post({ ...payload, type: 'ready', version: VERSION }, transfer); },
-      event(name, value) { post({ type: 'event', name, value }); },
-      fatal(error) { post({ type: 'fatal', error: serialized(error) }); },
-      close() { closed = true; scope.removeEventListener('message', onMessage); },
+      ready(payload, transfer = []) {
+        post({ ...payload, type: 'ready', version: VERSION }, transfer);
+      },
+      event(name, value) {
+        post({ type: 'event', name, value });
+      },
+      fatal(error) {
+        post({ type: 'fatal', error: serialized(error) });
+      },
+      close() {
+        closed = true;
+        scope.removeEventListener('message', onMessage);
+      },
     };
   }
 
-  function transferResult(value, transfer) { return { [transferTag]: true, value, transfer }; }
-  const api = { VERSION, fields, makeStatus, markCardSaved, publishStatus, createBridge, installHost, transferResult };
+  function transferResult(value, transfer) {
+    return { [transferTag]: true, value, transfer };
+  }
+  const api = {
+    VERSION,
+    fields,
+    makeStatus,
+    markCardSaved,
+    publishStatus,
+    createBridge,
+    installHost,
+    transferResult,
+  };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.ps2WorkerRuntime = api;
 })(globalThis);

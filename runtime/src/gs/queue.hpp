@@ -14,7 +14,21 @@ inline constexpr std::size_t kInitialCapacity = 16u << 20;
 inline constexpr std::size_t kInitialCapacity = kMaximumCapacity;
 #endif
 
-enum Type : std::uint32_t { kWrap, kGif, kGifReset, kReset, kVertexReset, kVblank, kPresent, kDownload, kVif1, kVif1Write, kVuReset, kState, kVuFence };
+enum Type : std::uint32_t {
+    kWrap,
+    kGif,
+    kGifReset,
+    kReset,
+    kVertexReset,
+    kVblank,
+    kPresent,
+    kDownload,
+    kVif1,
+    kVif1Write,
+    kVuReset,
+    kState,
+    kVuFence
+};
 
 enum class Role { Emulation, Vu, Render };
 
@@ -23,7 +37,7 @@ struct Header {
 };
 
 class Ring {
-public:
+  public:
     // One producer and one consumer. Start before either begins accessing it.
     // A nonzero maximum permits growth for individual oversized commands.
     void start(std::size_t capacity, std::size_t maximum = 0);
@@ -37,7 +51,7 @@ public:
     void wait_for_work(int timeout_ms);
     void wake();
 
-private:
+  private:
     std::uint64_t grow_for(std::uint64_t need, std::uint64_t head);
     void release_tail(std::uint64_t tail);
     struct Segment {
@@ -73,4 +87,4 @@ void post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, s
 void wait(std::atomic<std::uint32_t> &value, std::uint32_t seen);
 void notify(std::atomic<std::uint32_t> &value);
 
-}
+} // namespace ps2::gs::queue

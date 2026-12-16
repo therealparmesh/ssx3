@@ -84,7 +84,8 @@ inline void unpack_colour(std::uint32_t *value, std::uint32_t c) {
 }
 
 template <std::uint32_t Bits, std::uint32_t Components, bool Usn>
-void unpack_fast(std::uint8_t *mem, std::uint32_t mask, std::uint32_t addr, std::uint32_t wl, std::uint32_t skip, const std::uint8_t *bytes, std::uint32_t num) {
+void unpack_fast(std::uint8_t *mem, std::uint32_t mask, std::uint32_t addr, std::uint32_t wl, std::uint32_t skip, const std::uint8_t *bytes,
+                 std::uint32_t num) {
     if constexpr (Bits == 32 && Components == 4) {
         if (skip == 0) {
             const std::uint32_t start = addr & mask;
@@ -100,18 +101,19 @@ void unpack_fast(std::uint8_t *mem, std::uint32_t mask, std::uint32_t addr, std:
             std::uint16_t c;
             std::memcpy(&c, bytes + n * 2, 2);
             unpack_colour(value, c);
-        } else for (std::uint32_t j = 0; j < Components; ++j) {
-            const std::size_t at = static_cast<std::size_t>(n) * Components + j;
-            if constexpr (Bits == 32) {
-                std::memcpy(&value[j], bytes + at * 4, 4);
-            } else if constexpr (Bits == 16) {
-                std::uint16_t h;
-                std::memcpy(&h, bytes + at * 2, 2);
-                value[j] = Usn ? h : static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int16_t>(h)));
-            } else {
-                value[j] = Usn ? bytes[at] : static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int8_t>(bytes[at])));
+        } else
+            for (std::uint32_t j = 0; j < Components; ++j) {
+                const std::size_t at = static_cast<std::size_t>(n) * Components + j;
+                if constexpr (Bits == 32) {
+                    std::memcpy(&value[j], bytes + at * 4, 4);
+                } else if constexpr (Bits == 16) {
+                    std::uint16_t h;
+                    std::memcpy(&h, bytes + at * 2, 2);
+                    value[j] = Usn ? h : static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int16_t>(h)));
+                } else {
+                    value[j] = Usn ? bytes[at] : static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int8_t>(bytes[at])));
+                }
             }
-        }
         if constexpr (Components == 1) {
             value[1] = value[2] = value[3] = value[0];
         } else if constexpr (Components == 2) {
@@ -141,10 +143,10 @@ void unpack_fast(std::uint8_t *mem, std::uint32_t mask, std::uint32_t addr, std:
     }
 }
 
-using FastUnpack = void (*)(std::uint8_t *, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, const std::uint8_t *, std::uint32_t);
+using FastUnpack = void (*)(std::uint8_t *, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, const std::uint8_t *,
+                            std::uint32_t);
 
-template <std::uint32_t Bits>
-constexpr FastUnpack fast_pair(std::uint32_t components, bool usn) {
+template <std::uint32_t Bits> constexpr FastUnpack fast_pair(std::uint32_t components, bool usn) {
     switch (components) {
     case 1: return usn ? unpack_fast<Bits, 1, true> : unpack_fast<Bits, 1, false>;
     case 2: return usn ? unpack_fast<Bits, 2, true> : unpack_fast<Bits, 2, false>;
@@ -154,18 +156,30 @@ constexpr FastUnpack fast_pair(std::uint32_t components, bool usn) {
 }
 
 constexpr FastUnpack kFastUnpack[4][4][2] = {
-    {{fast_pair<32>(1, false), fast_pair<32>(1, true)}, {fast_pair<32>(2, false), fast_pair<32>(2, true)}, {fast_pair<32>(3, false), fast_pair<32>(3, true)}, {fast_pair<32>(4, false), fast_pair<32>(4, true)}},
-    {{fast_pair<16>(1, false), fast_pair<16>(1, true)}, {fast_pair<16>(2, false), fast_pair<16>(2, true)}, {fast_pair<16>(3, false), fast_pair<16>(3, true)}, {fast_pair<16>(4, false), fast_pair<16>(4, true)}},
-    {{fast_pair<8>(1, false), fast_pair<8>(1, true)}, {fast_pair<8>(2, false), fast_pair<8>(2, true)}, {fast_pair<8>(3, false), fast_pair<8>(3, true)}, {fast_pair<8>(4, false), fast_pair<8>(4, true)}},
-    {{fast_pair<16>(1, false), fast_pair<16>(1, true)}, {fast_pair<16>(2, false), fast_pair<16>(2, true)}, {fast_pair<16>(3, false), fast_pair<16>(3, true)}, {unpack_fast<5, 4, false>, unpack_fast<5, 4, false>}},
+    {{fast_pair<32>(1, false), fast_pair<32>(1, true)},
+     {fast_pair<32>(2, false), fast_pair<32>(2, true)},
+     {fast_pair<32>(3, false), fast_pair<32>(3, true)},
+     {fast_pair<32>(4, false), fast_pair<32>(4, true)}},
+    {{fast_pair<16>(1, false), fast_pair<16>(1, true)},
+     {fast_pair<16>(2, false), fast_pair<16>(2, true)},
+     {fast_pair<16>(3, false), fast_pair<16>(3, true)},
+     {fast_pair<16>(4, false), fast_pair<16>(4, true)}},
+    {{fast_pair<8>(1, false), fast_pair<8>(1, true)},
+     {fast_pair<8>(2, false), fast_pair<8>(2, true)},
+     {fast_pair<8>(3, false), fast_pair<8>(3, true)},
+     {fast_pair<8>(4, false), fast_pair<8>(4, true)}},
+    {{fast_pair<16>(1, false), fast_pair<16>(1, true)},
+     {fast_pair<16>(2, false), fast_pair<16>(2, true)},
+     {fast_pair<16>(3, false), fast_pair<16>(3, true)},
+     {unpack_fast<5, 4, false>, unpack_fast<5, 4, false>}},
 };
 
 // With WL=1 the mask restarts at its low byte for every vector. These
 // streams take X/Y (or X/Y/Z) from the packet and the rest from ROW.
 // Decode only the supplied lanes, including a final unaligned V3-16.
 template <unsigned Components, class Element>
-void unpack_row_tail(std::uint8_t *mem, std::uint32_t wrap, std::uint32_t addr, std::uint32_t stride,
-                     const std::uint32_t *row, const std::uint32_t *data, std::uint32_t num) {
+void unpack_row_tail(std::uint8_t *mem, std::uint32_t wrap, std::uint32_t addr, std::uint32_t stride, const std::uint32_t *row,
+                     const std::uint32_t *data, std::uint32_t num) {
     const auto *src = reinterpret_cast<const std::uint8_t *>(data);
     for (std::uint32_t n = 0; n < num; ++n, addr += stride) {
         Element input[Components];
@@ -212,14 +226,18 @@ void unpack(int unit, std::uint32_t cmd, const std::uint32_t *data) {
     if (masked && mode == 0 && wl == 1 && cl >= 1 && (vl == 0 || (vl == 1 && !usn))) {
         const auto mask = u.mask & 0xffu;
         if (vn == 2 && mask == 0x40) {
-            if (vl == 0) unpack_row_tail<3, std::uint32_t>(mem, wrap, addr, cl, u.row, data, num);
-            else unpack_row_tail<3, std::int16_t>(mem, wrap, addr, cl, u.row, data, num);
+            if (vl == 0)
+                unpack_row_tail<3, std::uint32_t>(mem, wrap, addr, cl, u.row, data, num);
+            else
+                unpack_row_tail<3, std::int16_t>(mem, wrap, addr, cl, u.row, data, num);
             u.num = 0;
             return;
         }
         if (vn == 1 && mask == 0x50) {
-            if (vl == 0) unpack_row_tail<2, std::uint32_t>(mem, wrap, addr, cl, u.row, data, num);
-            else unpack_row_tail<2, std::int16_t>(mem, wrap, addr, cl, u.row, data, num);
+            if (vl == 0)
+                unpack_row_tail<2, std::uint32_t>(mem, wrap, addr, cl, u.row, data, num);
+            else
+                unpack_row_tail<2, std::int16_t>(mem, wrap, addr, cl, u.row, data, num);
             u.num = 0;
             return;
         }
@@ -238,8 +256,12 @@ void unpack(int unit, std::uint32_t cmd, const std::uint32_t *data) {
                 unpack_colour(value, c);
             } else {
                 for (std::uint32_t j = 0; j < components; ++j) value[j] = read_element();
-                if (components == 1) value[1] = value[2] = value[3] = value[0];
-                else if (components == 2) { value[2] = value[0]; value[3] = value[1]; }
+                if (components == 1)
+                    value[1] = value[2] = value[3] = value[0];
+                else if (components == 2) {
+                    value[2] = value[0];
+                    value[3] = value[1];
+                }
             }
         }
         std::uint8_t *q = mem + (addr % wrap) * 16;
@@ -249,12 +271,20 @@ void unpack(int unit, std::uint32_t cmd, const std::uint32_t *data) {
             if (fill && m == 0) m = 1;
             std::uint32_t out;
             if (m == 3) continue;
-            if (m == 1) out = u.row[j];
-            else if (m == 2) out = u.col[mrow];
-            else if (mode == 1) out = value[j] + u.row[j];
-            else if (mode == 2) { out = value[j] + u.row[j]; u.row[j] = out; }
-            else if (mode == 3) { out = value[j]; u.row[j] = out; }
-            else out = value[j];
+            if (m == 1)
+                out = u.row[j];
+            else if (m == 2)
+                out = u.col[mrow];
+            else if (mode == 1)
+                out = value[j] + u.row[j];
+            else if (mode == 2) {
+                out = value[j] + u.row[j];
+                u.row[j] = out;
+            } else if (mode == 3) {
+                out = value[j];
+                u.row[j] = out;
+            } else
+                out = value[j];
             std::memcpy(q + j * 4, &out, 4);
         }
         ++addr;
@@ -277,9 +307,11 @@ std::uint32_t data_words(int unit, std::uint32_t cmd) {
     const std::uint32_t num = (cmd >> 16) & 0xFFu;
     switch (op) {
     case 0x20: return 1;
-    case 0x30: case 0x31: return 4;
+    case 0x30:
+    case 0x31: return 4;
     case 0x4A: return (num ? num : 256u) * 2u;
-    case 0x50: case 0x51: return ((cmd & 0xFFFFu) ? (cmd & 0xFFFFu) : 0x10000u) * 4u;
+    case 0x50:
+    case 0x51: return ((cmd & 0xFFFFu) ? (cmd & 0xFFFFu) : 0x10000u) * 4u;
     default:
         if ((op & 0x60u) == 0x60u) return unpack_words(cmd, u, num ? num : 256u);
         return 0;
@@ -296,14 +328,21 @@ void execute(int unit, std::uint32_t cmd, const std::uint32_t *data) {
     switch (op) {
     case 0x00: break;
     case 0x01: u.cycle = imm; break;
-    case 0x02: u.ofst = imm & 0x3FFu; u.dbf = false; u.tops = u.base; break;
+    case 0x02:
+        u.ofst = imm & 0x3FFu;
+        u.dbf = false;
+        u.tops = u.base;
+        break;
     case 0x03: u.base = imm & 0x3FFu; break;
     case 0x04: u.itops = imm & 0x3FFu; break;
     case 0x05: u.mode = imm & 3u; break;
     case 0x06: gif::set_path3_masked((imm >> 15) & 1u); break;
     case 0x07: u.mark = imm; break;
-    case 0x10: case 0x11: case 0x13: break;
-    case 0x14: case 0x15: run_vu(unit, imm * 8u); break;
+    case 0x10:
+    case 0x11:
+    case 0x13: break;
+    case 0x14:
+    case 0x15: run_vu(unit, imm * 8u); break;
     case 0x17: run_vu(unit, shadow(unit) ? 0u : vu::tpc(unit)); break;
     case 0x20: u.mask = data[0]; break;
     case 0x30: std::memcpy(u.row, data, 16); break;
@@ -323,13 +362,18 @@ void execute(int unit, std::uint32_t cmd, const std::uint32_t *data) {
         if (changed) vu::code_changed(unit);
         break;
     }
-    case 0x50: case 0x51:
-        if (shadow(unit)) gif::scan_signals(2, reinterpret_cast<const std::uint8_t *>(data), imm ? imm : 0x10000u);
-        else gif::transfer(2, reinterpret_cast<const std::uint8_t *>(data), imm ? imm : 0x10000u);
+    case 0x50:
+    case 0x51:
+        if (shadow(unit))
+            gif::scan_signals(2, reinterpret_cast<const std::uint8_t *>(data), imm ? imm : 0x10000u);
+        else
+            gif::transfer(2, reinterpret_cast<const std::uint8_t *>(data), imm ? imm : 0x10000u);
         break;
     default:
-        if ((op & 0x60u) == 0x60u) unpack(unit, cmd, data);
-        else std::fprintf(stderr, "[vif%d] unknown command 0x%08X\n", unit, cmd);
+        if ((op & 0x60u) == 0x60u)
+            unpack(unit, cmd, data);
+        else
+            std::fprintf(stderr, "[vif%d] unknown command 0x%08X\n", unit, cmd);
         break;
     }
     if ((cmd & 0x80000000u) && !(u.err & 1u)) {
@@ -369,7 +413,7 @@ void process(int unit) {
     u.pending.erase(u.pending.begin(), u.pending.begin() + static_cast<std::ptrdiff_t>(pos));
 }
 
-}
+} // namespace
 
 void reset() {
     for (Unit &u : g_units) u = Unit{};
@@ -450,13 +494,15 @@ void write(int unit, std::uint32_t reg, std::uint32_t value) {
     case 0x20: u.err = value; break;
     case 0x30: u.mark = value; break;
     default:
-        if (reg >= 0x100 && reg < 0x140) u.row[(reg - 0x100) >> 4] = value;
-        else if (reg >= 0x140 && reg < 0x180) u.col[(reg - 0x140) >> 4] = value;
+        if (reg >= 0x100 && reg < 0x140)
+            u.row[(reg - 0x100) >> 4] = value;
+        else if (reg >= 0x140 && reg < 0x180)
+            u.col[(reg - 0x140) >> 4] = value;
         break;
     }
 }
 
-}
+} // namespace ps2::vif
 
 namespace ps2::vif {
 
@@ -485,4 +531,4 @@ void state(ps2::state::Stream &s) {
     }
 }
 
-}
+} // namespace ps2::vif

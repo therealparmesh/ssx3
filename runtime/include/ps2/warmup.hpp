@@ -14,4 +14,4 @@ using CodeWarmup = void (*)();
 void register_code_warmup(CodeWarmup function);
 void warm_generated_code(unsigned passes = 1);
 
-}
+} // namespace ps2

@@ -18,4 +18,4 @@ void read_fifo(std::uint8_t *qword);
 void dma_started(int channel);
 void stats();
 
-}
+} // namespace ps2::ipu

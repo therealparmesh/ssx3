@@ -42,8 +42,10 @@ int clamp255(int v) { return v < 0 ? 0 : v > 255 ? 255 : v; }
 std::uint32_t expand16(std::uint32_t c, const Setup &s) {
     const std::uint32_t r = (c & 0x1Fu) << 3, g = ((c >> 5) & 0x1Fu) << 3, b = ((c >> 10) & 0x1Fu) << 3;
     std::uint32_t a;
-    if (c & 0x8000u) a = s.ta1;
-    else a = (s.aem && !(c & 0x7FFFu)) ? 0u : s.ta0;
+    if (c & 0x8000u)
+        a = s.ta1;
+    else
+        a = (s.aem && !(c & 0x7FFFu)) ? 0u : s.ta0;
     return r | (g << 8) | (b << 16) | (a << 24);
 }
 
@@ -60,14 +62,22 @@ std::uint32_t fetch(const Setup &s, int x, int y) {
     y = wrap(y, 1 << s.th, s.wmt, s.minv, s.maxv);
     const std::uint32_t raw = read_pixel(s.tpsm, s.tbp, s.tbw, static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y));
     switch (s.tpsm) {
-    case PSMCT32: case PSMZ32: return raw;
-    case PSMCT24: case PSMZ24: return (raw & 0xFFFFFFu) | (((s.aem && !(raw & 0xFFFFFFu)) ? 0u : s.ta0) << 24);
-    case PSMCT16: case PSMCT16S: case PSMZ16: case PSMZ16S: return expand16(raw, s);
-    case PSMT8: case PSMT8H: {
+    case PSMCT32:
+    case PSMZ32: return raw;
+    case PSMCT24:
+    case PSMZ24: return (raw & 0xFFFFFFu) | (((s.aem && !(raw & 0xFFFFFFu)) ? 0u : s.ta0) << 24);
+    case PSMCT16:
+    case PSMCT16S:
+    case PSMZ16:
+    case PSMZ16S: return expand16(raw, s);
+    case PSMT8:
+    case PSMT8H: {
         const std::uint32_t e = s.clut[raw & 255u];
         return s.cpsm == PSMCT32 || s.cpsm == PSMCT24 ? e : expand16(e, s);
     }
-    case PSMT4: case PSMT4HL: case PSMT4HH: {
+    case PSMT4:
+    case PSMT4HL:
+    case PSMT4HH: {
         const std::uint32_t e = s.clut[((s.csa & 15u) * 16u + (raw & 15u)) & 511u];
         return s.cpsm == PSMCT32 || s.cpsm == PSMCT24 ? e : expand16(e, s);
     }
@@ -96,7 +106,8 @@ std::uint32_t read_frame(const Setup &s, int x, int y) {
     const std::uint32_t raw = read_pixel(s.fpsm, s.fbp, s.fbw, static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y));
     switch (s.fpsm) {
     case PSMCT24: return raw | 0x80000000u;
-    case PSMCT16: case PSMCT16S:
+    case PSMCT16:
+    case PSMCT16S:
         return ((raw & 0x1Fu) << 3) | (((raw >> 5) & 0x1Fu) << 11) | (((raw >> 10) & 0x1Fu) << 19) | ((raw & 0x8000u) ? 0x80000000u : 0u);
     default: return raw;
     }
@@ -104,7 +115,8 @@ std::uint32_t read_frame(const Setup &s, int x, int y) {
 
 void write_frame(const Setup &s, int x, int y, std::uint32_t c, std::uint32_t mask) {
     switch (s.fpsm) {
-    case PSMCT16: case PSMCT16S: {
+    case PSMCT16:
+    case PSMCT16S: {
         const std::uint32_t old = read_pixel(s.fpsm, s.fbp, s.fbw, static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y));
         const auto pack = [](std::uint32_t v) {
             return ((v >> 3) & 0x1Fu) | (((v >> 11) & 0x1Fu) << 5) | (((v >> 19) & 0x1Fu) << 10) | ((v & 0x80000000u) ? 0x8000u : 0u);
@@ -133,7 +145,8 @@ void write_frame(const Setup &s, int x, int y, std::uint32_t c, std::uint32_t ma
 std::uint32_t z_max(std::uint32_t psm) {
     switch (psm) {
     case PSMZ24: return 0xFFFFFFu;
-    case PSMZ16: case PSMZ16S: return 0xFFFFu;
+    case PSMZ16:
+    case PSMZ16S: return 0xFFFFu;
     default: return 0xFFFFFFFFu;
     }
 }
@@ -159,7 +172,8 @@ void plot(const Setup &s, int x, int y, const Attr &at) {
             v = at.t / q * static_cast<float>(1 << s.th);
         }
         const std::uint32_t t = sample(s, u, v);
-        const int tr = static_cast<int>(t & 0xFFu), tg = static_cast<int>((t >> 8) & 0xFFu), tb = static_cast<int>((t >> 16) & 0xFFu), ta = static_cast<int>(t >> 24);
+        const int tr = static_cast<int>(t & 0xFFu), tg = static_cast<int>((t >> 8) & 0xFFu), tb = static_cast<int>((t >> 16) & 0xFFu),
+                  ta = static_cast<int>(t >> 24);
         switch (s.tfx) {
         case 0:
             r = clamp255((tr * r) >> 7);
@@ -168,7 +182,9 @@ void plot(const Setup &s, int x, int y, const Attr &at) {
             a = s.tcc ? clamp255((ta * a) >> 7) : a;
             break;
         case 1:
-            r = tr; g = tg; b = tb;
+            r = tr;
+            g = tg;
+            b = tb;
             a = s.tcc ? ta : a;
             break;
         case 2:
@@ -187,7 +203,8 @@ void plot(const Setup &s, int x, int y, const Attr &at) {
     }
     if (s.fge) {
         const int f = static_cast<int>(at.f);
-        const int fr = static_cast<int>(s.fogcol & 0xFFu), fg = static_cast<int>((s.fogcol >> 8) & 0xFFu), fb = static_cast<int>((s.fogcol >> 16) & 0xFFu);
+        const int fr = static_cast<int>(s.fogcol & 0xFFu), fg = static_cast<int>((s.fogcol >> 8) & 0xFFu),
+                  fb = static_cast<int>((s.fogcol >> 16) & 0xFFu);
         r = (f * r + (255 - f) * fr) >> 8;
         g = (f * g + (255 - f) * fg) >> 8;
         b = (f * b + (255 - f) * fb) >> 8;
@@ -212,7 +229,10 @@ void plot(const Setup &s, int x, int y, const Attr &at) {
             case 0: return;
             case 1: write_z = false; break;
             case 2: write_fb = false; break;
-            default: write_z = false; write_alpha = false; break;
+            default:
+                write_z = false;
+                write_alpha = false;
+                break;
             }
         }
     }
@@ -265,7 +285,10 @@ void plot(const Setup &s, int x, int y, const Attr &at) {
         if (s.fba) out_a |= 0x80u;
         std::uint32_t mask = s.fbmsk;
         if (!write_alpha) mask |= 0xFF000000u;
-        write_frame(s, x, y, static_cast<std::uint32_t>(r) | (static_cast<std::uint32_t>(g) << 8) | (static_cast<std::uint32_t>(b) << 16) | (out_a << 24), mask);
+        write_frame(s, x, y,
+                    static_cast<std::uint32_t>(r) | (static_cast<std::uint32_t>(g) << 8) | (static_cast<std::uint32_t>(b) << 16) |
+                        (out_a << 24),
+                    mask);
     }
     if (write_z && s.zte) {
         if (s.zpsm == PSMZ24) {
@@ -371,7 +394,10 @@ Attr lerp3(const Attr &a, const Attr &b, const Attr &c, float wa, float wb, floa
     } else {
         // Flat attributes come directly from the final vertex. Interpolating
         // copies of that value can round a constant down by one.
-        r.r = c.r; r.g = c.g; r.b = c.b; r.a = c.a;
+        r.r = c.r;
+        r.g = c.g;
+        r.b = c.b;
+        r.a = c.a;
     }
     r.s = a.s * wa + b.s * wb + c.s * wc;
     r.t = a.t * wa + b.t * wb + c.t * wc;
@@ -383,9 +409,12 @@ Attr lerp3(const Attr &a, const Attr &b, const Attr &c, float wa, float wb, floa
 }
 
 void triangle(const Setup &s, const Vertex *v) {
-    const float x0 = (static_cast<float>(v[0].x) - static_cast<float>(s.ofx)) / 16.0f, y0 = (static_cast<float>(v[0].y) - static_cast<float>(s.ofy)) / 16.0f;
-    const float x1 = (static_cast<float>(v[1].x) - static_cast<float>(s.ofx)) / 16.0f, y1 = (static_cast<float>(v[1].y) - static_cast<float>(s.ofy)) / 16.0f;
-    const float x2 = (static_cast<float>(v[2].x) - static_cast<float>(s.ofx)) / 16.0f, y2 = (static_cast<float>(v[2].y) - static_cast<float>(s.ofy)) / 16.0f;
+    const float x0 = (static_cast<float>(v[0].x) - static_cast<float>(s.ofx)) / 16.0f,
+                y0 = (static_cast<float>(v[0].y) - static_cast<float>(s.ofy)) / 16.0f;
+    const float x1 = (static_cast<float>(v[1].x) - static_cast<float>(s.ofx)) / 16.0f,
+                y1 = (static_cast<float>(v[1].y) - static_cast<float>(s.ofy)) / 16.0f;
+    const float x2 = (static_cast<float>(v[2].x) - static_cast<float>(s.ofx)) / 16.0f,
+                y2 = (static_cast<float>(v[2].y) - static_cast<float>(s.ofy)) / 16.0f;
     const float area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
     if (area == 0.0f) return;
     Attr a0 = attr_of(s, v[0]), a1 = attr_of(s, v[1]), a2 = attr_of(s, v[2]);
@@ -417,8 +446,10 @@ void triangle(const Setup &s, const Vertex *v) {
 
 void sprite(const Setup &s, const Vertex *v) {
     const Vertex &p = v[0], &q = v[1];
-    const float x0 = (static_cast<float>(p.x) - static_cast<float>(s.ofx)) / 16.0f, y0 = (static_cast<float>(p.y) - static_cast<float>(s.ofy)) / 16.0f;
-    const float x1 = (static_cast<float>(q.x) - static_cast<float>(s.ofx)) / 16.0f, y1 = (static_cast<float>(q.y) - static_cast<float>(s.ofy)) / 16.0f;
+    const float x0 = (static_cast<float>(p.x) - static_cast<float>(s.ofx)) / 16.0f,
+                y0 = (static_cast<float>(p.y) - static_cast<float>(s.ofy)) / 16.0f;
+    const float x1 = (static_cast<float>(q.x) - static_cast<float>(s.ofx)) / 16.0f,
+                y1 = (static_cast<float>(q.y) - static_cast<float>(s.ofy)) / 16.0f;
     const Attr a = attr_of(s, p), b = attr_of(s, q);
     const float left = std::min(x0, x1), right = std::max(x0, x1), top = std::min(y0, y1), bottom = std::max(y0, y1);
     const int minx = std::max(s.scax0, static_cast<int>(std::ceil(left)));
@@ -441,8 +472,10 @@ void sprite(const Setup &s, const Vertex *v) {
 }
 
 void line(const Setup &s, const Vertex *v) {
-    const float x0 = (static_cast<float>(v[0].x) - static_cast<float>(s.ofx)) / 16.0f, y0 = (static_cast<float>(v[0].y) - static_cast<float>(s.ofy)) / 16.0f;
-    const float x1 = (static_cast<float>(v[1].x) - static_cast<float>(s.ofx)) / 16.0f, y1 = (static_cast<float>(v[1].y) - static_cast<float>(s.ofy)) / 16.0f;
+    const float x0 = (static_cast<float>(v[0].x) - static_cast<float>(s.ofx)) / 16.0f,
+                y0 = (static_cast<float>(v[0].y) - static_cast<float>(s.ofy)) / 16.0f;
+    const float x1 = (static_cast<float>(v[1].x) - static_cast<float>(s.ofx)) / 16.0f,
+                y1 = (static_cast<float>(v[1].y) - static_cast<float>(s.ofy)) / 16.0f;
     Attr a = attr_of(s, v[0]), b = attr_of(s, v[1]);
     const int steps = static_cast<int>(std::max(std::fabs(x1 - x0), std::fabs(y1 - y0)));
     for (int i = 0; i < std::max(steps, 1); ++i) {
@@ -452,7 +485,7 @@ void line(const Setup &s, const Vertex *v) {
     }
 }
 
-}
+} // namespace
 
 void reset() {}
 
@@ -465,11 +498,16 @@ void draw(const State &st, const Vertex *v, int count) {
              static_cast<int>((static_cast<float>(v[0].y) - static_cast<float>(s.ofy)) / 16.0f), a);
         break;
     }
-    case 1: case 2: line(s, v); break;
-    case 3: case 4: case 5: if (count >= 3) triangle(s, v); break;
+    case 1:
+    case 2: line(s, v); break;
+    case 3:
+    case 4:
+    case 5:
+        if (count >= 3) triangle(s, v);
+        break;
     case 6: sprite(s, v); break;
     default: break;
     }
 }
 
-}
+} // namespace ps2::gs::raster

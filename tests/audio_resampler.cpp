@@ -50,14 +50,21 @@ std::vector<Stereo> convert(const std::vector<std::int16_t> &input, double ratio
     return output;
 }
 
-struct Response { double gain_db, snr_db; };
+struct Response {
+    double gain_db, snr_db;
+};
 Response response(const std::vector<Stereo> &output, double frequency, double ratio, unsigned channel, double amplitude) {
     double ss = 0, cc = 0, sc = 0, sy = 0, cy = 0, power = 0;
     const std::size_t first = 256, last = output.size() - 256;
     for (std::size_t i = first; i < last; ++i) {
         const double theta = 2 * pi * frequency * i / (48000 * ratio);
         const double s = std::sin(theta), c = std::cos(theta), y = output[i][channel];
-        ss += s * s; cc += c * c; sc += s * c; sy += s * y; cy += c * y; power += y * y;
+        ss += s * s;
+        cc += c * c;
+        sc += s * c;
+        sy += s * y;
+        cy += c * y;
+        power += y * y;
     }
     const double det = ss * cc - sc * sc;
     const double a = (sy * cc - cy * sc) / det, b = (cy * ss - sy * sc) / det;
@@ -69,7 +76,7 @@ Response response(const std::vector<Stereo> &output, double frequency, double ra
     }
     return {20 * std::log10(std::hypot(a, b) / amplitude), 10 * std::log10(power / error)};
 }
-}
+} // namespace
 
 void *operator new(std::size_t n) {
     if (count_allocations) ++allocations;
@@ -90,7 +97,10 @@ int main() {
     assert(Limiter::max_output_frames(std::numeric_limits<std::size_t>::max()) == std::numeric_limits<std::size_t>::max());
     {
         std::vector<std::int16_t> dc(8192);
-        for (std::size_t i = 0; i < dc.size(); i += 2) { dc[i] = 12345; dc[i + 1] = -23456; }
+        for (std::size_t i = 0; i < dc.size(); i += 2) {
+            dc[i] = 12345;
+            dc[i + 1] = -23456;
+        }
         for (double ratio : {0.995, 1.0, 1.005}) {
             const auto output = convert(dc, ratio, 17);
             for (const auto &sample : output) {
@@ -144,7 +154,8 @@ int main() {
         Limiter limiter;
         std::vector<Stereo> output;
         output.reserve(Converter::max_output_frames(input.size() / 2));
-        allocations = 0; count_allocations = true;
+        allocations = 0;
+        count_allocations = true;
         const auto emit = [&](float l, float r) { output.push_back({l, r}); };
         assert(converter.process(input.data(), input.size() / 2, 1.005, [&](float l, float r) { assert(limiter.push(l, r, emit)); }));
         limiter.flush(emit);
@@ -170,13 +181,19 @@ int main() {
             if (i) assert(std::abs(output[i][0] / .25f - output[i - 1][0] / .25f) < 1.0 / 32 + 1e-6);
         }
         // A second flush cannot duplicate the held tail.
-        limiter.flush(emit); assert(output.size() == input.size());
+        limiter.flush(emit);
+        assert(output.size() == input.size());
         for (float sign : {-1.0f, 1.0f}) {
             Limiter boundary;
             std::size_t count = 0;
-            const auto extreme = [&](float l, float r) { assert(std::isfinite(l) && std::isfinite(r)); assert(std::abs(l) <= Limiter::kCeiling + 1e-7); ++count; };
+            const auto extreme = [&](float l, float r) {
+                assert(std::isfinite(l) && std::isfinite(r));
+                assert(std::abs(l) <= Limiter::kCeiling + 1e-7);
+                ++count;
+            };
             for (unsigned i = 0; i < 97; ++i) assert(boundary.push(sign * std::numeric_limits<float>::max(), 0, extreme));
-            boundary.flush(extreme); assert(count == 97);
+            boundary.flush(extreme);
+            assert(count == 97);
         }
     }
     {
@@ -187,8 +204,9 @@ int main() {
             const double ratio = at % 64 ? 0.995 : 1.005;
             assert(converter.process(low.data() + at * 2, 32, ratio, [&](float l, float r) { output.push_back({l, r}); }));
         }
-        for (std::size_t i = 257; i < output.size(); ++i)
-            assert(std::abs(output[i][0] - output[i - 1][0]) < 0.0661);
+        for (std::size_t i = 257; i < output.size(); ++i) assert(std::abs(output[i][0] - output[i - 1][0]) < 0.0661);
     }
-    std::printf("Audio conversion: passband error %.6f dB; minimum fitted-tone SNR %.2f dB; alias rejection %.2f dB. Streaming partitions, ratio changes, invalid input, fixed capacity, lookahead peak/stereo/tail/continuity checks and zero processing allocations passed.\n", worst_gain, minimum_snr, rejection);
+    std::printf(
+        "Audio conversion: passband error %.6f dB; minimum fitted-tone SNR %.2f dB; alias rejection %.2f dB. Streaming partitions, ratio changes, invalid input, fixed capacity, lookahead peak/stereo/tail/continuity checks and zero processing allocations passed.\n",
+        worst_gain, minimum_snr, rejection);
 }

@@ -16,7 +16,7 @@ struct Segment {
 };
 
 class Image {
-public:
+  public:
     static Image load(const std::string &path);
     static Image raw(std::uint32_t address, std::vector<std::uint8_t> bytes, std::pair<std::uint32_t, std::uint32_t> text);
 
@@ -29,11 +29,11 @@ public:
     bool executable(std::uint32_t address) const;
     void add_symbol(std::uint32_t address, std::string name) { symbols_[address] = std::move(name); }
 
-private:
+  private:
     std::uint32_t entry_{};
     std::vector<Segment> segments_;
     std::map<std::uint32_t, std::string> symbols_;
     std::pair<std::uint32_t, std::uint32_t> text_{};
 };
 
-}
+} // namespace recomp

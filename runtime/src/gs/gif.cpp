@@ -44,8 +44,7 @@ void compact_masked_path3() {
 
 struct GsSink;
 
-template <typename Sink>
-void walk(Path &p, const std::uint8_t *data, std::uint32_t qwc, Sink &sink) {
+template <typename Sink> void walk(Path &p, const std::uint8_t *data, std::uint32_t qwc, Sink &sink) {
     for (std::uint32_t i = 0; i < qwc; ++i) {
         Reg128 q;
         std::memcpy(&q, data + static_cast<std::size_t>(i) * 16, 16);
@@ -180,7 +179,7 @@ void scan(Path &p, const std::uint8_t *data, std::uint32_t qwc) {
 
 Path g_scan[4];
 
-}
+} // namespace
 
 void reset() {
     g_stat = 0;
@@ -262,7 +261,8 @@ void set_path3_masked(bool masked) {
             walk(probe, pending + bytes, 1, sink);
             bytes += 16;
         } while (bytes < available && (probe.active || !probe.eop));
-        if (!gs::queue::active()) render(3, pending, static_cast<std::uint32_t>(bytes / 16));
+        if (!gs::queue::active())
+            render(3, pending, static_cast<std::uint32_t>(bytes / 16));
         else {
             scan(g_scan[3], pending, static_cast<std::uint32_t>(bytes / 16));
             // post copies the payload before returning; the backing storage
@@ -279,7 +279,7 @@ void set_path3_masked(bool masked) {
     if (trace) std::fprintf(stderr, "[gif] path3 %s\n", masked ? "masked" : "unmasked");
 }
 
-}
+} // namespace ps2::gif
 
 namespace ps2::gif {
 
@@ -291,8 +291,10 @@ void state(ps2::state::Stream &s) {
     s.pod(g_scan);
     if (s.version() >= 5) {
         // Keep the version-5 layout: snapshots contain only unread bytes.
-        if (s.saving()) compact_masked_path3();
-        else g_masked_path3_begin = 0;
+        if (s.saving())
+            compact_masked_path3();
+        else
+            g_masked_path3_begin = 0;
         s.vec(g_masked_path3);
     } else if (s.loading()) {
         g_masked_path3.clear();
@@ -300,4 +302,4 @@ void state(ps2::state::Stream &s) {
     }
 }
 
-}
+} // namespace ps2::gif

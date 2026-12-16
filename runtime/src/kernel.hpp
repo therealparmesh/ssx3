@@ -27,4 +27,4 @@ void on_hblank();
 void wake_idle();
 void dump();
 
-}
+} // namespace ps2::kernel

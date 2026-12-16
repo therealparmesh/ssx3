@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Sourced by setup.sh and port.sh: sets cxx_flags to the CMake arguments for a
 # C++ compiler that has <format>. $CXX wins when it works; otherwise the newest
 # clang++ (with its own libc++ if the system libstdc++ predates GCC 13), then g++.
@@ -9,7 +10,10 @@ cxx_candidates=()
 # The SDK already includes a native Clang. Prefer it when no system Clang is
 # installed: this runtime also uses Clang's elementwise vector builtins.
 [ -x "${EMSDK:-}/upstream/bin/clang++" ] && cxx_candidates+=("$EMSDK/upstream/bin/clang++")
-cxx_candidates+=($(compgen -c clang++- | grep -E '^clang\+\+-[0-9]+$' | sort -t- -k2 -rn | uniq || true) clang++ g++)
+while IFS= read -r compiler; do
+  cxx_candidates+=("$compiler")
+done < <(compgen -c clang++- | grep -E '^clang\+\+-[0-9]+$' | sort -t- -k2 -rn | uniq)
+cxx_candidates+=(clang++ g++)
 for cxx in "${cxx_candidates[@]}"; do
   command -v "$cxx" > /dev/null || continue
   for stdlib in "" -stdlib=libc++; do

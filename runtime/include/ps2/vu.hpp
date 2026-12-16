@@ -9,16 +9,14 @@ namespace ps2::vu {
 
 inline bool lane(unsigned dest, int i) { return dest & (8u >> i); }
 
-template <typename F>
-inline void apply(Vu0Regs &v, unsigned dest, unsigned fd, F f) {
+template <typename F> inline void apply(Vu0Regs &v, unsigned dest, unsigned fd, F f) {
     Reg128 r = v.vf[fd];
     for (int i = 0; i < 4; ++i)
         if (lane(dest, i)) r.w[i] = f(i);
     if (fd) v.vf[fd] = r;
 }
 
-template <typename F>
-inline void apply_acc(Vu0Regs &v, unsigned dest, F f) {
+template <typename F> inline void apply_acc(Vu0Regs &v, unsigned dest, F f) {
     Reg128 r = v.acc;
     for (int i = 0; i < 4; ++i)
         if (lane(dest, i)) r.w[i] = f(i);
@@ -169,4 +167,4 @@ inline std::uint32_t rand_next(std::uint32_t r) {
     return ((r << 1) | bit) & 0x7FFFFFu;
 }
 
-}
+} // namespace ps2::vu

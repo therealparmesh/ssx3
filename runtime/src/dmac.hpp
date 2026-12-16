@@ -19,4 +19,4 @@ void resume(int ch);
 bool ipu_pull(std::uint8_t *qword);
 bool ipu_push(const std::uint8_t *qword);
 
-}
+} // namespace ps2::dmac

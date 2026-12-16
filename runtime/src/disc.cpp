@@ -56,11 +56,15 @@ void walk(std::uint32_t base, std::uint32_t lba, std::uint32_t size, const std::
 
 void index_layer(std::uint32_t pvd_sector, std::uint32_t base) {
     std::uint8_t pvd[kSector];
-    if (!read(pvd_sector, 1, pvd) || std::memcmp(pvd, "\x01" "CD001", 6) != 0) return;
+    if (!read(pvd_sector, 1, pvd) || std::memcmp(pvd,
+                                                 "\x01"
+                                                 "CD001",
+                                                 6) != 0)
+        return;
     walk(base, u32(pvd + 158), u32(pvd + 166), "", 0);
 }
 
-}
+} // namespace
 
 bool open(const std::string &path) {
     g_file = std::fopen(path.c_str(), "rb");
@@ -94,7 +98,10 @@ bool open(const std::string &name, std::uint64_t size, Reader reader, Probe prob
     const std::uint32_t layer0 = u32(pvd + 80);
     for (std::uint32_t s = layer0; s < layer0 + 64 && static_cast<std::uint64_t>(s) * kSector < g_size; ++s) {
         std::uint8_t probe[kSector];
-        if (read(s, 1, probe) && std::memcmp(probe, "\x01" "CD001", 6) == 0) {
+        if (read(s, 1, probe) && std::memcmp(probe,
+                                             "\x01"
+                                             "CD001",
+                                             6) == 0) {
             g_layer1 = s - 16;
             index_layer(s, g_layer1);
             break;
@@ -135,4 +142,4 @@ std::optional<Entry> find(const std::string &raw) {
 std::uint32_t layer1_start() { return g_layer1; }
 std::uint64_t sector_count() { return g_size / kSector; }
 
-}
+} // namespace ps2::disc

@@ -14,8 +14,7 @@ namespace ps2::iop::kernel {
 // disc::read pads short reads. A closed disc leaves the output untouched,
 // so preserve the zeroes previously supplied by the temporary vector.
 inline void read_contiguous(std::uint32_t sector, std::uint32_t count, std::uint8_t *out) {
-    if (!disc::read(sector, count, out))
-        std::memset(out, 0, static_cast<std::size_t>(count) * disc::kSector);
+    if (!disc::read(sector, count, out)) std::memset(out, 0, static_cast<std::size_t>(count) * disc::kSector);
 }
 
 inline void read_to_iop(std::uint32_t sector, std::uint32_t count, std::uint32_t dst) {
@@ -46,4 +45,4 @@ inline void read_to_ee(std::uint32_t sector, std::uint32_t count, std::uint32_t 
     ps2::watch_span(at, static_cast<std::uint32_t>(std::min<std::size_t>(bytes, remaining)), "cdvd:read");
 }
 
-}
+} // namespace ps2::iop::kernel

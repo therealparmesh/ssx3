@@ -27,7 +27,6 @@ constexpr bool kDiagnostics = false;
 constexpr bool kDiagnostics = true;
 #endif
 
-
 enum Status { kRun = 1, kReady = 2, kWait = 4, kSuspend = 8, kWaitSuspend = 12, kDormant = 16 };
 enum WaitType { kWaitNone, kWaitSleep, kWaitSema };
 
@@ -95,8 +94,7 @@ std::vector<int> g_pending_alarms;
 std::uint32_t g_vsync_flag = 0, g_vsync_data = 0;
 std::uint32_t g_osd_config = 0;
 
-template <typename Map>
-int lowest_free(const Map &map, int limit, int first = 1) {
+template <typename Map> int lowest_free(const Map &map, int limit, int first = 1) {
     for (int id = first; id < limit; ++id)
         if (!map.count(id)) return id;
     return -1;
@@ -134,7 +132,8 @@ Thread *best_ready() {
 void switch_to(Cpu &c, Thread *next) {
     Thread *cur = current();
     if (cur == next) return;
-    if (cur && (cur->status == kRun || cur->status == kReady || cur->status == kWait || cur->status == kSuspend || cur->status == kWaitSuspend)) {
+    if (cur &&
+        (cur->status == kRun || cur->status == kReady || cur->status == kWait || cur->status == kSuspend || cur->status == kWaitSuspend)) {
         save_context(c, cur->context);
         if (cur->status == kRun) cur->status = kReady;
     }
@@ -172,8 +171,10 @@ void block_current(Cpu &c, WaitType type, int id) {
 void release(Thread &t, std::int64_t result) {
     t.wait = kWaitNone;
     t.context.r[2].sd[0] = result;
-    if (t.status == kWaitSuspend) t.status = kSuspend;
-    else make_ready(t);
+    if (t.status == kWaitSuspend)
+        t.status = kSuspend;
+    else
+        make_ready(t);
 }
 
 std::uint32_t run_guest(Cpu &c, std::uint32_t address, std::uint32_t a0, std::uint32_t a1, std::uint32_t a2, std::uint32_t gp,
@@ -237,8 +238,10 @@ bool interrupts_enabled() {
 void add_handler(Cpu &c, std::vector<Handler> &list) {
     Handler h{g_next_handler++, arg(c, 0), arg(c, 1), arg(c, 3), c.r[28].w[0]};
     const auto next = static_cast<std::int32_t>(arg(c, 2));
-    if (next == 0) list.insert(list.begin(), h);
-    else if (next == -1) list.push_back(h);
+    if (next == 0)
+        list.insert(list.begin(), h);
+    else if (next == -1)
+        list.push_back(h);
     else {
         auto it = std::find_if(list.begin(), list.end(), [&](const Handler &x) { return x.id == next; });
         list.insert(it, h);
@@ -270,7 +273,8 @@ void run_alarms(Cpu &c) {
         if (it == g_alarms.end()) continue;
         const Alarm alarm = it->second;
         g_alarms.erase(it);
-        run_guest(c, alarm.callback, static_cast<std::uint32_t>(id), static_cast<std::uint32_t>(now() / hblank_cycles()), alarm.arg, alarm.gp);
+        run_guest(c, alarm.callback, static_cast<std::uint32_t>(id), static_cast<std::uint32_t>(now() / hblank_cycles()), alarm.arg,
+                  alarm.gp);
         g_reschedule = true;
     }
 }
@@ -291,7 +295,8 @@ int create_thread(Cpu &c) {
     t.heap = current() ? current()->heap : 0;
     g_threads[t.id] = t;
     if (g_options.trace_threads)
-        std::fprintf(stderr, "[thread] create %d entry 0x%08X stack 0x%08X+0x%X prio %d\n", t.id, t.entry, t.stack, t.stack_size, t.priority);
+        std::fprintf(stderr, "[thread] create %d entry 0x%08X stack 0x%08X+0x%X prio %d\n", t.id, t.entry, t.stack, t.stack_size,
+                     t.priority);
     return t.id;
 }
 
@@ -366,7 +371,8 @@ void wait_sema(Cpu &c, int id) {
         return;
     }
     if (g_in_handler) {
-        std::fprintf(stderr, "[kernel] WaitSema(%d) inside an interrupt handler (ra 0x%08X, thread %d, handler 0x%08X)\n", id, c.r[31].w[0], g_current, g_guest_calls.empty() ? 0u : g_guest_calls.back());
+        std::fprintf(stderr, "[kernel] WaitSema(%d) inside an interrupt handler (ra 0x%08X, thread %d, handler 0x%08X)\n", id, c.r[31].w[0],
+                     g_current, g_guest_calls.empty() ? 0u : g_guest_calls.back());
         return;
     }
     s.waiters.push_back(g_current);
@@ -375,7 +381,7 @@ void wait_sema(Cpu &c, int id) {
 
 const char *syscall_name(std::uint32_t n);
 
-}
+} // namespace
 
 void reset() {
     g_threads.clear();
@@ -431,8 +437,10 @@ void service(Cpu &c) {
             const std::uint32_t pending = hw::intc_pending();
             const std::uint32_t dmac = hw::dmac_pending();
             if (!pending && !dmac) break;
-            if (dmac) run_dmac(c, static_cast<unsigned>(std::countr_zero(dmac)));
-            else run_intc(c, static_cast<unsigned>(std::countr_zero(pending)));
+            if (dmac)
+                run_dmac(c, static_cast<unsigned>(std::countr_zero(dmac)));
+            else
+                run_intc(c, static_cast<unsigned>(std::countr_zero(pending)));
         }
     }
     if (g_reschedule || c.pc == kIdle) reschedule(c);
@@ -477,34 +485,60 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
         }
     }
     if (g_options.trace_syscalls)
-        std::fprintf(stderr, "[sys] %s(0x%02X) %08X %08X %08X %08X from 0x%08X thread %d\n",
-                     syscall_name(n), n, arg(c, 0), arg(c, 1), arg(c, 2), arg(c, 3), pc, g_current);
+        std::fprintf(stderr, "[sys] %s(0x%02X) %08X %08X %08X %08X from 0x%08X thread %d\n", syscall_name(n), n, arg(c, 0), arg(c, 1),
+                     arg(c, 2), arg(c, 3), pc, g_current);
     switch (n) {
-    case 0x02: hw::gs_set_crt(arg(c, 0), arg(c, 1), arg(c, 2)); ret(c, 0); break;
+    case 0x02:
+        hw::gs_set_crt(arg(c, 0), arg(c, 1), arg(c, 2));
+        ret(c, 0);
+        break;
     case 0x04: halt("Exit"); break;
-    case 0x06: case 0x07: halt("program asked to run another executable"); break;
+    case 0x06:
+    case 0x07: halt("program asked to run another executable"); break;
     case 0x10: add_handler(c, g_intc_handlers); break;
     case 0x11: remove_handler(c, g_intc_handlers); break;
     case 0x12: add_handler(c, g_dmac_handlers); break;
     case 0x13: remove_handler(c, g_dmac_handlers); break;
-    case 0x14: case 0x1A: ret(c, hw::intc_set_mask(arg(c, 0), true) ? 1 : 0); break;
-    case 0x15: case 0x1B: ret(c, hw::intc_set_mask(arg(c, 0), false) ? 1 : 0); break;
-    case 0x16: case 0x1C: ret(c, hw::dmac_set_mask(arg(c, 0), true) ? 1 : 0); break;
-    case 0x17: case 0x1D: ret(c, hw::dmac_set_mask(arg(c, 0), false) ? 1 : 0); break;
-    case 0x18: case 0x1E: case 0xFC: case 0xFE: {
+    case 0x14:
+    case 0x1A: ret(c, hw::intc_set_mask(arg(c, 0), true) ? 1 : 0); break;
+    case 0x15:
+    case 0x1B: ret(c, hw::intc_set_mask(arg(c, 0), false) ? 1 : 0); break;
+    case 0x16:
+    case 0x1C: ret(c, hw::dmac_set_mask(arg(c, 0), true) ? 1 : 0); break;
+    case 0x17:
+    case 0x1D: ret(c, hw::dmac_set_mask(arg(c, 0), false) ? 1 : 0); break;
+    case 0x18:
+    case 0x1E:
+    case 0xFC:
+    case 0xFE: {
         const int id = lowest_free(g_alarms, 64);
-        if (id < 0) { ret(c, -1); break; }
+        if (id < 0) {
+            ret(c, -1);
+            break;
+        }
         g_alarms[id] = Alarm{arg(c, 1), arg(c, 2), c.r[28].w[0], now() + static_cast<std::uint64_t>(arg(c, 0) & 0xFFFFu) * hblank_cycles()};
         arm_alarm(id);
         ret(c, id);
         break;
     }
-    case 0x19: case 0x1F: case 0xFD: case 0xFF: g_alarms.erase(static_cast<int>(arg(c, 0))); ret(c, 0); break;
+    case 0x19:
+    case 0x1F:
+    case 0xFD:
+    case 0xFF:
+        g_alarms.erase(static_cast<int>(arg(c, 0)));
+        ret(c, 0);
+        break;
     case 0x20: ret(c, create_thread(c)); break;
-    case 0x21: g_threads.erase(static_cast<int>(arg(c, 0))); ret(c, 0); break;
+    case 0x21:
+        g_threads.erase(static_cast<int>(arg(c, 0)));
+        ret(c, 0);
+        break;
     case 0x22: {
         Thread *t = thread(static_cast<int>(arg(c, 0)));
-        if (!t) { ret(c, -1); break; }
+        if (!t) {
+            ret(c, -1);
+            break;
+        }
         reset_thread(*t, arg(c, 1));
         ret(c, t->id);
         make_ready(*t);
@@ -513,7 +547,8 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
     }
     case 0x23: exit_current(c, false); break;
     case 0x24: exit_current(c, true); break;
-    case 0x25: case 0x26: {
+    case 0x25:
+    case 0x26: {
         Thread *t = thread(static_cast<int>(arg(c, 0)));
         if (t) {
             for (auto &[id, s] : g_semas) s.waiters.erase(std::remove(s.waiters.begin(), s.waiters.end(), t->id), s.waiters.end());
@@ -523,17 +558,24 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
         ret(c, t ? 0 : -1);
         break;
     }
-    case 0x29: case 0x2A: {
+    case 0x29:
+    case 0x2A: {
         Thread *t = thread(static_cast<int>(arg(c, 0)));
-        if (!t) { ret(c, -1); break; }
+        if (!t) {
+            ret(c, -1);
+            break;
+        }
         ret(c, t->priority);
         t->priority = static_cast<int>(arg(c, 1)) & (kMaxPriority - 1);
         if (t->status == kReady) t->order = ++g_order;
-        if (n == 0x29) reschedule(c);
-        else g_reschedule = true;
+        if (n == 0x29)
+            reschedule(c);
+        else
+            g_reschedule = true;
         break;
     }
-    case 0x2B: case 0x2C: {
+    case 0x2B:
+    case 0x2C: {
         const int prio = static_cast<int>(arg(c, 0)) & (kMaxPriority - 1);
         Thread *t = current();
         ret(c, prio);
@@ -545,11 +587,14 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
                 if (x.status == kReady && x.priority == prio && (!first || x.order < first->order)) first = &x;
             if (first) first->order = ++g_order;
         }
-        if (n == 0x2B) reschedule(c);
-        else g_reschedule = true;
+        if (n == 0x2B)
+            reschedule(c);
+        else
+            g_reschedule = true;
         break;
     }
-    case 0x2D: case 0x2E: {
+    case 0x2D:
+    case 0x2E: {
         Thread *t = thread(static_cast<int>(arg(c, 0)));
         if (t && (t->status == kWait || t->status == kWaitSuspend)) {
             for (auto &[id, s] : g_semas) s.waiters.erase(std::remove(s.waiters.begin(), s.waiters.end(), t->id), s.waiters.end());
@@ -560,15 +605,23 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
         break;
     }
     case 0x2F: ret(c, g_current); break;
-    case 0x30: case 0x31: write_thread_status(static_cast<int>(arg(c, 0)), arg(c, 1)); ret(c, thread(static_cast<int>(arg(c, 0))) ? thread(static_cast<int>(arg(c, 0)))->status : -1); break;
+    case 0x30:
+    case 0x31:
+        write_thread_status(static_cast<int>(arg(c, 0)), arg(c, 1));
+        ret(c, thread(static_cast<int>(arg(c, 0))) ? thread(static_cast<int>(arg(c, 0)))->status : -1);
+        break;
     case 0x32: {
         Thread *t = current();
         ret(c, g_current);
-        if (t->wakeups > 0) { --t->wakeups; break; }
+        if (t->wakeups > 0) {
+            --t->wakeups;
+            break;
+        }
         block_current(c, kWaitSleep, 0);
         break;
     }
-    case 0x33: case 0x34: {
+    case 0x33:
+    case 0x34: {
         Thread *t = thread(static_cast<int>(arg(c, 0)));
         ret(c, t ? t->id : -1);
         if (!t) break;
@@ -580,27 +633,34 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
         }
         break;
     }
-    case 0x35: case 0x36: {
+    case 0x35:
+    case 0x36: {
         Thread *t = thread(static_cast<int>(arg(c, 0)));
         ret(c, t ? t->wakeups : -1);
         if (t) t->wakeups = 0;
         break;
     }
-    case 0x37: case 0x38: {
+    case 0x37:
+    case 0x38: {
         Thread *t = thread(static_cast<int>(arg(c, 0)));
         if (t && t != current()) {
-            if (t->status == kWait) t->status = kWaitSuspend;
-            else if (t->status == kReady) t->status = kSuspend;
+            if (t->status == kWait)
+                t->status = kWaitSuspend;
+            else if (t->status == kReady)
+                t->status = kSuspend;
             ++t->suspends;
         }
         ret(c, t ? t->id : -1);
         break;
     }
-    case 0x39: case 0x3A: {
+    case 0x39:
+    case 0x3A: {
         Thread *t = thread(static_cast<int>(arg(c, 0)));
         if (t && t->suspends > 0 && --t->suspends == 0) {
-            if (t->status == kWaitSuspend) t->status = kWait;
-            else if (t->status == kSuspend) make_ready(*t);
+            if (t->status == kWaitSuspend)
+                t->status = kWait;
+            else if (t->status == kSuspend)
+                make_ready(*t);
             if (n == 0x39) reschedule(c);
         }
         ret(c, t ? t->id : -1);
@@ -654,14 +714,20 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
         s.option = ld32(p + 20);
         s.count = s.init;
         const int id = lowest_free(g_semas, 256, 0);
-        if (id < 0) { ret(c, -1); break; }
+        if (id < 0) {
+            ret(c, -1);
+            break;
+        }
         g_semas[id] = s;
         ret(c, id);
         break;
     }
     case 0x41: {
         auto it = g_semas.find(static_cast<int>(arg(c, 0)));
-        if (it == g_semas.end()) { ret(c, -1); break; }
+        if (it == g_semas.end()) {
+            ret(c, -1);
+            break;
+        }
         for (int waiter : it->second.waiters)
             if (Thread *t = thread(waiter)) release(*t, -425);
         g_semas.erase(it);
@@ -672,16 +738,24 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
     case 0x42: signal_sema(c, static_cast<int>(arg(c, 0)), false); break;
     case 0x43: signal_sema(c, static_cast<int>(arg(c, 0)), true); break;
     case 0x44: wait_sema(c, static_cast<int>(arg(c, 0))); break;
-    case 0x45: case 0x46: {
+    case 0x45:
+    case 0x46: {
         auto it = g_semas.find(static_cast<int>(arg(c, 0)));
-        if (it == g_semas.end() || it->second.count <= 0) { ret(c, -1); break; }
+        if (it == g_semas.end() || it->second.count <= 0) {
+            ret(c, -1);
+            break;
+        }
         --it->second.count;
         ret(c, it->first);
         break;
     }
-    case 0x47: case 0x48: {
+    case 0x47:
+    case 0x48: {
         auto it = g_semas.find(static_cast<int>(arg(c, 0)));
-        if (it == g_semas.end()) { ret(c, -1); break; }
+        if (it == g_semas.end()) {
+            ret(c, -1);
+            break;
+        }
         const std::uint32_t p = arg(c, 1);
         st32(p + 0, static_cast<std::uint32_t>(it->second.count));
         st32(p + 4, static_cast<std::uint32_t>(it->second.max));
@@ -692,16 +766,35 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
         ret(c, it->first);
         break;
     }
-    case 0x4A: g_osd_config = ld32(arg(c, 0)); ret(c, 0); break;
-    case 0x4B: st32(arg(c, 0), g_osd_config); ret(c, 0); break;
-    case 0x64: case 0x68: ret(c, 0); break;
-    case 0x5B: case 0x6B: ret(c, 0); break;
+    case 0x4A:
+        g_osd_config = ld32(arg(c, 0));
+        ret(c, 0);
+        break;
+    case 0x4B:
+        st32(arg(c, 0), g_osd_config);
+        ret(c, 0);
+        break;
+    case 0x64:
+    case 0x68: ret(c, 0); break;
+    case 0x5B:
+    case 0x6B: ret(c, 0); break;
     case 0x70: ret(c, static_cast<std::int64_t>(hw::gs_imr())); break;
-    case 0x71: { const std::uint64_t old = hw::gs_imr(); hw::gs_set_imr(arg(c, 0)); ret(c, static_cast<std::int64_t>(old)); break; }
-    case 0x73: g_vsync_flag = arg(c, 0); g_vsync_data = arg(c, 1); ret(c, 0); break;
+    case 0x71: {
+        const std::uint64_t old = hw::gs_imr();
+        hw::gs_set_imr(arg(c, 0));
+        ret(c, static_cast<std::int64_t>(old));
+        break;
+    }
+    case 0x73:
+        g_vsync_flag = arg(c, 0);
+        g_vsync_data = arg(c, 1);
+        ret(c, 0);
+        break;
     case 0x74:
-        if (arg(c, 0) < 0x100u) st32(kSyscallTable + arg(c, 0) * 4u, arg(c, 1));
-        else std::fprintf(stderr, "[sys] SetSyscall(0x%X) not supported\n", arg(c, 0));
+        if (arg(c, 0) < 0x100u)
+            st32(kSyscallTable + arg(c, 0) * 4u, arg(c, 1));
+        else
+            std::fprintf(stderr, "[sys] SetSyscall(0x%X) not supported\n", arg(c, 0));
         ret(c, 0);
         break;
     case 0x76: ret(c, sif::dma_stat(arg(c, 0))); break;
@@ -710,7 +803,8 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
             const std::uint32_t list = arg(c, 0), count = arg(c, 1);
             std::fprintf(stderr, "[sys] SifSetDma from pc 0x%08X: %u transfers\n", pc, count);
             for (std::uint32_t i = 0; i < count && i < 4; ++i)
-                std::fprintf(stderr, "[sys]   %08X -> %08X size %u\n", ld32(list + i * 16), ld32(list + i * 16 + 4), ld32(list + i * 16 + 8));
+                std::fprintf(stderr, "[sys]   %08X -> %08X size %u\n", ld32(list + i * 16), ld32(list + i * 16 + 4),
+                             ld32(list + i * 16 + 8));
         }
         ret(c, sif::set_dma(arg(c, 0), arg(c, 1)));
         request_iop_sync();
@@ -720,7 +814,10 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
         if (interrupt_variant) sif::packet_processed();
         ret(c, 0);
         break;
-    case 0x79: sif::set_reg(arg(c, 0), arg(c, 1)); ret(c, 0); break;
+    case 0x79:
+        sif::set_reg(arg(c, 0), arg(c, 1));
+        ret(c, 0);
+        break;
     case 0x7A: ret(c, static_cast<std::int32_t>(sif::get_reg(arg(c, 0)))); break;
     case 0x7C: {
         // Deci2Call: a retail console has no DECI2 manager, so opening a socket fails. A game
@@ -822,9 +919,9 @@ const char *syscall_name(std::uint32_t n) {
     }
 }
 
-}
+} // namespace
 
-}
+} // namespace ps2::kernel
 
 namespace ps2 {
 
@@ -839,9 +936,7 @@ std::uint32_t mfc0(Cpu &c, std::uint32_t reg, std::uint32_t) {
     }
 }
 
-void mtc0(Cpu &c, std::uint32_t reg, std::uint32_t value) {
-    c.cop0[reg] = value;
-}
+void mtc0(Cpu &c, std::uint32_t reg, std::uint32_t value) { c.cop0[reg] = value; }
 
 std::uint32_t eret(Cpu &c) {
     std::uint32_t &status = c.cop0[12];
@@ -853,11 +948,9 @@ std::uint32_t eret(Cpu &c) {
     return c.cop0[14];
 }
 
-void set_interrupts(Cpu &c, bool enabled) {
-    c.cop0[12] = enabled ? (c.cop0[12] | 0x10000u) : (c.cop0[12] & ~0x10000u);
-}
+void set_interrupts(Cpu &c, bool enabled) { c.cop0[12] = enabled ? (c.cop0[12] | 0x10000u) : (c.cop0[12] & ~0x10000u); }
 
-}
+} // namespace ps2
 
 namespace ps2::kernel {
 
@@ -892,4 +985,4 @@ void state(ps2::state::Stream &s) {
     s.pod(g_boot_argv);
 }
 
-}
+} // namespace ps2::kernel

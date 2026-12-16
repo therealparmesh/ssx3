@@ -389,8 +389,7 @@ Slot *g_recent[kSlots]{};
 
 Slot *find_slot(std::uint64_t index) {
     Slot *&recent = g_recent[index % kSlots];
-    if (recent && recent->state.load(std::memory_order_acquire) != kEmpty && recent->index == index)
-        return recent;
+    if (recent && recent->state.load(std::memory_order_acquire) != kEmpty && recent->index == index) return recent;
     for (Slot &s : g_slots) {
         if (s.state.load(std::memory_order_acquire) != kEmpty && s.index == index) {
             recent = &s;
@@ -400,8 +399,7 @@ Slot *find_slot(std::uint64_t index) {
     return nullptr;
 }
 
-Slot *want(std::uint64_t index, const Slot *keep = nullptr,
-           std::uint64_t keep_first = 1, std::uint64_t keep_last = 0) {
+Slot *want(std::uint64_t index, const Slot *keep = nullptr, std::uint64_t keep_first = 1, std::uint64_t keep_last = 0) {
     if (index * kChunk >= g_disc_size) return nullptr;
     if (Slot *s = find_slot(index)) return s;
     Slot *victim = nullptr;
@@ -434,12 +432,10 @@ void advance(std::uint64_t index) {
     g_last_chunk = index;
 }
 
-void read_ahead(std::uint64_t index, const Slot *keep = nullptr,
-                std::uint64_t keep_first = 1, std::uint64_t keep_last = 0) {
+void read_ahead(std::uint64_t index, const Slot *keep = nullptr, std::uint64_t keep_first = 1, std::uint64_t keep_last = 0) {
     // Grow the speculative window by one chunk per consecutive read. Short
     // runs should not fetch twice as much data ahead as they have used.
-    for (std::uint64_t k = 1; k <= std::min(g_run, kReadAhead); ++k)
-        want(index + k, keep, keep_first, keep_last);
+    for (std::uint64_t k = 1; k <= std::min(g_run, kReadAhead); ++k) want(index + k, keep, keep_first, keep_last);
 }
 
 void fail(const char *reason) {
@@ -470,7 +466,8 @@ const Slot *chunk(std::uint64_t index, std::uint64_t keep_first, std::uint64_t k
             const auto elapsed = static_cast<std::uint64_t>(std::max(0.0, ended - began) * 1000.0);
             g_disc_wait_us.fetch_add(elapsed);
             auto maximum = g_disc_max_wait_us.load();
-            while (elapsed > maximum && !g_disc_max_wait_us.compare_exchange_weak(maximum, elapsed)) {}
+            while (elapsed > maximum && !g_disc_max_wait_us.compare_exchange_weak(maximum, elapsed)) {
+            }
             g_disc_wait_ended.store(ended);
             g_disc_wait_active.fetch_sub(1);
         }
@@ -558,9 +555,14 @@ void push_audio(const std::int16_t *samples, std::size_t frames) {
         std::uint32_t read = g_audio.read.load(std::memory_order_acquire);
         bool waited = false;
         while (kAudioFrames - (write - read) < required) {
-            if (!waited) { ++g_audio_capacity_waits; waited = true; }
-            if (g_paused.load()) wait_while_paused();
-            else usleep(1000);
+            if (!waited) {
+                ++g_audio_capacity_waits;
+                waited = true;
+            }
+            if (g_paused.load())
+                wait_while_paused();
+            else
+                usleep(1000);
             read = g_audio.read.load(std::memory_order_acquire);
         }
         const double target = g_audio_target_frames;
@@ -715,7 +717,7 @@ void *emulate(void *data) {
     return nullptr;
 }
 
-}
+} // namespace
 
 extern "C" EMSCRIPTEN_KEEPALIVE void ps2web_start_fetch(int slot) {
     if (static_cast<unsigned>(slot) >= kSlots) return;
@@ -736,7 +738,8 @@ extern "C" EMSCRIPTEN_KEEPALIVE void ps2web_pad_connected(int pad, int connected
 
 extern "C" EMSCRIPTEN_KEEPALIVE void ps2web_pressure(int pad, int a, int b, int c, int d) {
     const int packed[4] = {a, b, c, d};
-    for (int i = 0; i < 16; ++i) ps2::set_pad_pressure(i, static_cast<std::uint8_t>(static_cast<unsigned>(packed[i / 4]) >> (i % 4 * 8)), pad);
+    for (int i = 0; i < 16; ++i)
+        ps2::set_pad_pressure(i, static_cast<std::uint8_t>(static_cast<unsigned>(packed[i / 4]) >> (i % 4 * 8)), pad);
 }
 
 extern "C" EMSCRIPTEN_KEEPALIVE int ps2web_rumble(int pad) { return ps2::pad_rumble(pad); }
@@ -754,8 +757,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE void ps2web_pause(int paused) {
 extern "C" EMSCRIPTEN_KEEPALIVE int ps2web_pause_ready() {
     // No guest thread can acknowledge a failed startup. Its card filesystem
     // is already quiescent and must remain recoverable from the error screen.
-    return g_paused.load() && (!g_emulation_active.load() ||
-           g_pause_acknowledged.load() == g_pause_request.load());
+    return g_paused.load() && (!g_emulation_active.load() || g_pause_acknowledged.load() == g_pause_request.load());
 }
 
 extern "C" EMSCRIPTEN_KEEPALIVE int ps2web_card_pending() { return ps2::memory_card_pending(); }
@@ -800,9 +802,12 @@ int main(int argc, char **argv) {
     static Launch launch;
     for (int i = 2; i < argc; ++i) {
         const std::string a = argv[i];
-        if (a == "--arg" && i + 1 < argc) launch.args.push_back(argv[++i]);
-        else if (a == "--frames" && i + 1 < argc) ps2::g_options.max_frames = std::strtoull(argv[++i], nullptr, 10);
-        else if (a == "--widescreen") ps2::g_options.widescreen = true;
+        if (a == "--arg" && i + 1 < argc)
+            launch.args.push_back(argv[++i]);
+        else if (a == "--frames" && i + 1 < argc)
+            ps2::g_options.max_frames = std::strtoull(argv[++i], nullptr, 10);
+        else if (a == "--widescreen")
+            ps2::g_options.widescreen = true;
         else if (a == "--press" && i + 1 < argc) {
             ps2::Press press;
             if (ps2::parse_press(argv[++i], press)) ps2::g_options.presses.push_back(press);
@@ -833,14 +838,20 @@ int main(int argc, char **argv) {
         static bool unsupported = false;
         if (unsupported) return;
         const int status = ps2web_save_program(name.c_str(), code, static_cast<int>(size));
-        if (status == 200 || status == 201) std::fprintf(stderr, "[web] saved VU1 program %s\n", name.c_str());
-        else unsupported = true;
+        if (status == 200 || status == 201)
+            std::fprintf(stderr, "[web] saved VU1 program %s\n", name.c_str());
+        else
+            unsupported = true;
     };
 #endif
     if (!EM_ASM_INT({ return Module.noCard ? 1 : 0; })) {
         ps2::g_options.memcard_path = "/memcard/Mcd001.ps2";
-        ps2::g_options.on_memcard_saved = [] { MAIN_THREAD_EM_ASM({ if (Module.ps2CardSaved) Module.ps2CardSaved(); }); };
-        ps2::g_options.on_memcard_save_failed = [] { MAIN_THREAD_ASYNC_EM_ASM({ if (Module.ps2CardSaveFailed) Module.ps2CardSaveFailed(); }); };
+        ps2::g_options.on_memcard_saved = [] {
+            MAIN_THREAD_EM_ASM({ if (Module.ps2CardSaved) Module.ps2CardSaved(); });
+        };
+        ps2::g_options.on_memcard_save_failed = [] {
+            MAIN_THREAD_ASYNC_EM_ASM({ if (Module.ps2CardSaveFailed) Module.ps2CardSaveFailed(); });
+        };
     }
     ps2::audio::RateConverter::prepare();
     ps2::set_audio_sink(push_audio);
@@ -864,7 +875,10 @@ int main(int argc, char **argv) {
     }
     copy = copy || (!surface && !no_surface);
     configure_audio_reserve(surface, EM_ASM_INT({ return Module.pixelProducer ? 1 : 0; }) != 0);
-    std::fprintf(stderr, "[web] %s\n", surface ? "presenting through WebGPU" : copy ? "presenting through a 2D canvas copy" : "not presenting");
+    std::fprintf(stderr, "[web] %s\n",
+                 surface ? "presenting through WebGPU"
+                 : copy  ? "presenting through a 2D canvas copy"
+                         : "not presenting");
 
     ps2::start_render_thread();
     pthread_attr_t attr;
@@ -873,11 +887,14 @@ int main(int argc, char **argv) {
     if (!std::getenv("PS2_NO_VU_THREAD")) {
         ps2::start_vu_thread();
         pthread_t vu_thread;
-        if (pthread_create(&vu_thread, &attr, [](void *) -> void * {
-                ps2web_require_sync_worker();
-                ps2::run_vu_thread();
-                return nullptr;
-            }, nullptr) != 0) {
+        if (pthread_create(
+                &vu_thread, &attr,
+                [](void *) -> void * {
+                    ps2web_require_sync_worker();
+                    ps2::run_vu_thread();
+                    return nullptr;
+                },
+                nullptr) != 0) {
             std::fprintf(stderr, "[web] cannot start the VU thread\n");
             return 1;
         }
@@ -889,7 +906,8 @@ int main(int argc, char **argv) {
         std::fprintf(stderr, "[web] cannot start the emulation thread\n");
         return 1;
     }
-    const std::function<void(const std::uint32_t *, std::uint32_t, std::uint32_t)> blit = [](const std::uint32_t *rgba, std::uint32_t width, std::uint32_t height) {
+    const std::function<void(const std::uint32_t *, std::uint32_t, std::uint32_t)> blit = [](const std::uint32_t *rgba, std::uint32_t width,
+                                                                                             std::uint32_t height) {
         ps2web_blit(rgba, static_cast<int>(width), static_cast<int>(height), ps2::g_options.widescreen ? 1 : 0);
     };
     const std::function<void(const std::uint32_t *, std::uint32_t, std::uint32_t)> none;

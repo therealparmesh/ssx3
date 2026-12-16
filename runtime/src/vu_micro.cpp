@@ -23,7 +23,6 @@
 #include <unordered_map>
 #include <unordered_set>
 
-
 namespace ps2::vu {
 
 namespace {
@@ -65,8 +64,10 @@ void read_q(const Unit &u, vuops::FlagPipe &pipe, Vu0Regs &r, std::uint32_t pc, 
         d.generation = g_generation[n];
         d.value = q_read_kind(u.code, u.code_mask, pc);
     }
-    if (d.value == kQNew) pipe.flush_q(r);
-    else if (d.value == kQDynamic) pipe.sync_q(r);
+    if (d.value == kQNew)
+        pipe.flush_q(r);
+    else if (d.value == kQDynamic)
+        pipe.sync_q(r);
 }
 
 std::uint32_t q_delay_of(const Unit &u, std::uint32_t pc, std::uint32_t latency) {
@@ -123,8 +124,7 @@ void set_flags(Vu0Regs &r, const Reg128 &v, unsigned dest) {
     r.status = (status & ~0x30u) | (r.status & 0x30u);
 }
 
-template <typename F>
-UpperOut lanes(int target, unsigned dest, bool flags, F f) {
+template <typename F> UpperOut lanes(int target, unsigned dest, bool flags, F f) {
     UpperOut o;
     o.target = target;
     o.dest = dest;
@@ -141,13 +141,34 @@ UpperOut upper(Vu0Regs &r, std::uint32_t w) {
     const unsigned funct = w & 63u;
     if (funct < 0x3C) {
         switch (funct) {
-        case 0x00: case 0x01: case 0x02: case 0x03: return lanes(fd, dest, true, [&](int i) { return fp::add(s.w[i], b); });
-        case 0x04: case 0x05: case 0x06: case 0x07: return lanes(fd, dest, true, [&](int i) { return fp::sub(s.w[i], b); });
-        case 0x08: case 0x09: case 0x0A: case 0x0B: return lanes(fd, dest, true, [&](int i) { return fp::add(acc.w[i], fp::mul(s.w[i], b)); });
-        case 0x0C: case 0x0D: case 0x0E: case 0x0F: return lanes(fd, dest, true, [&](int i) { return fp::sub(acc.w[i], fp::mul(s.w[i], b)); });
-        case 0x10: case 0x11: case 0x12: case 0x13: return lanes(fd, dest, false, [&](int i) { return fp::max(s.w[i], b); });
-        case 0x14: case 0x15: case 0x16: case 0x17: return lanes(fd, dest, false, [&](int i) { return fp::min(s.w[i], b); });
-        case 0x18: case 0x19: case 0x1A: case 0x1B: return lanes(fd, dest, true, [&](int i) { return fp::mul(s.w[i], b); });
+        case 0x00:
+        case 0x01:
+        case 0x02:
+        case 0x03: return lanes(fd, dest, true, [&](int i) { return fp::add(s.w[i], b); });
+        case 0x04:
+        case 0x05:
+        case 0x06:
+        case 0x07: return lanes(fd, dest, true, [&](int i) { return fp::sub(s.w[i], b); });
+        case 0x08:
+        case 0x09:
+        case 0x0A:
+        case 0x0B: return lanes(fd, dest, true, [&](int i) { return fp::add(acc.w[i], fp::mul(s.w[i], b)); });
+        case 0x0C:
+        case 0x0D:
+        case 0x0E:
+        case 0x0F: return lanes(fd, dest, true, [&](int i) { return fp::sub(acc.w[i], fp::mul(s.w[i], b)); });
+        case 0x10:
+        case 0x11:
+        case 0x12:
+        case 0x13: return lanes(fd, dest, false, [&](int i) { return fp::max(s.w[i], b); });
+        case 0x14:
+        case 0x15:
+        case 0x16:
+        case 0x17: return lanes(fd, dest, false, [&](int i) { return fp::min(s.w[i], b); });
+        case 0x18:
+        case 0x19:
+        case 0x1A:
+        case 0x1B: return lanes(fd, dest, true, [&](int i) { return fp::mul(s.w[i], b); });
         case 0x1C: return lanes(fd, dest, true, [&](int i) { return fp::mul(s.w[i], r.q); });
         case 0x1D: return lanes(fd, dest, false, [&](int i) { return fp::max(s.w[i], r.i); });
         case 0x1E: return lanes(fd, dest, true, [&](int i) { return fp::mul(s.w[i], r.i); });
@@ -182,19 +203,40 @@ UpperOut upper(Vu0Regs &r, std::uint32_t w) {
     }
     const unsigned index = ((w >> 6) & 31u) * 4u + (funct & 3u);
     switch (index) {
-    case 0x00: case 0x01: case 0x02: case 0x03: return lanes(kAcc, dest, true, [&](int i) { return fp::add(s.w[i], b); });
-    case 0x04: case 0x05: case 0x06: case 0x07: return lanes(kAcc, dest, true, [&](int i) { return fp::sub(s.w[i], b); });
-    case 0x08: case 0x09: case 0x0A: case 0x0B: return lanes(kAcc, dest, true, [&](int i) { return fp::add(acc.w[i], fp::mul(s.w[i], b)); });
-    case 0x0C: case 0x0D: case 0x0E: case 0x0F: return lanes(kAcc, dest, true, [&](int i) { return fp::sub(acc.w[i], fp::mul(s.w[i], b)); });
-    case 0x10: case 0x11: case 0x12: case 0x13: {
+    case 0x00:
+    case 0x01:
+    case 0x02:
+    case 0x03: return lanes(kAcc, dest, true, [&](int i) { return fp::add(s.w[i], b); });
+    case 0x04:
+    case 0x05:
+    case 0x06:
+    case 0x07: return lanes(kAcc, dest, true, [&](int i) { return fp::sub(s.w[i], b); });
+    case 0x08:
+    case 0x09:
+    case 0x0A:
+    case 0x0B: return lanes(kAcc, dest, true, [&](int i) { return fp::add(acc.w[i], fp::mul(s.w[i], b)); });
+    case 0x0C:
+    case 0x0D:
+    case 0x0E:
+    case 0x0F: return lanes(kAcc, dest, true, [&](int i) { return fp::sub(acc.w[i], fp::mul(s.w[i], b)); });
+    case 0x10:
+    case 0x11:
+    case 0x12:
+    case 0x13: {
         static const int kFrac[4] = {0, 4, 12, 15};
         return lanes(ft, dest, false, [&](int i) { return fp::from_fixed(s.sw[i], kFrac[index & 3u]); });
     }
-    case 0x14: case 0x15: case 0x16: case 0x17: {
+    case 0x14:
+    case 0x15:
+    case 0x16:
+    case 0x17: {
         static const int kFrac[4] = {0, 4, 12, 15};
         return lanes(ft, dest, false, [&](int i) { return fp::to_fixed(s.w[i], kFrac[index & 3u]); });
     }
-    case 0x18: case 0x19: case 0x1A: case 0x1B: return lanes(kAcc, dest, true, [&](int i) { return fp::mul(s.w[i], b); });
+    case 0x18:
+    case 0x19:
+    case 0x1A:
+    case 0x1B: return lanes(kAcc, dest, true, [&](int i) { return fp::mul(s.w[i], b); });
     case 0x1C: return lanes(kAcc, dest, true, [&](int i) { return fp::mul(s.w[i], r.q); });
     case 0x1D: return lanes(ft, dest, false, [&](int i) { return s.w[i] & fp::kAbs; });
     case 0x1E: return lanes(kAcc, dest, true, [&](int i) { return fp::mul(s.w[i], r.i); });
@@ -265,13 +307,34 @@ Decoded decode_upper(std::uint32_t hi) {
     };
     if (funct < 0x3C) {
         switch (funct) {
-        case 0x00: case 0x01: case 0x02: case 0x03: set(kAdd, kBc, fd, true); break;
-        case 0x04: case 0x05: case 0x06: case 0x07: set(kSub, kBc, fd, true); break;
-        case 0x08: case 0x09: case 0x0A: case 0x0B: set(kMadd, kBc, fd, true); break;
-        case 0x0C: case 0x0D: case 0x0E: case 0x0F: set(kMsub, kBc, fd, true); break;
-        case 0x10: case 0x11: case 0x12: case 0x13: set(kMax, kBc, fd, false); break;
-        case 0x14: case 0x15: case 0x16: case 0x17: set(kMin, kBc, fd, false); break;
-        case 0x18: case 0x19: case 0x1A: case 0x1B: set(kMul, kBc, fd, true); break;
+        case 0x00:
+        case 0x01:
+        case 0x02:
+        case 0x03: set(kAdd, kBc, fd, true); break;
+        case 0x04:
+        case 0x05:
+        case 0x06:
+        case 0x07: set(kSub, kBc, fd, true); break;
+        case 0x08:
+        case 0x09:
+        case 0x0A:
+        case 0x0B: set(kMadd, kBc, fd, true); break;
+        case 0x0C:
+        case 0x0D:
+        case 0x0E:
+        case 0x0F: set(kMsub, kBc, fd, true); break;
+        case 0x10:
+        case 0x11:
+        case 0x12:
+        case 0x13: set(kMax, kBc, fd, false); break;
+        case 0x14:
+        case 0x15:
+        case 0x16:
+        case 0x17: set(kMin, kBc, fd, false); break;
+        case 0x18:
+        case 0x19:
+        case 0x1A:
+        case 0x1B: set(kMul, kBc, fd, true); break;
         case 0x1C: set(kMul, kQ, fd, true); break;
         case 0x1D: set(kMax, kI, fd, false); break;
         case 0x1E: set(kMul, kI, fd, true); break;
@@ -290,7 +353,10 @@ Decoded decode_upper(std::uint32_t hi) {
         case 0x2B: set(kMax, kVec, fd, false); break;
         case 0x2C: set(kSub, kVec, fd, true); break;
         case 0x2D: set(kMsub, kVec, fd, true); break;
-        case 0x2E: set(kOpmsub, kVec, fd, true); d.dest = 0xE; break;
+        case 0x2E:
+            set(kOpmsub, kVec, fd, true);
+            d.dest = 0xE;
+            break;
         case 0x2F: set(kMin, kVec, fd, false); break;
         default: break;
         }
@@ -299,13 +365,40 @@ Decoded decode_upper(std::uint32_t hi) {
     static const std::uint8_t kFrac[4] = {0, 4, 12, 15};
     const unsigned index = ((hi >> 6) & 31u) * 4u + (funct & 3u);
     switch (index) {
-    case 0x00: case 0x01: case 0x02: case 0x03: set(kAdd, kBc, kAcc, true); break;
-    case 0x04: case 0x05: case 0x06: case 0x07: set(kSub, kBc, kAcc, true); break;
-    case 0x08: case 0x09: case 0x0A: case 0x0B: set(kMadd, kBc, kAcc, true); break;
-    case 0x0C: case 0x0D: case 0x0E: case 0x0F: set(kMsub, kBc, kAcc, true); break;
-    case 0x10: case 0x11: case 0x12: case 0x13: set(kItof, kVec, d.ft, false); d.frac = kFrac[index & 3u]; break;
-    case 0x14: case 0x15: case 0x16: case 0x17: set(kFtoi, kVec, d.ft, false); d.frac = kFrac[index & 3u]; break;
-    case 0x18: case 0x19: case 0x1A: case 0x1B: set(kMul, kBc, kAcc, true); break;
+    case 0x00:
+    case 0x01:
+    case 0x02:
+    case 0x03: set(kAdd, kBc, kAcc, true); break;
+    case 0x04:
+    case 0x05:
+    case 0x06:
+    case 0x07: set(kSub, kBc, kAcc, true); break;
+    case 0x08:
+    case 0x09:
+    case 0x0A:
+    case 0x0B: set(kMadd, kBc, kAcc, true); break;
+    case 0x0C:
+    case 0x0D:
+    case 0x0E:
+    case 0x0F: set(kMsub, kBc, kAcc, true); break;
+    case 0x10:
+    case 0x11:
+    case 0x12:
+    case 0x13:
+        set(kItof, kVec, d.ft, false);
+        d.frac = kFrac[index & 3u];
+        break;
+    case 0x14:
+    case 0x15:
+    case 0x16:
+    case 0x17:
+        set(kFtoi, kVec, d.ft, false);
+        d.frac = kFrac[index & 3u];
+        break;
+    case 0x18:
+    case 0x19:
+    case 0x1A:
+    case 0x1B: set(kMul, kBc, kAcc, true); break;
     case 0x1C: set(kMul, kQ, kAcc, true); break;
     case 0x1D: set(kAbs, kVec, d.ft, false); break;
     case 0x1E: set(kMul, kI, kAcc, true); break;
@@ -323,7 +416,10 @@ Decoded decode_upper(std::uint32_t hi) {
     case 0x2A: set(kMul, kVec, kAcc, true); break;
     case 0x2C: set(kSub, kVec, kAcc, true); break;
     case 0x2D: set(kMsub, kVec, kAcc, true); break;
-    case 0x2E: set(kOpmula, kVec, kAcc, true); d.dest = 0xE; break;
+    case 0x2E:
+        set(kOpmula, kVec, kAcc, true);
+        d.dest = 0xE;
+        break;
     default: break;
     }
     return d;
@@ -331,8 +427,10 @@ Decoded decode_upper(std::uint32_t hi) {
 
 float fin(std::uint32_t x) {
     const std::uint32_t e = x & 0x7F800000u;
-    if (!e) x &= 0x80000000u;
-    else if (e == 0x7F800000u) x = (x & 0x80000000u) | 0x7F7FFFFFu;
+    if (!e)
+        x &= 0x80000000u;
+    else if (e == 0x7F800000u)
+        x = (x & 0x80000000u) | 0x7F7FFFFFu;
     float f;
     std::memcpy(&f, &x, 4);
     return f;
@@ -367,10 +465,12 @@ void fast_upper(Vu0Regs &r, const Decoded &d, UpperOut &o) {
         for (int i = 0; i < 4; ++i) o.value.w[i] = s.w[i] & fp::kAbs;
         return;
     case kFtoi:
-        for (int i = 0; i < 4; ++i) if (d.dest & (8u >> i)) o.value.w[i] = fp::to_fixed(s.w[i], d.frac);
+        for (int i = 0; i < 4; ++i)
+            if (d.dest & (8u >> i)) o.value.w[i] = fp::to_fixed(s.w[i], d.frac);
         return;
     case kItof:
-        for (int i = 0; i < 4; ++i) if (d.dest & (8u >> i)) o.value.w[i] = fp::from_fixed(s.sw[i], d.frac);
+        for (int i = 0; i < 4; ++i)
+            if (d.dest & (8u >> i)) o.value.w[i] = fp::from_fixed(s.sw[i], d.frac);
         return;
     case kOpmula:
         o.value.w[0] = fout(norm(fin(s.w[1]) * fin(t.w[2])));
@@ -411,19 +511,41 @@ void fast_upper(Vu0Regs &r, const Decoded &d, UpperOut &o) {
 #else
     std::uint32_t b[4];
     switch (d.source) {
-    case kVec: for (int i = 0; i < 4; ++i) b[i] = t.w[i]; break;
-    case kBc: for (int i = 0; i < 4; ++i) b[i] = t.w[d.bc]; break;
-    case kQ: for (int i = 0; i < 4; ++i) b[i] = r.q; break;
-    case kI: for (int i = 0; i < 4; ++i) b[i] = r.i; break;
+    case kVec:
+        for (int i = 0; i < 4; ++i) b[i] = t.w[i];
+        break;
+    case kBc:
+        for (int i = 0; i < 4; ++i) b[i] = t.w[d.bc];
+        break;
+    case kQ:
+        for (int i = 0; i < 4; ++i) b[i] = r.q;
+        break;
+    case kI:
+        for (int i = 0; i < 4; ++i) b[i] = r.i;
+        break;
     }
     switch (d.kind) {
-    case kAdd: for (int i = 0; i < 4; ++i) o.value.w[i] = fout(fin(s.w[i]) + fin(b[i])); break;
-    case kSub: for (int i = 0; i < 4; ++i) o.value.w[i] = fout(fin(s.w[i]) - fin(b[i])); break;
-    case kMul: for (int i = 0; i < 4; ++i) o.value.w[i] = fout(fin(s.w[i]) * fin(b[i])); break;
-    case kMadd: for (int i = 0; i < 4; ++i) o.value.w[i] = fout(fin(r.acc.w[i]) + norm(fin(s.w[i]) * fin(b[i]))); break;
-    case kMsub: for (int i = 0; i < 4; ++i) o.value.w[i] = fout(fin(r.acc.w[i]) - norm(fin(s.w[i]) * fin(b[i]))); break;
-    case kMax: for (int i = 0; i < 4; ++i) o.value.w[i] = fp::max(s.w[i], b[i]); break;
-    case kMin: for (int i = 0; i < 4; ++i) o.value.w[i] = fp::min(s.w[i], b[i]); break;
+    case kAdd:
+        for (int i = 0; i < 4; ++i) o.value.w[i] = fout(fin(s.w[i]) + fin(b[i]));
+        break;
+    case kSub:
+        for (int i = 0; i < 4; ++i) o.value.w[i] = fout(fin(s.w[i]) - fin(b[i]));
+        break;
+    case kMul:
+        for (int i = 0; i < 4; ++i) o.value.w[i] = fout(fin(s.w[i]) * fin(b[i]));
+        break;
+    case kMadd:
+        for (int i = 0; i < 4; ++i) o.value.w[i] = fout(fin(r.acc.w[i]) + norm(fin(s.w[i]) * fin(b[i])));
+        break;
+    case kMsub:
+        for (int i = 0; i < 4; ++i) o.value.w[i] = fout(fin(r.acc.w[i]) - norm(fin(s.w[i]) * fin(b[i])));
+        break;
+    case kMax:
+        for (int i = 0; i < 4; ++i) o.value.w[i] = fp::max(s.w[i], b[i]);
+        break;
+    case kMin:
+        for (int i = 0; i < 4; ++i) o.value.w[i] = fp::min(s.w[i], b[i]);
+        break;
     default: break;
     }
 #endif
@@ -437,7 +559,13 @@ void scan_flags(int unit, const std::uint8_t *code, std::uint32_t size) {
         std::memcpy(&hi, code + pc + 4, 4);
         if (hi & 0x80000000u) continue;
         switch (lo >> 25) {
-        case 0x14: case 0x15: case 0x16: case 0x17: case 0x18: case 0x1A: case 0x1B: used = true; break;
+        case 0x14:
+        case 0x15:
+        case 0x16:
+        case 0x17:
+        case 0x18:
+        case 0x1A:
+        case 0x1B: used = true; break;
         default: break;
         }
     }
@@ -455,9 +583,7 @@ void commit(Vu0Regs &r, const UpperOut &o) {
     if (o.flags) set_flags(r, o.value, o.dest);
 }
 
-std::uint8_t *qword(Unit &u, std::uint32_t index) {
-    return u.data + (index & (u.data_qwords - 1)) * 16;
-}
+std::uint8_t *qword(Unit &u, std::uint32_t index) { return u.data + (index & (u.data_qwords - 1)) * 16; }
 
 void store_vi(Vu0Regs &r, unsigned index, std::uint32_t value) {
     if (index) r.vi[index] = static_cast<std::uint16_t>(value);
@@ -488,7 +614,9 @@ float u2f(std::uint32_t v) {
 }
 
 void xgkick(Unit &u, std::uint32_t address) {
-    if constexpr (kDiagnostics) { if (g_reference_dry) return; }
+    if constexpr (kDiagnostics) {
+        if (g_reference_dry) return;
+    }
     const auto first = address & (u.data_qwords - 1);
     std::uint32_t count = 0;
     while (count < u.data_qwords) {
@@ -505,8 +633,10 @@ void xgkick(Unit &u, std::uint32_t address) {
     }
     // The GIF sink consumes or copies the bytes before returning. Only
     // scan tag headers here, leaving the body in the owning unit's RAM.
-    if (first + count <= u.data_qwords) gif::transfer(1, qword(u, first), count);
-    else transfer_wrapped(u, first, count);
+    if (first + count <= u.data_qwords)
+        gif::transfer(1, qword(u, first), count);
+    else
+        transfer_wrapped(u, first, count);
 }
 
 // A VU branch that reads an integer register the instruction right before it
@@ -548,7 +678,9 @@ void lower(Unit &u, std::uint32_t w, std::uint32_t pc, std::uint32_t &npc, bool 
             switch (funct) {
             case 0x30: store_vi(r, id, r.vi[is] + r.vi[it]); break;
             case 0x31: store_vi(r, id, r.vi[is] - r.vi[it]); break;
-            case 0x32: store_vi(r, it, r.vi[is] + static_cast<std::uint32_t>(static_cast<std::int32_t>(((w >> 6) & 31u) << 27) >> 27)); break;
+            case 0x32:
+                store_vi(r, it, r.vi[is] + static_cast<std::uint32_t>(static_cast<std::int32_t>(((w >> 6) & 31u) << 27) >> 27));
+                break;
             case 0x34: store_vi(r, id, r.vi[is] & r.vi[it]); break;
             case 0x35: store_vi(r, id, r.vi[is] | r.vi[it]); break;
             default:
@@ -560,30 +692,46 @@ void lower(Unit &u, std::uint32_t w, std::uint32_t pc, std::uint32_t &npc, bool 
         const unsigned index = ((w >> 6) & 31u) * 4u + (funct & 3u);
         const unsigned fsf = (w >> 21) & 3u, ftf = (w >> 23) & 3u;
         switch (index) {
-        case 0x30: if (ft) for (int i = 0; i < 4; ++i) if (dest & (8u >> i)) r.vf[ft].w[i] = r.vf[fs].w[i]; break;
-        case 0x31: if (ft) { const Reg128 s = r.vf[fs]; for (int i = 0; i < 4; ++i) if (dest & (8u >> i)) r.vf[ft].w[i] = s.w[(i + 1) & 3]; } break;
+        case 0x30:
+            if (ft)
+                for (int i = 0; i < 4; ++i)
+                    if (dest & (8u >> i)) r.vf[ft].w[i] = r.vf[fs].w[i];
+            break;
+        case 0x31:
+            if (ft) {
+                const Reg128 s = r.vf[fs];
+                for (int i = 0; i < 4; ++i)
+                    if (dest & (8u >> i)) r.vf[ft].w[i] = s.w[(i + 1) & 3];
+            }
+            break;
         case 0x34: {
             const std::uint8_t *q = qword(u, r.vi[is]);
-            if (ft) for (int i = 0; i < 4; ++i) if (dest & (8u >> i)) std::memcpy(&r.vf[ft].w[i], q + i * 4, 4);
+            if (ft)
+                for (int i = 0; i < 4; ++i)
+                    if (dest & (8u >> i)) std::memcpy(&r.vf[ft].w[i], q + i * 4, 4);
             store_vi(r, is, r.vi[is] + 1u);
             break;
         }
         case 0x35: {
             std::uint8_t *q = qword(u, r.vi[it]);
-            for (int i = 0; i < 4; ++i) if (dest & (8u >> i)) std::memcpy(q + i * 4, &r.vf[fs].w[i], 4);
+            for (int i = 0; i < 4; ++i)
+                if (dest & (8u >> i)) std::memcpy(q + i * 4, &r.vf[fs].w[i], 4);
             store_vi(r, it, r.vi[it] + 1u);
             break;
         }
         case 0x36: {
             store_vi(r, is, r.vi[is] - 1u);
             const std::uint8_t *q = qword(u, r.vi[is]);
-            if (ft) for (int i = 0; i < 4; ++i) if (dest & (8u >> i)) std::memcpy(&r.vf[ft].w[i], q + i * 4, 4);
+            if (ft)
+                for (int i = 0; i < 4; ++i)
+                    if (dest & (8u >> i)) std::memcpy(&r.vf[ft].w[i], q + i * 4, 4);
             break;
         }
         case 0x37: {
             store_vi(r, it, r.vi[it] - 1u);
             std::uint8_t *q = qword(u, r.vi[it]);
-            for (int i = 0; i < 4; ++i) if (dest & (8u >> i)) std::memcpy(q + i * 4, &r.vf[fs].w[i], 4);
+            for (int i = 0; i < 4; ++i)
+                if (dest & (8u >> i)) std::memcpy(q + i * 4, &r.vf[fs].w[i], 4);
             break;
         }
         case 0x38: {
@@ -604,9 +752,17 @@ void lower(Unit &u, std::uint32_t w, std::uint32_t pc, std::uint32_t &npc, bool 
             if (u.pipe) u.pipe->end_q(r, before, q_delay_of(u, pc, 13));
             break;
         }
-        case 0x3B: if (u.pipe) u.pipe->flush_q(r); break;
+        case 0x3B:
+            if (u.pipe) u.pipe->flush_q(r);
+            break;
         case 0x3C: store_vi(r, it, r.vf[fs].w[fsf]); break;
-        case 0x3D: if (ft) { const std::uint32_t v = static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int16_t>(r.vi[is]))); for (int i = 0; i < 4; ++i) if (dest & (8u >> i)) r.vf[ft].w[i] = v; } break;
+        case 0x3D:
+            if (ft) {
+                const std::uint32_t v = static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int16_t>(r.vi[is])));
+                for (int i = 0; i < 4; ++i)
+                    if (dest & (8u >> i)) r.vf[ft].w[i] = v;
+            }
+            break;
         case 0x3E: {
             const std::uint8_t *q = qword(u, r.vi[is]);
             for (int i = 0; i < 4; ++i)
@@ -621,21 +777,35 @@ void lower(Unit &u, std::uint32_t w, std::uint32_t pc, std::uint32_t &npc, bool 
         case 0x3F: {
             std::uint8_t *q = qword(u, r.vi[is]);
             const std::uint32_t v = r.vi[it];
-            for (int i = 0; i < 4; ++i) if (dest & (8u >> i)) std::memcpy(q + i * 4, &v, 4);
+            for (int i = 0; i < 4; ++i)
+                if (dest & (8u >> i)) std::memcpy(q + i * 4, &v, 4);
             break;
         }
         case 0x40:
             r.r = vu::rand_next(r.r);
-            if (ft) for (int i = 0; i < 4; ++i) if (dest & (8u >> i)) r.vf[ft].w[i] = r.r | fp::kOne;
+            if (ft)
+                for (int i = 0; i < 4; ++i)
+                    if (dest & (8u >> i)) r.vf[ft].w[i] = r.r | fp::kOne;
             break;
-        case 0x41: if (ft) for (int i = 0; i < 4; ++i) if (dest & (8u >> i)) r.vf[ft].w[i] = (r.r & 0x7FFFFFu) | fp::kOne; break;
+        case 0x41:
+            if (ft)
+                for (int i = 0; i < 4; ++i)
+                    if (dest & (8u >> i)) r.vf[ft].w[i] = (r.r & 0x7FFFFFu) | fp::kOne;
+            break;
         case 0x42: r.r = r.vf[fs].w[fsf] & 0x7FFFFFu; break;
         case 0x43: r.r = (r.r ^ r.vf[fs].w[fsf]) & 0x7FFFFFu; break;
-        case 0x64: if (ft) for (int i = 0; i < 4; ++i) if (dest & (8u >> i)) r.vf[ft].w[i] = r.p; break;
+        case 0x64:
+            if (ft)
+                for (int i = 0; i < 4; ++i)
+                    if (dest & (8u >> i)) r.vf[ft].w[i] = r.p;
+            break;
         case 0x68: store_vi(r, it, g_top); break;
         case 0x69: store_vi(r, it, g_itop); break;
         case 0x6C: xgkick(u, r.vi[is]); break;
-        case 0x70: case 0x71: case 0x72: case 0x73: {
+        case 0x70:
+        case 0x71:
+        case 0x72:
+        case 0x73: {
             const float x = u2f(r.vf[fs].w[0]), y = u2f(r.vf[fs].w[1]), z = u2f(r.vf[fs].w[2]);
             const float sum = x * x + y * y + z * z;
             float p = sum;
@@ -649,8 +819,16 @@ void lower(Unit &u, std::uint32_t w, std::uint32_t pc, std::uint32_t &npc, bool 
         case 0x75: r.p = f2u(std::atan2(u2f(r.vf[fs].w[2]), u2f(r.vf[fs].w[0]))); break;
         case 0x76: r.p = f2u(u2f(r.vf[fs].w[0]) + u2f(r.vf[fs].w[1]) + u2f(r.vf[fs].w[2]) + u2f(r.vf[fs].w[3])); break;
         case 0x78: r.p = f2u(std::sqrt(std::fabs(u2f(r.vf[fs].w[fsf])))); break;
-        case 0x79: { const float v = std::sqrt(std::fabs(u2f(r.vf[fs].w[fsf]))); r.p = f2u(v != 0.0f ? 1.0f / v : 3.4e38f); break; }
-        case 0x7A: { const float v = u2f(r.vf[fs].w[fsf]); r.p = f2u(v != 0.0f ? 1.0f / v : 3.4e38f); break; }
+        case 0x79: {
+            const float v = std::sqrt(std::fabs(u2f(r.vf[fs].w[fsf])));
+            r.p = f2u(v != 0.0f ? 1.0f / v : 3.4e38f);
+            break;
+        }
+        case 0x7A: {
+            const float v = u2f(r.vf[fs].w[fsf]);
+            r.p = f2u(v != 0.0f ? 1.0f / v : 3.4e38f);
+            break;
+        }
         case 0x7B: break;
         case 0x7C: r.p = f2u(std::sin(u2f(r.vf[fs].w[fsf]))); break;
         case 0x7D: r.p = f2u(std::atan(u2f(r.vf[fs].w[fsf]))); break;
@@ -665,12 +843,15 @@ void lower(Unit &u, std::uint32_t w, std::uint32_t pc, std::uint32_t &npc, bool 
     switch (w >> 25) {
     case 0x00: {
         const std::uint8_t *q = qword(u, r.vi[is] + static_cast<std::uint32_t>(imm11));
-        if (ft) for (int i = 0; i < 4; ++i) if (dest & (8u >> i)) std::memcpy(&r.vf[ft].w[i], q + i * 4, 4);
+        if (ft)
+            for (int i = 0; i < 4; ++i)
+                if (dest & (8u >> i)) std::memcpy(&r.vf[ft].w[i], q + i * 4, 4);
         break;
     }
     case 0x01: {
         std::uint8_t *q = qword(u, r.vi[it] + static_cast<std::uint32_t>(imm11));
-        for (int i = 0; i < 4; ++i) if (dest & (8u >> i)) std::memcpy(q + i * 4, &r.vf[fs].w[i], 4);
+        for (int i = 0; i < 4; ++i)
+            if (dest & (8u >> i)) std::memcpy(q + i * 4, &r.vf[fs].w[i], 4);
         break;
     }
     case 0x04: {
@@ -687,7 +868,8 @@ void lower(Unit &u, std::uint32_t w, std::uint32_t pc, std::uint32_t &npc, bool 
     case 0x05: {
         std::uint8_t *q = qword(u, r.vi[is] + static_cast<std::uint32_t>(imm11));
         const std::uint32_t v = r.vi[it];
-        for (int i = 0; i < 4; ++i) if (dest & (8u >> i)) std::memcpy(q + i * 4, &v, 4);
+        for (int i = 0; i < 4; ++i)
+            if (dest & (8u >> i)) std::memcpy(q + i * 4, &v, 4);
         break;
     }
     case 0x08: store_vi(r, it, r.vi[is] + (((w >> 10) & 0x7800u) | (w & 0x7FFu))); break;
@@ -711,22 +893,42 @@ void lower(Unit &u, std::uint32_t w, std::uint32_t pc, std::uint32_t &npc, bool 
     case 0x1B: store_vi(r, it, ((mac_flags_now() | r.vi[is]) & 0xFFFFu) == 0xFFFFu ? 1u : 0u); break;
     case 0x1C: store_vi(r, it, clip_flags() & 0xFFFu); break;
     case 0x20: branch_to(target); break;
-    case 0x21: store_vi(r, it, (pc + 16u) / 8u); branch_to(target); break;
+    case 0x21:
+        store_vi(r, it, (pc + 16u) / 8u);
+        branch_to(target);
+        break;
     case 0x24: branch_to(static_cast<std::uint32_t>(r.vi[is]) * 8u); break;
-    case 0x25: { const std::uint32_t t = static_cast<std::uint32_t>(r.vi[is]) * 8u; store_vi(r, it, (pc + 16u) / 8u); branch_to(t); break; }
-    case 0x28: if (bvi(is) == bvi(it)) branch_to(target); break;
-    case 0x29: if (bvi(is) != bvi(it)) branch_to(target); break;
-    case 0x2C: if (static_cast<std::int16_t>(bvi(is)) < 0) branch_to(target); break;
-    case 0x2D: if (static_cast<std::int16_t>(bvi(is)) > 0) branch_to(target); break;
-    case 0x2E: if (static_cast<std::int16_t>(bvi(is)) <= 0) branch_to(target); break;
-    case 0x2F: if (static_cast<std::int16_t>(bvi(is)) >= 0) branch_to(target); break;
+    case 0x25: {
+        const std::uint32_t t = static_cast<std::uint32_t>(r.vi[is]) * 8u;
+        store_vi(r, it, (pc + 16u) / 8u);
+        branch_to(t);
+        break;
+    }
+    case 0x28:
+        if (bvi(is) == bvi(it)) branch_to(target);
+        break;
+    case 0x29:
+        if (bvi(is) != bvi(it)) branch_to(target);
+        break;
+    case 0x2C:
+        if (static_cast<std::int16_t>(bvi(is)) < 0) branch_to(target);
+        break;
+    case 0x2D:
+        if (static_cast<std::int16_t>(bvi(is)) > 0) branch_to(target);
+        break;
+    case 0x2E:
+        if (static_cast<std::int16_t>(bvi(is)) <= 0) branch_to(target);
+        break;
+    case 0x2F:
+        if (static_cast<std::int16_t>(bvi(is)) >= 0) branch_to(target);
+        break;
     default:
         if (g_reported++ < 32) std::fprintf(stderr, "[vu] lower 0x%08X at 0x%04X\n", w, pc);
         break;
     }
 }
 
-}
+} // namespace
 
 void reset() {
     if (gs::queue::vu_active() && gs::queue::role() != gs::queue::Role::Vu) {
@@ -781,7 +983,8 @@ Candidate make_candidate(std::vector<std::uint32_t> pcs) {
     std::sort(pcs.begin(), pcs.end());
     Candidate c;
     for (std::uint32_t pc : pcs) {
-        if (!c.runs.empty() && c.runs[c.runs.size() - 2] + c.runs.back() == pc) c.runs.back() += 8;
+        if (!c.runs.empty() && c.runs[c.runs.size() - 2] + c.runs.back() == pc)
+            c.runs.back() += 8;
         else {
             c.runs.push_back(pc);
             c.runs.push_back(8);
@@ -815,12 +1018,12 @@ void register_programs(const Program *programs, std::uint32_t count) {
 
 // The explicit generated registration anchor pulls a strong implementation
 // from the game archive. Keep the default out of line so it can be overridden.
-__attribute__((weak, noinline)) bool try_generated_vu0(Vu0Regs &, std::uint8_t *, const std::uint8_t *, std::uint32_t) {
-    return false;
-}
+__attribute__((weak, noinline)) bool try_generated_vu0(Vu0Regs &, std::uint8_t *, const std::uint8_t *, std::uint32_t) { return false; }
 
 void kick(int unit, std::uint32_t address) {
-    if constexpr (kDiagnostics) { if (g_kick_log && unit == 1) g_kick_log->push_back(address); }
+    if constexpr (kDiagnostics) {
+        if (g_kick_log && unit == 1) g_kick_log->push_back(address);
+    }
     Unit u = unit_of(unit);
     xgkick(u, address);
 }
@@ -858,12 +1061,15 @@ void check_jit(ProgramFn compiled, ProgramFn jit) {
     g_kick_log = nullptr;
     ++calls;
     if (escape >= 0) ++escapes;
-    if (escape != jit_escape || std::memcmp(&after, &g_vu1, sizeof after) != 0 || std::memcmp(jit_mem, g_vu1_mem, sizeof jit_mem) != 0 || kicks != jit_kicks) {
+    if (escape != jit_escape || std::memcmp(&after, &g_vu1, sizeof after) != 0 || std::memcmp(jit_mem, g_vu1_mem, sizeof jit_mem) != 0 ||
+        kicks != jit_kicks) {
         if (++mismatches <= 10) {
             int vf = -1;
             for (int i = 0; i < 32 && vf < 0; ++i)
                 if (std::memcmp(&after.vf[i], &g_vu1.vf[i], 16) != 0) vf = i;
-            std::fprintf(stderr, "[jit] mismatch at tpc 0x%X escape %lld/%lld: vf%d acc %d vi %d q/p/i/r %d flags %d mem %d kicks %zu/%zu\n", before.tpc, static_cast<long long>(jit_escape), static_cast<long long>(escape), vf,
+            std::fprintf(stderr,
+                         "[jit] mismatch at tpc 0x%X escape %lld/%lld: vf%d acc %d vi %d q/p/i/r %d flags %d mem %d kicks %zu/%zu\n",
+                         before.tpc, static_cast<long long>(jit_escape), static_cast<long long>(escape), vf,
                          std::memcmp(&after.acc, &g_vu1.acc, 16) != 0, std::memcmp(after.vi, g_vu1.vi, sizeof after.vi) != 0,
                          after.q != g_vu1.q || after.p != g_vu1.p || after.i != g_vu1.i || after.r != g_vu1.r,
                          after.mac != g_vu1.mac || after.status != g_vu1.status || after.clip != g_vu1.clip,
@@ -871,8 +1077,9 @@ void check_jit(ProgramFn compiled, ProgramFn jit) {
         }
     }
     if (calls % 2000 == 0)
-        std::fprintf(stderr, "[jit] checked %llu calls, %llu mismatches, %llu through the interpreter\n", static_cast<unsigned long long>(calls),
-                     static_cast<unsigned long long>(mismatches), static_cast<unsigned long long>(escapes));
+        std::fprintf(stderr, "[jit] checked %llu calls, %llu mismatches, %llu through the interpreter\n",
+                     static_cast<unsigned long long>(calls), static_cast<unsigned long long>(mismatches),
+                     static_cast<unsigned long long>(escapes));
     if (escape >= 0) interpret(1, static_cast<std::uint32_t>(escape));
 }
 
@@ -943,7 +1150,8 @@ void run_entry(int unit, std::uint32_t pc) {
                 run_fast(1, pc);
                 g_reference_dry = false;
                 checking = false;
-                if (escape < 0 && (std::memcmp(&after, &g_vu1, sizeof after) != 0 || std::memcmp(run_mem, g_vu1_mem, sizeof run_mem) != 0)) {
+                if (escape < 0 &&
+                    (std::memcmp(&after, &g_vu1, sizeof after) != 0 || std::memcmp(run_mem, g_vu1_mem, sizeof run_mem) != 0)) {
                     if (++mismatches <= 20) {
                         int vf = -1;
                         for (int i = 0; i < 32 && vf < 0; ++i)
@@ -953,22 +1161,26 @@ void run_entry(int unit, std::uint32_t pc) {
                             if (after.vi[i] != g_vu1.vi[i]) vi = i;
                         std::uint32_t word = ~0u;
                         for (int i = 0; i < 16384 && word == ~0u; ++i) word = run_mem[i] ^ g_vu1_mem[i] ? i : ~0u;
-                        std::fprintf(stderr, "[vu-check] key %016llX entry %04X call %llu: vf%d vi%d q/p/i/r %d flags %d mem %d\n", static_cast<unsigned long long>(key),
-                                     pc & 16383u, static_cast<unsigned long long>(checked), vf, vi,
+                        std::fprintf(stderr, "[vu-check] key %016llX entry %04X call %llu: vf%d vi%d q/p/i/r %d flags %d mem %d\n",
+                                     static_cast<unsigned long long>(key), pc & 16383u, static_cast<unsigned long long>(checked), vf, vi,
                                      after.q != g_vu1.q || after.p != g_vu1.p || after.i != g_vu1.i || after.r != g_vu1.r,
-                                     after.mac != g_vu1.mac || after.status != g_vu1.status || after.clip != g_vu1.clip, word == ~0u ? -1 : static_cast<int>(word));
+                                     after.mac != g_vu1.mac || after.status != g_vu1.status || after.clip != g_vu1.clip,
+                                     word == ~0u ? -1 : static_cast<int>(word));
                     }
                 }
                 ++checked;
                 if (checked == 1 || checked % 100 == 0)
-                    std::fprintf(stderr, "[vu-check-summary] sampled %llu calls, %llu mismatches\n", static_cast<unsigned long long>(checked), static_cast<unsigned long long>(mismatches));
+                    std::fprintf(stderr, "[vu-check-summary] sampled %llu calls, %llu mismatches\n",
+                                 static_cast<unsigned long long>(checked), static_cast<unsigned long long>(mismatches));
                 g_vu1 = after;
                 std::memcpy(g_vu1_mem, run_mem, sizeof g_vu1_mem);
                 if (escape >= 0) interpret(1, static_cast<std::uint32_t>(escape));
                 return;
             }
-            if (jit && jit != fn && ++sampled % 32 == 0) check_jit(fn, jit);
-            else fn(g_vu1, g_vu1_mem);
+            if (jit && jit != fn && ++sampled % 32 == 0)
+                check_jit(fn, jit);
+            else
+                fn(g_vu1, g_vu1_mem);
             return;
         }
     }
@@ -978,7 +1190,8 @@ void run_entry(int unit, std::uint32_t pc) {
         static std::unordered_map<std::uint32_t, std::uint64_t> misses;
         ++misses[pc];
         if (++interpreted % 5000 == 0) {
-            std::fprintf(stderr, "[vu1] compiled %llu interpreted %llu:", static_cast<unsigned long long>(compiled), static_cast<unsigned long long>(interpreted));
+            std::fprintf(stderr, "[vu1] compiled %llu interpreted %llu:", static_cast<unsigned long long>(compiled),
+                         static_cast<unsigned long long>(interpreted));
             for (const auto &[a, n] : misses) std::fprintf(stderr, " %04X:%llu", a, static_cast<unsigned long long>(n));
             std::fprintf(stderr, "\n");
         }
@@ -1006,14 +1219,18 @@ ProgramFn lookup(std::uint32_t address) {
     e.function = it == g_programs.end() ? nullptr : it->second;
     e.jit = nullptr;
     const int jit_mode = jit::mode();
-    if (jit_mode == 2 || (jit_mode >= 1 && !e.function)) e.function = jit_program(key, address);
-    else if (jit_mode == 3) e.jit = jit_program(key, address);
+    if (jit_mode == 2 || (jit_mode >= 1 && !e.function))
+        e.function = jit_program(key, address);
+    else if (jit_mode == 3)
+        e.jit = jit_program(key, address);
     Candidate c = make_candidate(pcs);
     c.key = key;
     c.function = e.function;
     c.jit = e.jit;
-    if (e.candidates.size() < 8) e.candidates.push_back(std::move(c));
-    else e.candidates[e.next++ % 8] = std::move(c);
+    if (e.candidates.size() < 8)
+        e.candidates.push_back(std::move(c));
+    else
+        e.candidates[e.next++ % 8] = std::move(c);
     static const char *record = kDiagnostics ? std::getenv("PS2_VU_RECORD") : nullptr;
     if (kDiagnostics && !e.function && (record || g_options.on_vu_program)) {
         char name[64];
@@ -1048,10 +1265,13 @@ void run_fast(int n, std::uint32_t address) {
     // mutate a shared counter on every instruction.
     static std::atomic<std::uint64_t> total{0}, calls{0};
     static const bool count = kDiagnostics && std::getenv("PS2_VU_COUNT") != nullptr;
-    static const bool record_jumps = kDiagnostics && (std::getenv("PS2_VU_RECORD") != nullptr || static_cast<bool>(g_options.on_vu_program));
+    static const bool record_jumps =
+        kDiagnostics && (std::getenv("PS2_VU_RECORD") != nullptr || static_cast<bool>(g_options.on_vu_program));
     if (count) {
         const auto call = calls.fetch_add(1, std::memory_order_relaxed) + 1;
-        if (call % 20000 == 0) std::fprintf(stderr, "[vu1] %llu calls, %llu instructions\n", (unsigned long long)call, (unsigned long long)total.load(std::memory_order_relaxed));
+        if (call % 20000 == 0)
+            std::fprintf(stderr, "[vu1] %llu calls, %llu instructions\n", (unsigned long long)call,
+                         (unsigned long long)total.load(std::memory_order_relaxed));
     }
     BranchView view;
     for (std::uint32_t steps = 0; steps < 1'000'000; ++steps) {
@@ -1076,8 +1296,7 @@ void run_fast(int n, std::uint32_t address) {
         // leave their current snapshot intact and skip saving a new one.
         std::uint32_t following;
         std::memcpy(&following, u.code + pc, sizeof following);
-        view.live = (following >> 28) == 5 && (lo >> 28) != 5 &&
-                    !(hi & 0x80000000u) && !branch_delay_exempt(lo);
+        view.live = (following >> 28) == 5 && (lo >> 28) != 5 && !(hi & 0x80000000u) && !branch_delay_exempt(lo);
         if (view.live) view.snapshot(r, view.before);
         if (hi & 0x80000000u) {
             r.i = lo;
@@ -1123,7 +1342,8 @@ void run(int n, std::uint32_t address) {
         if (n == 1) interpret(n, address);
         // VU0 also benefits from the decoded SIMD interpreter. Keep the
         // scalar implementation available for differential checks.
-        else if (n != 0 || !try_generated_vu0(g_cpu.vu0, g_vu0_mem, g_vu0_code, address)) run_fast(n, address);
+        else if (n != 0 || !try_generated_vu0(g_cpu.vu0, g_vu0_mem, g_vu0_code, address))
+            run_fast(n, address);
         return;
     }
     Unit u = unit_of(n);
@@ -1177,13 +1397,13 @@ void run(int n, std::uint32_t address) {
     std::fprintf(stderr, "[vu%d] program at 0x%04X did not end\n", n, address);
 }
 
-}
+} // namespace ps2::vu
 
 namespace ps2 {
 
 void vcallms(Cpu &, std::uint32_t address) { vu::run(0, address); }
 
-}
+} // namespace ps2
 
 __attribute__((weak)) void register_generated_vu() {}
 
@@ -1204,4 +1424,4 @@ void state(ps2::state::Stream &s) {
     }
 }
 
-}
+} // namespace ps2::vu

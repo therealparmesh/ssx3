@@ -10,7 +10,7 @@ namespace {
 constexpr std::size_t kTentativeLimit = 16384;
 
 class Explorer {
-public:
+  public:
     Explorer(const Image &image, Program &program) : image_(image), p_(program) {}
 
     bool valid_target(std::uint32_t address) const {
@@ -47,7 +47,10 @@ public:
                 if (insn.op == Op::Invalid) return false;
                 const Flow f = flow(insn.op);
                 if (f == Flow::Stop) break;
-                if (f == Flow::None) { pc += 4; continue; }
+                if (f == Flow::None) {
+                    pc += 4;
+                    continue;
+                }
                 if (!valid_target(pc + 4) || decode(*image_.word(pc + 4), pc + 4).op == Op::Invalid) return false;
                 if (has_delay_slot(decode(*image_.word(pc + 4), pc + 4).op)) return false;
                 seen.insert(pc + 4);
@@ -62,7 +65,7 @@ public:
         return true;
     }
 
-private:
+  private:
     void walk(std::uint32_t pc) {
         while (valid_target(pc) && !p_.is_code(pc)) {
             const Insn insn = decode(*image_.word(pc), pc);
@@ -71,13 +74,14 @@ private:
             const Flow f = flow(insn.op);
             if (f == Flow::Stop) return;
             if (insn.op == Op::Syscall) p_.entries.insert(pc + 4);
-            if (f == Flow::None) { pc += 4; continue; }
+            if (f == Flow::None) {
+                pc += 4;
+                continue;
+            }
             if (valid_target(pc + 4) && decode(*image_.word(pc + 4), pc + 4).op != Op::Invalid) mark(pc + 4);
             switch (f) {
             case Flow::Branch:
-            case Flow::BranchLikely:
-                local(insn.branch_target_of(), pc);
-                break;
+            case Flow::BranchLikely: local(insn.branch_target_of(), pc); break;
             case Flow::Jump:
                 if (!p_.dynamic.count(pc)) local(insn.branch_target_of(), pc);
                 return;
@@ -85,13 +89,9 @@ private:
                 if (!p_.dynamic.count(pc)) strong(insn.branch_target_of(), true);
                 p_.entries.insert(pc + 8);
                 break;
-            case Flow::CallRegister:
-                p_.entries.insert(pc + 8);
-                break;
-            case Flow::JumpRegister:
-                return;
-            default:
-                break;
+            case Flow::CallRegister: p_.entries.insert(pc + 8); break;
+            case Flow::JumpRegister: return;
+            default: break;
             }
             pc += 8;
         }
@@ -195,7 +195,7 @@ std::vector<std::uint32_t> frame_starts(const Image &image, std::uint32_t begin,
     return found;
 }
 
-}
+} // namespace
 
 Program analyse(const Image &image, const std::vector<std::uint32_t> &extra_entries, const std::set<std::uint32_t> &dynamic) {
     Program p;
@@ -257,4 +257,4 @@ Program analyse(const Image &image, const std::vector<std::uint32_t> &extra_entr
     return p;
 }
 
-}
+} // namespace recomp

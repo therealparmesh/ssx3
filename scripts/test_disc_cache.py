@@ -5,27 +5,28 @@ The Emscripten fetch wait is replaced with a deterministic in-memory disc. This
 keeps the test asset-free while retaining the production allocation, read-ahead,
 retry and copy code, rather than duplicating its cache policy in a test model.
 """
+
 import argparse
 import os
-from pathlib import Path
 import shlex
 import subprocess
-import tempfile
 import sys
+import tempfile
+from pathlib import Path
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('--source', type=Path, default=Path(__file__).resolve().parents[1] / 'host/web.cpp')
-parser.add_argument('--cxx', default=os.environ.get('CXX', 'c++'))
+parser.add_argument("--source", type=Path, default=Path(__file__).resolve().parents[1] / "host/web.cpp")
+parser.add_argument("--cxx", default=os.environ.get("CXX", "c++"))
 args = parser.parse_args()
 source = args.source.read_text()
-begin = source.index('constexpr std::size_t kChunk =')
-end = source.index('\nvoid wait_while_paused()', begin)
+begin = source.index("constexpr std::size_t kChunk =")
+end = source.index("\nvoid wait_while_paused()", begin)
 code = source[begin:end]
 # Audio state is adjacent to the cache, but is not part of this fixture.
-audio_begin = code.index('struct AudioRing {')
-audio_end = code.index('Slot g_slots[', audio_begin)
+audio_begin = code.index("struct AudioRing {")
+audio_end = code.index("Slot g_slots[", audio_begin)
 code = code[:audio_begin] + code[audio_end:]
-header = r'''
+header = r"""
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -44,8 +45,8 @@ double qa_wait_clock = 0.0;
 double emscripten_get_now() { return qa_wait_clock; }
 void usleep(unsigned) {}
 void emscripten_futex_wait(void *, unsigned, double);
-'''
-tests = r'''
+"""
+tests = r"""
 unsigned fetch_waits = 0;
 bool qa_spurious_wake = false;
 void emscripten_futex_wait(void *address, unsigned, double) {
@@ -203,10 +204,14 @@ int main() {
     if (failures) return 1;
     std::puts("PASS: demand reads and readiness preserve disc data across full-cache prefetch without network waits");
 }
-'''
-with tempfile.TemporaryDirectory(prefix='ssx3-disc-cache-') as folder:
+"""
+with tempfile.TemporaryDirectory(prefix="ssx3-disc-cache-") as folder:
     path = Path(folder)
-    (path / 'test.cpp').write_text(header + code + tests)
-    subprocess.run(shlex.split(args.cxx) + ['-std=c++17', '-O0', '-pthread', str(path / 'test.cpp'), '-o', str(path / 'test')], check=True)
-    result = subprocess.run([str(path / 'test')])
+    (path / "test.cpp").write_text(header + code + tests)
+    subprocess.run(
+        shlex.split(args.cxx)
+        + ["-std=c++17", "-O0", "-pthread", str(path / "test.cpp"), "-o", str(path / "test")],
+        check=True,
+    )
+    result = subprocess.run([str(path / "test")])
     sys.exit(result.returncode)

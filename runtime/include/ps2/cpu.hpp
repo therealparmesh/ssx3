@@ -70,4 +70,4 @@ struct Cpu {
 inline constexpr std::uint32_t kUnwind = 1u;
 inline constexpr std::uint32_t kFpuCondition = 1u << 23;
 
-}
+} // namespace ps2

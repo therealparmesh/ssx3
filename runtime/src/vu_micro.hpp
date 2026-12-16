@@ -20,4 +20,4 @@ void code_changed(int unit);
 Vu0Regs &regs(int unit);
 std::uint64_t interpreted_calls();
 
-}
+} // namespace ps2::vu

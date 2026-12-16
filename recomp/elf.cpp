@@ -9,21 +9,23 @@ namespace recomp {
 
 namespace {
 
-template <typename T>
-T read(const std::vector<std::uint8_t> &data, std::size_t offset) {
+template <typename T> T read(const std::vector<std::uint8_t> &data, std::size_t offset) {
     if (offset + sizeof(T) > data.size()) throw std::runtime_error("truncated ELF file");
     T value;
     std::memcpy(&value, data.data() + offset, sizeof(T));
     return value;
 }
 
-}
+} // namespace
 
 Image Image::load(const std::string &path) {
     std::ifstream file(path, std::ios::binary);
     if (!file) throw std::runtime_error("cannot open " + path);
     const std::vector<std::uint8_t> data{std::istreambuf_iterator<char>(file), {}};
-    if (data.size() < 52 || std::memcmp(data.data(), "\x7f" "ELF\x01\x01", 6) != 0)
+    if (data.size() < 52 || std::memcmp(data.data(),
+                                        "\x7f"
+                                        "ELF\x01\x01",
+                                        6) != 0)
         throw std::runtime_error(path + " is not a little endian ELF32 file");
 
     Image image;
@@ -92,9 +94,8 @@ std::optional<std::uint32_t> Image::word(std::uint32_t address) const {
 
 bool Image::executable(std::uint32_t address) const {
     for (const auto &segment : segments_)
-        if (segment.executable && address >= segment.address && address - segment.address < segment.bytes.size())
-            return true;
+        if (segment.executable && address >= segment.address && address - segment.address < segment.bytes.size()) return true;
     return false;
 }
 
-}
+} // namespace recomp

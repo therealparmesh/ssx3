@@ -69,9 +69,7 @@ std::uint8_t *vu0_data();
 inline void set32(Reg128 &r, std::uint32_t v) { r.sd[0] = static_cast<std::int32_t>(v); }
 inline void set64(Reg128 &r, std::uint64_t v) { r.d[0] = v; }
 
-inline void fpu_compare(Cpu &c, bool condition) {
-    c.fcr31 = condition ? (c.fcr31 | kFpuCondition) : (c.fcr31 & ~kFpuCondition);
-}
+inline void fpu_compare(Cpu &c, bool condition) { c.fcr31 = condition ? (c.fcr31 | kFpuCondition) : (c.fcr31 & ~kFpuCondition); }
 
 inline void fpu_div(Cpu &c, unsigned fd, std::uint32_t a, std::uint32_t b) {
     const fp::Result r = fp::div(a, b);
@@ -99,4 +97,4 @@ inline void sqc2_vu(Cpu &c, unsigned dest, unsigned fs, std::uint32_t vi) {
         if (vu::lane(dest, i)) __builtin_memcpy(p + i * 4, &c.vu0.vf[fs].w[i], 4);
 }
 
-}
+} // namespace ps2

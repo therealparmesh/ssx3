@@ -1,23 +1,29 @@
 #!/usr/bin/env python3
 """Exercise the renderer's actual upload-cache functions with poisoned backing storage."""
+
 import argparse
 import re
-from pathlib import Path
 import subprocess
 import tempfile
+from pathlib import Path
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('--cxx', default='c++')
-parser.add_argument('--sanitize', action='store_true')
+parser.add_argument("--cxx", default="c++")
+parser.add_argument("--sanitize", action="store_true")
 args = parser.parse_args()
 root = Path(__file__).resolve().parent.parent
-source = (root / 'runtime/src/gs/gpu/gpu.cpp').read_text()
-start = source.index('constexpr std::uint32_t kCacheWords =')
-end = source.index('std::uint32_t arena_append(', start)
-cache, replaced = re.subn(r'kCacheWords = [^;]+;', 'kCacheWords = 4096;', source[start:end], count=1)
+source = (root / "runtime/src/gs/gpu/gpu.cpp").read_text()
+start = source.index("constexpr std::uint32_t kCacheWords =")
+end = source.index("std::uint32_t arena_append(", start)
+cache, replaced = re.subn(r"kCacheWords = [^;]+;", "kCacheWords = 4096;", source[start:end], count=1)
 assert replaced == 1
-initialize = next(line.strip() for line in source.splitlines() if line.strip().startswith('g_cache_copy.') or line.strip().startswith('g_cache_copy ='))
-fixture = r'''#include "gs/gpu/upload_history.hpp"
+initialize = next(
+    line.strip()
+    for line in source.splitlines()
+    if line.strip().startswith("g_cache_copy.") or line.strip().startswith("g_cache_copy =")
+)
+fixture = (
+    r"""#include "gs/gpu/upload_history.hpp"
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -36,14 +42,18 @@ void wgpuQueueWriteBuffer(void *, void *, std::uint64_t offset, const void *byte
     check(offset + size <= gpu.size(), "Upload escaped cache allocation");
     std::memcpy(gpu.data() + offset, bytes, size);
 }
-''' + cache + r'''
+"""
+    + cache
+    + r"""
 template<class T> auto backing(T &value) {
     if constexpr (requires { value.data(); }) return value.data();
     else return value.get();
 }
 void reset() {
     g_cache_index.clear(); g_cache_ring.clear(); g_cache_head = 0; g_serial = 1;
-''' + initialize + r'''
+"""
+    + initialize
+    + r"""
     std::fill_n(backing(g_cache_copy), kCacheWords, 0xA5A5A5A5u);
 }
 void verify(std::uint64_t key, const std::vector<std::uint8_t> &bytes, std::uint32_t offset) {
@@ -82,11 +92,24 @@ int main() {
     check(!cache_insert(1000, too_big.data(), too_big.size(), offset), "Oversized entry was accepted");
     std::puts("PASS: poisoned upload cache, 513 payloads, hash collisions, padding, ring wrap and pinned-entry eviction");
 }
-'''
-with tempfile.TemporaryDirectory(prefix='ssx3-upload-cache-') as directory:
-    cpp = Path(directory) / 'cache.cpp'
-    binary = Path(directory) / 'cache'
+"""
+)
+with tempfile.TemporaryDirectory(prefix="ssx3-upload-cache-") as directory:
+    cpp = Path(directory) / "cache.cpp"
+    binary = Path(directory) / "cache"
     cpp.write_text(fixture)
-    flags = ['-fsanitize=address,undefined', '-fno-omit-frame-pointer'] if args.sanitize else []
-    subprocess.run([args.cxx, '-std=c++20', '-O2', *flags, '-I' + str(root / 'runtime/src'), str(cpp), '-o', str(binary)], check=True)
+    flags = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"] if args.sanitize else []
+    subprocess.run(
+        [
+            args.cxx,
+            "-std=c++20",
+            "-O2",
+            *flags,
+            "-I" + str(root / "runtime/src"),
+            str(cpp),
+            "-o",
+            str(binary),
+        ],
+        check=True,
+    )
     subprocess.run([str(binary)], check=True)

@@ -30,7 +30,10 @@ Entries read_entries(const std::string &path) {
     std::ifstream file(path);
     std::string token;
     while (file >> token) {
-        if (token[0] == '#') { std::getline(file, token); continue; }
+        if (token[0] == '#') {
+            std::getline(file, token);
+            continue;
+        }
         const auto colon = token.find(':');
         if (colon == std::string::npos)
             entries.main.push_back(static_cast<std::uint32_t>(std::stoul(token, nullptr, 16)));
@@ -112,7 +115,8 @@ std::vector<Snr2Module> read_overlays(const std::string &dir) {
         o.code_begin = 0;
         o.code_end = o.size;
         o.name = stem;
-        if (std::any_of(overlays.begin(), overlays.end(), [&](const Snr2Module &m) { return m.base == o.base && m.bytes == o.bytes; })) continue;
+        if (std::any_of(overlays.begin(), overlays.end(), [&](const Snr2Module &m) { return m.base == o.base && m.bytes == o.bytes; }))
+            continue;
         overlays.push_back(std::move(o));
     }
     std::sort(overlays.begin(), overlays.end(), [](const Snr2Module &a, const Snr2Module &b) { return a.name < b.name; });
@@ -150,11 +154,13 @@ std::vector<std::pair<std::uint32_t, std::uint32_t>> checks_for_window(const Snr
 }
 
 int usage() {
-    std::fprintf(stderr, "usage: eerecomp <elf> [--entries file] [--modules dir] [--overlays dir] [--probes file] [--out dir] [--stats] [--no-tail-calls]\n");
+    std::fprintf(
+        stderr,
+        "usage: eerecomp <elf> [--entries file] [--modules dir] [--overlays dir] [--probes file] [--out dir] [--stats] [--no-tail-calls]\n");
     return 2;
 }
 
-}
+} // namespace
 
 int main(int argc, char **argv) {
     if (argc < 2) return usage();
@@ -162,14 +168,22 @@ int main(int argc, char **argv) {
     bool stats = false, tail_calls = true;
     for (int i = 2; i < argc; ++i) {
         const std::string arg = argv[i];
-        if (arg == "--entries" && i + 1 < argc) entries_path = argv[++i];
-        else if (arg == "--stats") stats = true;
-        else if (arg == "--no-tail-calls") tail_calls = false;
-        else if (arg == "--out" && i + 1 < argc) out = argv[++i];
-        else if (arg == "--probes" && i + 1 < argc) probes_path = argv[++i];
-        else if (arg == "--modules" && i + 1 < argc) modules_dir = argv[++i];
-        else if (arg == "--overlays" && i + 1 < argc) overlays_dir = argv[++i];
-        else return usage();
+        if (arg == "--entries" && i + 1 < argc)
+            entries_path = argv[++i];
+        else if (arg == "--stats")
+            stats = true;
+        else if (arg == "--no-tail-calls")
+            tail_calls = false;
+        else if (arg == "--out" && i + 1 < argc)
+            out = argv[++i];
+        else if (arg == "--probes" && i + 1 < argc)
+            probes_path = argv[++i];
+        else if (arg == "--modules" && i + 1 < argc)
+            modules_dir = argv[++i];
+        else if (arg == "--overlays" && i + 1 < argc)
+            overlays_dir = argv[++i];
+        else
+            return usage();
     }
 
     try {
@@ -181,8 +195,8 @@ int main(int argc, char **argv) {
         for (std::uint32_t pc = program.base; pc < program.end; pc += 4)
             if (program.is_code(pc)) ++histogram[decode(*image.word(pc), pc).op];
         const std::size_t code = code_size(program);
-        std::printf("code %zu instructions (%zu KiB), functions %zu, entries %zu, rejected seeds %zu\n",
-                    code, code * 4 / 1024, program.functions.size(), program.entries.size(), program.rejected.size());
+        std::printf("code %zu instructions (%zu KiB), functions %zu, entries %zu, rejected seeds %zu\n", code, code * 4 / 1024,
+                    program.functions.size(), program.entries.size(), program.rejected.size());
         if (stats)
             for (const auto &[op, count] : histogram) std::printf("%10zu %s\n", count, name(op));
 
@@ -194,14 +208,16 @@ int main(int argc, char **argv) {
         for (const Snr2Module &m : modules) {
             images.push_back(snr2_image(m));
             std::vector<std::uint32_t> seeds = m.seeds;
-            if (const auto it = entries.modules.find(m.name); it != entries.modules.end()) seeds.insert(seeds.end(), it->second.begin(), it->second.end());
+            if (const auto it = entries.modules.find(m.name); it != entries.modules.end())
+                seeds.insert(seeds.end(), it->second.begin(), it->second.end());
             programs.push_back(analyse(images.back(), seeds, dynamic_sites(m.links)));
             module_code += code_size(programs.back());
-            translations.push_back({&images.back(), &programs.back(), &m.links, "m_" + m.name + "_", true, m.name, m.size, checks_for(m, programs.back())});
+            translations.push_back(
+                {&images.back(), &programs.back(), &m.links, "m_" + m.name + "_", true, m.name, m.size, checks_for(m, programs.back())});
         }
         if (!modules.empty())
-            std::printf("%zu modules, code %zu instructions (%zu KiB), %zu sites in the program linked at run time\n", modules.size(), module_code,
-                        module_code * 4 / 1024, imports.size());
+            std::printf("%zu modules, code %zu instructions (%zu KiB), %zu sites in the program linked at run time\n", modules.size(),
+                        module_code, module_code * 4 / 1024, imports.size());
         const std::vector<Snr2Module> overlays =
             overlays_dir.empty() || !std::filesystem::exists(overlays_dir) ? std::vector<Snr2Module>{} : read_overlays(overlays_dir);
         // Data in a window lives and dies with the game, so captures of one
@@ -237,7 +253,11 @@ int main(int argc, char **argv) {
                 }
             bool found = false;
             for (const auto &[name, sig] : code_signatures[o.base])
-                if (sig == signature) { found = true; variant_of[o.name] = name; break; }
+                if (sig == signature) {
+                    found = true;
+                    variant_of[o.name] = name;
+                    break;
+                }
             if (!found) {
                 code_signatures[o.base].push_back({o.name, signature});
                 variant_of[o.name] = o.name;
@@ -262,7 +282,8 @@ int main(int argc, char **argv) {
                 const Insn i = decode(*images.back().word(pc), pc);
                 const Flow f = flow(i.op);
                 const std::uint32_t t = i.jump_target();
-                if ((f == Flow::Jump || f == Flow::Call) && t >= program.base && t < program.end && !program.entries.count(t)) called_out.insert(t);
+                if ((f == Flow::Jump || f == Flow::Call) && t >= program.base && t < program.end && !program.entries.count(t))
+                    called_out.insert(t);
             }
         }
         // Window code jumps into the program at places the program may reach
@@ -276,9 +297,10 @@ int main(int argc, char **argv) {
         if (!overlays.empty()) {
             std::size_t called_entries = 0;
             for (const auto &[base, seeds] : window_seeds) called_entries += seeds.size();
-            std::printf("%zu distinct code window images of %zu captured, code %zu instructions (%zu KiB), %zu entry points called from the program\n",
-                        std::count_if(overlays.begin(), overlays.end(), [&](const Snr2Module &o) { return representatives.count(o.name) != 0; }),
-                        overlays.size(), overlay_code, overlay_code * 4 / 1024, called_entries);
+            std::printf(
+                "%zu distinct code window images of %zu captured, code %zu instructions (%zu KiB), %zu entry points called from the program\n",
+                std::count_if(overlays.begin(), overlays.end(), [&](const Snr2Module &o) { return representatives.count(o.name) != 0; }),
+                overlays.size(), overlay_code, overlay_code * 4 / 1024, called_entries);
         }
 
         if (!out.empty()) {

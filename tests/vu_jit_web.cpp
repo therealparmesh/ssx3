@@ -15,15 +15,17 @@ void interpret(int, std::uint32_t) { ++interpreted; }
 void kick(int, std::uint32_t) {}
 std::uint32_t top() { return 0; }
 std::uint32_t itop() { return 0; }
-}
+} // namespace ps2::vu
 
 // No game data: an unseen microprogram must compile, link all runtime helpers,
 // execute integer arithmetic and perform its store in the end-delay slot.
 extern "C" EMSCRIPTEN_KEEPALIVE int run_vu_jit_fixture() {
     std::array<std::uint8_t, 16384> code{}, memory{};
     const std::uint32_t instructions[] = {
-        (0x08u << 25) | (2u << 16) | (1u << 11) | 7u, 0x400002FFu,
-        (0x05u << 25) | (8u << 21) | (2u << 16), 0x000002FFu,
+        (0x08u << 25) | (2u << 16) | (1u << 11) | 7u,
+        0x400002FFu,
+        (0x05u << 25) | (8u << 21) | (2u << 16),
+        0x000002FFu,
     };
     std::memcpy(code.data(), instructions, sizeof instructions);
     const auto program = ps2::vu::jit::compile(code.data(), 0);

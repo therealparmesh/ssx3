@@ -42,7 +42,8 @@ void init_watch() {
 }
 
 void watch_hit(std::uint32_t a, std::uint32_t v, const char *via) {
-    const std::uint8_t *at = (a < kRamSize) ? g_ram + a : ((a >> 14) == (kScratchpadBase >> 14) ? g_spr + (a & (kScratchpadSize - 1)) : nullptr);
+    const std::uint8_t *at =
+        (a < kRamSize) ? g_ram + a : ((a >> 14) == (kScratchpadBase >> 14) ? g_spr + (a & (kScratchpadSize - 1)) : nullptr);
     std::uint32_t was = 0;
     if (at) std::memcpy(&was, at, 4);
     std::fprintf(stderr, "[watch] write %08X = %08X (was %08X) via %s, pc 0x%08X ra 0x%08X\n", a, v, was, via, g_cpu.pc, g_cpu.r[31].w[0]);
@@ -74,8 +75,14 @@ std::uint8_t *vu_memory(std::uint32_t p) {
     switch ((p >> 12) & 0xFu) {
     case 0x0: return g_vu0_code + (p & 0xFFFu);
     case 0x4: return g_vu0_mem + (p & 0xFFFu);
-    case 0x8: case 0x9: case 0xA: case 0xB: return g_vu1_code + (p & 0x3FFFu);
-    case 0xC: case 0xD: case 0xE: case 0xF: return g_vu1_mem + (p & 0x3FFFu);
+    case 0x8:
+    case 0x9:
+    case 0xA:
+    case 0xB: return g_vu1_code + (p & 0x3FFFu);
+    case 0xC:
+    case 0xD:
+    case 0xE:
+    case 0xF: return g_vu1_mem + (p & 0x3FFFu);
     default: return nullptr;
     }
 }
@@ -92,12 +99,9 @@ Target resolve(std::uint32_t a) {
     return {Region::None, nullptr, p};
 }
 
-void unmapped(const char *what, std::uint32_t a) {
-    std::fprintf(stderr, "[mem] %s at unmapped 0x%08X (pc 0x%08X)\n", what, a, g_cpu.pc);
-}
+void unmapped(const char *what, std::uint32_t a) { std::fprintf(stderr, "[mem] %s at unmapped 0x%08X (pc 0x%08X)\n", what, a, g_cpu.pc); }
 
-template <typename T>
-T read_slow(std::uint32_t a) {
+template <typename T> T read_slow(std::uint32_t a) {
     const Target t = resolve(a);
     if (t.host) {
         T v;
@@ -105,7 +109,8 @@ T read_slow(std::uint32_t a) {
         return v;
     }
     if (t.region == Region::Io) {
-        if constexpr (sizeof(T) == 8) return hw::read64(t.address);
+        if constexpr (sizeof(T) == 8)
+            return hw::read64(t.address);
         else {
             const std::uint32_t word = hw::read32(t.address & ~3u);
             return static_cast<T>(word >> ((t.address & 3u) * 8u));
@@ -115,8 +120,7 @@ T read_slow(std::uint32_t a) {
     return 0;
 }
 
-template <typename T>
-void write_slow(std::uint32_t a, T v) {
+template <typename T> void write_slow(std::uint32_t a, T v) {
     const Target t = resolve(a);
     if (t.host) {
         if (g_watch_on && t.region == Region::Ram) {
@@ -128,14 +132,16 @@ void write_slow(std::uint32_t a, T v) {
         return;
     }
     if (t.region == Region::Io) {
-        if constexpr (sizeof(T) == 8) hw::write64(t.address, v);
-        else hw::write32(t.address, static_cast<std::uint32_t>(v));
+        if constexpr (sizeof(T) == 8)
+            hw::write64(t.address, v);
+        else
+            hw::write32(t.address, static_cast<std::uint32_t>(v));
         return;
     }
     unmapped("write", a);
 }
 
-}
+} // namespace
 
 std::uint32_t physical(std::uint32_t a) {
     if (a >= 0x80000000u && a < 0xC0000000u) return a & 0x1FFFFFFFu;
@@ -151,9 +157,12 @@ std::uint64_t slow_ld64(std::uint32_t a) { return read_slow<std::uint64_t>(a); }
 
 void slow_ld128(std::uint32_t a, Reg128 &out) {
     const Target t = resolve(a);
-    if (t.host) std::memcpy(&out, t.host, 16);
-    else if (t.region == Region::Io) hw::read128(t.address, out);
-    else std::memset(&out, 0, 16);
+    if (t.host)
+        std::memcpy(&out, t.host, 16);
+    else if (t.region == Region::Io)
+        hw::read128(t.address, out);
+    else
+        std::memset(&out, 0, 16);
 }
 
 void slow_st8(std::uint32_t a, std::uint8_t v) { write_slow(a, v); }
@@ -166,9 +175,10 @@ void slow_st128(std::uint32_t a, const Reg128 &v) {
     if (t.host) {
         std::memcpy(t.host, &v, 16);
         if (t.region == Region::Vu && (t.address & 0x4000u) == 0) vu::code_changed((t.address >> 15) & 1u);
-    }
-    else if (t.region == Region::Io) hw::write128(t.address, v);
-    else unmapped("write128", a);
+    } else if (t.region == Region::Io)
+        hw::write128(t.address, v);
+    else
+        unmapped("write128", a);
 }
 
-}
+} // namespace ps2

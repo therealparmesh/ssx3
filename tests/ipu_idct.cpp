@@ -26,8 +26,14 @@ void scalar(const int *in, std::int16_t *out, const double (&c)[8][8]) {
         }
 }
 
-struct Basis { double pad; double frequency[8][8]; };
-struct Coefficients { int pad; std::array<int, 64> values; };
+struct Basis {
+    double pad;
+    double frequency[8][8];
+};
+struct Coefficients {
+    int pad;
+    std::array<int, 64> values;
+};
 
 int main(int argc, char **argv) {
     // Both structures deliberately offset SIMD inputs from 16-byte alignment.
@@ -36,7 +42,7 @@ int main(int argc, char **argv) {
     for (int x = 0; x < 8; ++x)
         for (int u = 0; u < 8; ++u)
             basis.frequency[u][x] = original[x][u] =
-                (u ? 0.5 : 0.5 / std::sqrt(2.0)) * std::cos((2*x+1)*u*3.14159265358979323846/16.0);
+                (u ? 0.5 : 0.5 / std::sqrt(2.0)) * std::cos((2 * x + 1) * u * 3.14159265358979323846 / 16.0);
 
     std::uint32_t seed = 0x31415926u;
     unsigned cases = 0;
@@ -55,8 +61,8 @@ int main(int argc, char **argv) {
         std::fill(std::begin(actual), std::end(actual), 12345);
         scalar(coefficients.data(), expected, original);
         ps2::ipu::detail::inverse_dct(input.values.data(), actual + 1, basis.frequency);
-        if (input.pad != 12345 || input.values != coefficients || actual[0] != 12345 ||
-            actual[65] != 12345 || actual[66] != 12345 || actual[67] != 12345) {
+        if (input.pad != 12345 || input.values != coefficients || actual[0] != 12345 || actual[65] != 12345 || actual[66] != 12345 ||
+            actual[67] != 12345) {
             std::fprintf(stderr, "Input or output sentinel changed in case %u\n", cases);
             std::exit(1);
         }
@@ -88,8 +94,7 @@ int main(int argc, char **argv) {
         check(coefficients);
     }
     for (unsigned k = 0; k < 60000; ++k) {
-        for (auto &value : coefficients)
-            value = (k & 1) && random() % 8 ? 0 : static_cast<int>(random() % 4096) - 2048;
+        for (auto &value : coefficients) value = (k & 1) && random() % 8 ? 0 : static_cast<int>(random() % 4096) - 2048;
         check(coefficients);
     }
     for (unsigned mask = 0; mask < 256; ++mask) {
@@ -99,8 +104,7 @@ int main(int argc, char **argv) {
                 for (unsigned u = 0; u < 8; ++u) coefficients[v * 8 + u] = static_cast<int>(random() % 4096) - 2048;
         check(coefficients);
     }
-    std::printf("PASS: %u exact inverse transforms, %u samples, hash=%016llX\n", cases, cases * 64,
-                static_cast<unsigned long long>(hash));
+    std::printf("PASS: %u exact inverse transforms, %u samples, hash=%016llX\n", cases, cases * 64, static_cast<unsigned long long>(hash));
     if (argc < 2 || std::strcmp(argv[1], "--benchmark")) return 0;
 
     alignas(16) std::int16_t output[64];
@@ -111,8 +115,10 @@ int main(int argc, char **argv) {
     const auto benchmark = [&](bool candidate) {
         const auto start = std::chrono::steady_clock::now();
         for (int i = 0; i < 200000; ++i) {
-            if (candidate) ps2::ipu::detail::inverse_dct(blocks[i % 64].data(), output, basis.frequency);
-            else scalar(blocks[i % 64].data(), output, original);
+            if (candidate)
+                ps2::ipu::detail::inverse_dct(blocks[i % 64].data(), output, basis.frequency);
+            else
+                scalar(blocks[i % 64].data(), output, original);
             int sum = 0;
             for (int k = 0; k < 64; ++k) sum += output[k];
             sink = sum;
@@ -134,12 +140,17 @@ int main(int argc, char **argv) {
         benchmark(true);
         double previous[5], candidate[5];
         for (int i = 0; i < 5; ++i) {
-            if (i & 1) { candidate[i] = benchmark(true); previous[i] = benchmark(false); }
-            else { previous[i] = benchmark(false); candidate[i] = benchmark(true); }
+            if (i & 1) {
+                candidate[i] = benchmark(true);
+                previous[i] = benchmark(false);
+            } else {
+                previous[i] = benchmark(false);
+                candidate[i] = benchmark(true);
+            }
         }
         std::sort(previous, previous + 5);
         std::sort(candidate, candidate + 5);
-        std::printf("BENCH kind=%d scalar_ms=%.3f candidate_ms=%.3f speedup=%.3f sink=%d\n", kind,
-                    previous[2], candidate[2], previous[2] / candidate[2], static_cast<int>(sink));
+        std::printf("BENCH kind=%d scalar_ms=%.3f candidate_ms=%.3f speedup=%.3f sink=%d\n", kind, previous[2], candidate[2],
+                    previous[2] / candidate[2], static_cast<int>(sink));
     }
 }

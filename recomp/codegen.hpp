@@ -39,4 +39,4 @@ struct Translation {
 
 void generate(const std::vector<Translation> &translations, const CodegenOptions &options);
 
-}
+} // namespace recomp

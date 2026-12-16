@@ -58,6 +58,6 @@ void write128(std::uint32_t a, const Reg128 &v);
 
 void reset();
 
-}
+} // namespace hw
 
-}
+} // namespace ps2

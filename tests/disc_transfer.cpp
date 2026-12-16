@@ -3,11 +3,13 @@
 #include <cstdlib>
 
 namespace {
-void check(bool ok) { if (!ok) std::abort(); }
+void check(bool ok) {
+    if (!ok) std::abort();
+}
 void *destination;
 std::uint32_t watch_address, length, decoded;
 bool closed;
-}
+} // namespace
 
 namespace ps2 {
 std::uint8_t g_ram[kRamSize];
@@ -25,15 +27,15 @@ bool read(std::uint32_t sector, std::uint32_t count, void *out) {
     std::memset(static_cast<std::uint8_t *>(out) + kSector / 2, 0, kSector / 2);
     return true;
 }
-}
+} // namespace disc
 namespace iop {
 std::uint8_t g_ram[kRamSize];
 void write8(std::uint32_t addr, std::uint8_t value) {
     ++decoded;
     if (is_ram(phys(addr))) *ram_ptr(addr) = value;
 }
-}
-}
+} // namespace iop
+} // namespace ps2
 
 int main() {
     using namespace ps2::iop::kernel;

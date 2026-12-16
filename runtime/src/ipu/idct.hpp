@@ -21,12 +21,15 @@ inline void inverse_dct(const int *in, std::int16_t *out, const double (&basis)[
         for (int x = 0; x < 8; x += 2) {
             v128_t sum = wasm_f64x2_splat(0);
             for (int u = 0; u < 8; ++u)
-                sum = wasm_f64x2_add(sum, wasm_f64x2_mul(wasm_v128_load(basis[u] + x),
-                    wasm_f64x2_splat(static_cast<double>(in[v * 8 + u]))));
+                sum =
+                    wasm_f64x2_add(sum, wasm_f64x2_mul(wasm_v128_load(basis[u] + x), wasm_f64x2_splat(static_cast<double>(in[v * 8 + u]))));
             wasm_v128_store(rows[v] + x, sum);
         }
     }
-    if (!count) { std::fill(out, out + 64, 0); return; }
+    if (!count) {
+        std::fill(out, out + 64, 0);
+        return;
+    }
     for (int y = 0; y < 8; ++y)
         for (int x = 0; x < 8; x += 2) {
             v128_t sum = wasm_f64x2_splat(0);
@@ -59,4 +62,4 @@ inline void inverse_dct(const int *in, std::int16_t *out, const double (&basis)[
         }
 #endif
 }
-}
+} // namespace ps2::ipu::detail
