@@ -108,7 +108,8 @@ let browser;
       observation.cardRecovery = recovered;
       assert.deepEqual(recovered, {length: 8650752, intact: true});
     } else {
-      assert(workers.starts >= 2, 'Positive control must observe both native worker starts');
+      const inline = kind === 'firefox' && url.searchParams.get('presenter') !== 'direct';
+      assert.equal(workers.starts, inline ? 1 : 2, 'Unexpected number of native worker starts');
       assert(!state.failed && state.running);
     }
     await page.close();

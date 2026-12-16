@@ -2,9 +2,9 @@
 
 ## Readiness and known failures
 
-Publication remains on hold. Both Chromium profiles met the 25 ms limit
-in the latest two-thread Snow Jam comparison. Firefox exceeded it in both
-runs. Both earlier Firefox Happiness repeats met it.
+Publication remains on hold. On two hardware threads Firefox missed
+the 25 ms deadline on Snow Jam and Happiness. One Firefox Snow Jam run
+also lost 5.33 ms of audio. Chromium missed one deadline on Snow Jam.
 Both browsers recovered from combined compute and display device loss.
 Three forced Chromium GPU process crashes preserved audio after the queue
 changes below. Video still freezes during recovery. The cause of the
@@ -35,6 +35,60 @@ The compact pack is 2,107,113,488 bytes. Opening movies and padding were removed
 all 157 retained files matched their input checksums. Game data and generated
 game binaries stay private. The site retains authentication and its
 non-affiliation notice; that notice does not grant rights to game assets.
+
+## Firefox worker and raster cost on December 15
+
+The default Firefox player now executes VU1 on the emulation thread.
+It avoids copying and decoding a second stream of vector packets, a
+16 MiB queue and a 16 MiB worker stack. The starting Wasm heap remains
+256 MiB. Chromium and direct presentation keep their worker layout.
+The rasterizer uses the bounds already stored in each primitive, rejects
+fully clipped triangles earlier and avoids division for 128 tiles per row.
+
+In two instrumented 90-second Snow Jam runs with the same rasterizer,
+Linux scheduled the two emulation workers for a combined 58.98 CPU
+seconds and the single worker for 49.52 seconds. These are sampled
+worker totals. They exclude renderer and browser CPU time. The first
+single-worker trials still recorded two late frames with a fresh profile
+and one with a returning profile, all during loading.
+
+| Rebuilt player, CPUs 0,1, 90 seconds | Submissions/s | p99 gap | Max gap | Over 25 ms | Missing stereo frames |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Firefox Snow Jam, fresh | 59.966 | 19.24 ms | 33.54 ms | 3 | 256 |
+| Firefox Snow Jam, returning | 60.000 | 20.62 ms | 25.52 ms | 2 | 0 |
+| Firefox Happiness, fresh | 60.000 | 20.84 ms | 28.44 ms | 3 | 0 |
+| Chromium Snow Jam, fresh | 59.998 | 19.01 ms | 33.49 ms | 1 | 0 |
+
+All three fresh-profile Snow Jam misses in Firefox came between 60.00
+and 60.17 seconds. The sampled queue drained and the worklet missed
+5.33 ms of audio. Both returning-profile misses and all three Happiness
+misses had at least two images queued at the most recent refresh.
+The returning and Happiness loopbacks each matched 4,320,256 stereo
+frames. Chromium audio checks end at the worklet.
+
+With Firefox still limited to CPUs 0,1 and the test driver moved to
+CPUs 4,5, Snow Jam averaged 59.976 submissions/s with three gaps over
+25 ms. All three occurred during loading at 2.08, 3.07 and 3.41 seconds.
+The first gap included 11.22 ms inside GPU submission. The longest was
+31.66 ms. Loopback matched all 4,320,256 stereo frames.
+
+The same two cores with both hardware threads enabled (CPUs 0,1,8,9)
+met the gate on Snow Jam, Metro-City and Happiness. Each 90-second run
+recorded 5,400 submissions and exactly matched 4,320,256 captured
+stereo frames. Firefox maximum gaps were 20.58, 20.56 and 21.18 ms
+respectively.
+These results do not qualify the two-thread configuration.
+
+All 34 native tests passed. Firefox and Chromium each passed 13 GPU
+checks including compute device loss, the positive and rejected device
+startup cases, and 31 simulated controller checks.
+
+The following changes were discarded after separate two-thread Firefox
+Snow Jam trials. A three-request limit recorded four late frames. Batching
+renderer wakes recorded five and lost 800 audio frames. Removing the
+secondary wake recorded fourteen and lost 9,344 audio frames. A fourth
+buffered image and an extra refresh of audio still left two misses with
+the queue full. It would have added a refresh of input latency.
 
 ## Vector interpreter and Snow Jam on December 15
 
@@ -963,7 +1017,7 @@ separate pixel presenter remains in use.
 
 ## Firefox startup and low-CPU checks at 55e619f
 
-Firefox now starts both Wasm helper workers from the window. Private message
+In this build Firefox started both Wasm helper workers from the window. Private message
 ports connect them directly to the runtime. A startup probe previously hung
 once in 24 launches near nested worker creation. Serial startup still hung
 twice in 32 launches. With the window owning the helpers, 36 of 36 instrumented
@@ -1083,8 +1137,8 @@ Explicit 2× and 3× resolution settings retain their output sizing. Firefox can
 submit one prepared frame when a 60 Hz refresh arrives late. The next real
 refresh must arrive before another timer can submit.
 
-Firefox now creates its two game threads after the runtime script import
-returns. The rebuilt player reached Play in 0.77–1.10 s on 12/12 fresh local
+This earlier Firefox build created its two game threads after the runtime script import
+returned. The rebuilt player reached Play in 0.77–1.10 s on 12/12 fresh local
 Firefox launches. An earlier build timed out on two of ten launches. The
 local server now reuses HTTP connections across asset ranges.
 
@@ -1154,7 +1208,8 @@ SIMD audio, VU history/writeback changes, ThinLTO, growable-buffer shims, smalle
 disc caches and several early-presentation/wake changes did not establish a
 sufficient benefit or failed qualification. Disabling upload caching increased
 traffic. Recent rejected or held candidates also include typed primitive records, in-place
-parameter construction and removal of the duplicate primitive-bounds buffer. Check their original evidence before retrying a design.
+parameter construction and an earlier attempt to remove the duplicate
+primitive bounds. The December 15 raster change revisits that removal.
 
 Earlier experiment narratives and deployment measurements remain in Git history;
 private captures are retained outside the source checkout. They are historical

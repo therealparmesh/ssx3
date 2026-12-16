@@ -349,7 +349,6 @@ struct Range {
 struct Batch {
     std::vector<std::uint32_t> prims;
     std::vector<std::uint32_t> setups;
-    std::vector<std::uint32_t> boxes;
     std::uint64_t key = ~0ull, setup_version = 0;
     int minx = 1 << 30, miny = 1 << 30, maxx = -1, maxy = -1;
     std::uint32_t fbp = 0, fbw = 0, fpsm = 0, zbp = 0, zpsm = 0;
@@ -596,7 +595,8 @@ struct Span {
 };
 std::vector<Span> g_spans;
 
-unsigned add_spans(const std::uint32_t *rec, std::uint32_t lo, std::uint32_t hi, std::uint16_t primitive) {
+unsigned add_spans(const std::uint32_t *rec, std::uint16_t primitive) {
+    const auto lo = rec[2], hi = rec[3];
     unsigned total = 0;
     const auto append = [&](int y, int left, int right) {
         const auto first = static_cast<std::uint32_t>(y * g_tiles_per_row + left);
@@ -782,7 +782,7 @@ void flush_batch() {
     g_spans.clear();
     std::uint32_t total = 0;
     for (std::uint32_t i = 0; i < prims; ++i)
-        total += add_spans(b.prims.data() + i * kPrimWords, b.boxes[i * 2], b.boxes[i * 2 + 1], static_cast<std::uint16_t>(i));
+        total += add_spans(b.prims.data() + i * kPrimWords, static_cast<std::uint16_t>(i));
     // Count in a linear scan. Keeping the scattered tile writes out of
     // span construction lets the compiler keep its inner loops compact.
     for (const Span &span : g_spans) {
@@ -803,7 +803,11 @@ void flush_batch() {
     std::uint32_t cursor = 0;
     for (std::uint32_t i = 0; i < tiles; ++i) {
         const std::uint32_t t = g_touched[i];
-        grown[i * 2] = (t % static_cast<std::uint32_t>(g_tiles_per_row)) | ((t / static_cast<std::uint32_t>(g_tiles_per_row)) << 16);
+        // Native resolution uses 128 tiles per row. Avoid a variable
+        // divide and remainder for every touched tile on that path.
+        const auto stride = static_cast<std::uint32_t>(g_tiles_per_row);
+        const auto row = stride == 128 ? t >> 7 : t / stride;
+        grown[i * 2] = (t - row * stride) | (row << 16);
         grown[i * 2 + 1] = cursor;
         g_tile_fill[t] = cursor;
         cursor += g_tile_count[t];
@@ -826,7 +830,6 @@ void flush_batch() {
     if (b.zwrite) mark_rendered(z);
     b.prims.clear();
     b.setups.clear();
-    b.boxes.clear();
     g_batch_reads.clear();
     b.key = ~0ull;
     b.minx = b.miny = 1 << 30;
@@ -1458,10 +1461,11 @@ bool shares_frame(const std::uint32_t *setup, const Batch &b) {
 
 bool drawn_under(const Batch &b, const int rect[4]) {
     const auto hits = [&](int x0, int y0, int x1, int y1) { return rect[0] <= x1 && x0 <= rect[2] && rect[1] <= y1 && y0 <= rect[3]; };
-    const std::size_t prims = b.boxes.size() / 2;
+    const std::size_t prims = b.prims.size() / kPrimWords;
     if (prims > 64) return hits(b.minx, b.miny, b.maxx, b.maxy);
     for (std::size_t i = 0; i < prims; ++i) {
-        const std::uint32_t lo = b.boxes[i * 2], hi = b.boxes[i * 2 + 1];
+        const auto *rec = b.prims.data() + i * kPrimWords;
+        const auto lo = rec[2], hi = rec[3];
         if (hits(static_cast<int>(lo & 0xFFFFu), static_cast<int>(lo >> 16), static_cast<int>(hi & 0xFFFFu), static_cast<int>(hi >> 16))) return true;
     }
     return false;
@@ -1720,6 +1724,7 @@ void draw(const State &st, const Vertex *v, int count) {
         maxx = std::min(scax1, high(v[0].x, v[1].x, v[2].x, ofx));
         miny = std::max(scay0, low(v[0].y, v[1].y, v[2].y, ofy));
         maxy = std::min(scay1, high(v[0].y, v[1].y, v[2].y, ofy));
+        if (minx > maxx || miny > maxy) return;
         rec[1] = 0;
         const float xy[6] = {x0, y0, x1, y1, x2, y2};
         for (int i = 0; i < 6; ++i) rec[4 + i] = f2u(xy[i]);
@@ -1850,8 +1855,6 @@ void draw(const State &st, const Vertex *v, int count) {
     rec[2] = static_cast<std::uint32_t>(minx) | (static_cast<std::uint32_t>(miny) << 16);
     rec[3] = static_cast<std::uint32_t>(maxx) | (static_cast<std::uint32_t>(maxy) << 16);
     b.prims.insert(b.prims.end(), rec, rec + kPrimWords);
-    b.boxes.push_back(rec[2]);
-    b.boxes.push_back(rec[3]);
     b.minx = std::min(b.minx, minx);
     b.miny = std::min(b.miny, miny);
     b.maxx = std::max(b.maxx, maxx);

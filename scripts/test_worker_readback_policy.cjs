@@ -52,7 +52,7 @@ async function exercise(userAgent, splitPresenter, expected, failProducer = fals
   };
   scope.self = scope;
   vm.runInContext(source, vm.createContext(scope));
-  const threadPorts = /Firefox\//.test(userAgent) ? [0, 1].map(() => ({
+  const threadPorts = /Firefox\//.test(userAgent) ? Array.from({length: splitPresenter ? 1 : 2}, () => ({
     closed: false, close() { this.closed = true; },
   })) : undefined;
   await initialize({ data: { type: 'init', session: 'fixture', config: {
@@ -73,7 +73,8 @@ async function exercise(userAgent, splitPresenter, expected, failProducer = fals
     assert.equal(scope.ENV.PS2_GPU_SUBMIT_COMMANDS, firefoxPresenter ? '64' : undefined,
       'Only Firefox split presentation should use larger command batches');
     assert.equal(fatals, 0);
-    assert.equal(scope.PThread.unusedWorkers.length, /Firefox\//.test(userAgent) ? 2 : 0);
+    assert.equal(scope.ENV.PS2_NO_VU_THREAD, firefoxPresenter ? '1' : undefined);
+    assert.equal(scope.PThread.unusedWorkers.length, threadPorts?.length ?? 0);
     if (threadPorts) {
       assert.deepEqual(scope.PThread.unusedWorkers, threadPorts);
       for (const port of threadPorts) { port.terminate(); assert(port.closed); }

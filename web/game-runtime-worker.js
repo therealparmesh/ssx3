@@ -1,7 +1,7 @@
 // Dedicated owner of the Wasm renderer, emulation threads and memory-card FS.
 // DOM/audio gestures stay in the page. GPU failure preserves card-recovery RPC.
 'use strict';
-// The Firefox client owns the two Wasm threads. Transfer their messages
+// The Firefox client owns the Wasm threads. Transfer their messages
 // directly over ports so no gameplay traffic runs on the window's event loop.
 if (self.name === 'em-pthread') {
   self.onmessage = ({ data: { port, runtimeUrl } }) => {
@@ -158,6 +158,9 @@ if (self.name !== 'em-pthread') self.addEventListener('message', async function 
       // Amortize Firefox GPU process traffic across more commands.
       // The display copy still flushes the last partial batch each frame.
       if (firefoxPresenter) ENV.PS2_GPU_SUBMIT_COMMANDS = '64';
+      // Match the pool supplied by the client. A single helper owns both
+      // EE and VU1, avoiding a second DMA stream and a separate 16 MiB ring.
+      if (config.threadPorts?.length === 1) ENV.PS2_NO_VU_THREAD = '1';
       ENV.PS2_SCALE = config.scale;
       ENV.PS2_GPU_TIMESTAMPS = config.debug ? '1' : '0';
       if (config.lowPower) ENV.PS2_GPU_LOW_POWER = '1';

@@ -25,7 +25,8 @@ async function exercise(userAgent, query, expectedSplit, failureMode, assetUrls)
     constructor(url, options) {
       this.name = options.name;
       if (failureMode === 'constructor' && this.name === 'ssx3-presenter') throw new Error('Presenter constructor failed');
-      if (failureMode === 'second-helper' && this.name === 'em-pthread' && workers.at(-1)?.name === this.name)
+      if (this.name === 'em-pthread' && (failureMode === 'first-helper' ||
+          (failureMode === 'second-helper' && workers.at(-1)?.name === this.name)))
         throw new Error('Thread constructor failed');
       this.url = String(url); this.listeners = new Map(); this.messages = []; this.terminated = 0; workers.push(this);
     }
@@ -57,7 +58,7 @@ async function exercise(userAgent, query, expectedSplit, failureMode, assetUrls)
     await assert.rejects(operation);
     assert.equal(bridge.phase, 'closed'); assert.equal(initialized, 0);
     for (const worker of workers.slice(1)) assert.equal(worker.terminated, 1);
-    assert.equal(ports[0].port1.closed, 1); assert.equal(ports[0].port2.closed, 1);
+    if (expectedSplit) { assert.equal(ports[0].port1.closed, 1); assert.equal(ports[0].port2.closed, 1); }
     if (failureMode === 'metadata') assert.equal(Module._ps2web_card_pending(), false);
     return;
   }
@@ -66,7 +67,8 @@ async function exercise(userAgent, query, expectedSplit, failureMode, assetUrls)
   assert.equal(calls[0][1].assetUrls, assetUrls || null);
   assert.equal(transferred, 1); assert.equal(initialized, 1);
   const helpers = workers.filter(w => w.name === 'em-pthread');
-  assert.equal(helpers.length, userAgent.startsWith('Firefox/') ? 2 : 0);
+  assert.equal(helpers.length, userAgent.startsWith('Firefox/') ? (expectedSplit ? 1 : 2) : 0);
+  assert.equal(!!Module.inlineVU, helpers.length === 1);
   assert.equal(workers.length, (expectedSplit ? 2 : 1) + helpers.length);
   for (const [i, thread] of helpers.entries()) {
     const channel = ports[i + Number(expectedSplit)];
@@ -149,7 +151,8 @@ async function exercise(userAgent, query, expectedSplit, failureMode, assetUrls)
   for (const [userAgent, query, split] of [['Firefox/158', '', true], ['Chrome/156', '', true], ['Firefox/158', 'presenter=direct', false], ['Chrome/156', 'presenter=direct', false], ['Chrome/156', 'presenter=pixels', true]])
     await exercise(userAgent, query, split);
   for (const failure of ['constructor', 'canvas', 'metadata', 'early']) await exercise('Chrome/156', 'presenter=pixels', true, failure);
-  await exercise('Firefox/159', '', true, 'second-helper');
+  await exercise('Firefox/159', '', true, 'first-helper');
+  await exercise('Firefox/159', 'presenter=direct', false, 'second-helper');
   await exercise('Firefox/159', '', true, 'thread');
   const urls = { 'game-runtime-worker.js': '/releases/runtime/game-runtime-worker.js', 'pixel-presenter-worker.js': '/releases/presentation/pixel-presenter-worker.js', 'ps2web.wasm': '/releases/wasm/ps2web.wasm', 'ps2web.data': '/releases/data/ps2web.data' };
   await exercise('Chrome/156', '', true, undefined, urls);
