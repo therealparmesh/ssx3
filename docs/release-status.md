@@ -2,8 +2,9 @@
 
 ## Readiness and known failures
 
-Publication remains on hold. Two-thread Snow Jam still intermittently
-exceeds the 25 ms submission limit. Both Firefox Happiness repeats met it.
+Publication remains on hold. Both Chromium profiles met the 25 ms limit
+in the latest two-thread Snow Jam comparison. Firefox exceeded it in both
+runs. Both earlier Firefox Happiness repeats met it.
 Both browsers recovered from combined compute and display device loss.
 Three forced Chromium GPU process crashes preserved audio after the queue
 changes below. Video still freezes during recovery. The cause of the
@@ -34,6 +35,54 @@ The compact pack is 2,107,113,488 bytes. Opening movies and padding were removed
 all 157 retained files matched their input checksums. Game data and generated
 game binaries stay private. The site retains authentication and its
 non-affiliation notice; that notice does not grant rights to game assets.
+
+## Vector interpreter and Snow Jam on December 15
+
+The fast interpreter now saves the sixteen integer registers only when
+the next instruction could read delayed branch operands. It uses the
+actual next program counter, including wrapped addresses and jump targets.
+The scalar interpreter is unchanged. New tests cover delayed writes,
+flag reads and consecutive branches on both vector units. The three Wasm
+variants each passed 106,496 arithmetic checks. All 34 native tests passed.
+Chromium and Firefox each passed 31 simulated controller checks.
+
+In an isolated Wasm benchmark with four integer loops and five paired
+runs, the median across the 20 timings fell from 28.47 to 23.71 ms.
+That speedup applies to the loops. Frame timing still varies between runs.
+
+| Snow Jam, CPUs 0,1, 90 seconds | Submissions/s | p99 gap | Max gap | Over 25 ms | Minimum audio reserve |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Chromium fresh profile | 59.987 | 19.10 ms | 24.42 ms | 0 | 72.67 ms |
+| Chromium returning profile | 59.998 | 19.36 ms | 22.36 ms | 0 | 69.33 ms |
+| Firefox fresh profile | 59.999 | 20.08 ms | 26.40 ms | 6 | 55.33 ms |
+| Firefox with OS scheduling measurements | 59.977 | 20.00 ms | 35.20 ms | 4 | 53.33 ms |
+
+All four runs passed the audio clock checks with no underruns, clipping,
+frame replacements, failed reads or Wasm heap growth. Firefox loopback
+matched 8,640,512 stereo frames exactly. Chromium measurement ended at the
+worklet. The first three runs correspond to the three profiles in the
+previous comparison. Both Chromium runs passed while Firefox recorded six
+late submissions, up from three. The two-thread requirement remains unmet.
+
+In the Firefox repeat, three late submissions occurred between 2.0 and
+3.1 seconds as assets loaded. During the longest gap a browser worker
+accumulated 22.2 ms of runnable wait in the scheduling sample window.
+The fourth gap overlapped CPU work in the Node test driver. These timings
+show contention and cannot establish a single cause. Moving only the
+test driver off CPUs 0 and 1 left two Firefox gaps up to 28.94 ms.
+A separate run on CPUs 0,1,8,9 recorded one 29.20 ms gap at 2.93 seconds
+during loading. Both controls matched 4,320,256 stereo frames each.
+
+Experimental changes were discarded. Batching VIF packets coincided with
+6,240 missing stereo frames. A smaller batch missed five deadlines in a
+30-second trial. Submitting early with a full image queue missed seven
+deadlines. Delaying the first GPU progress check to 4 ms left 10 ms of
+audio in reserve. Slower prefetch growth reduced requests but the Firefox
+capture shifted by 512 stereo frames. An extended recovery window after
+empty refreshes passed a timing replay but recorded nine late Firefox
+frames and a 5,120-frame audio shortage near 55 seconds. Chromium missed
+three deadlines. Neither trace showed a submission in the added window.
+The burst therefore remains a risk even with the original presenter.
 
 ## Late callbacks and asset requests on December 15
 

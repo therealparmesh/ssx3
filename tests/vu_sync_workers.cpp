@@ -153,10 +153,50 @@ void cache_word_changes(){
     assert(cases==16);std::printf("CACHE_WORD %u upper/lower mutation and wrap outcomes\n",cases);
 }
 
+// A write immediately before a conditional branch remains invisible for
+// that branch only. Cover both a wrapped next PC and a taken jump target.
+void delayed_branch_operands() {
+    constexpr unsigned set_one = (8u << 25) | (1u << 16) | 1u;
+    constexpr unsigned flag_one = 0x10u << 25; // FCEQ with CLIP = 0
+    constexpr unsigned if_zero = (0x28u << 25) | (1u << 11) | 3u;
+    for (unsigned unit : {0u, 1u}) {
+        auto &r = ps2::vu::regs(unit);
+        const unsigned last = (unit ? 16384u : 4096u) - 8u;
+        for (bool jump : {false, true}) {
+            for (bool exempt : {false, true}) {
+                const unsigned first = jump ? 64u : last;
+                if (jump) put(unit, first, (0x20u << 25) | 0x7f7u); // jump to 0
+                put(unit, jump ? first + 8 : first, exempt ? flag_one : set_one);
+                put(unit, 0, if_zero);
+                put(unit, 8, nop);
+                put(unit, 16, nop, upper_nop | end);
+                put(unit, 24, nop);
+                put(unit, 32, nop, upper_nop | end);
+                put(unit, 40, nop);
+                const auto check = [&](unsigned expected_pc) {
+                    ps2::vu::code_changed(unit);
+                    for (auto run : {ps2::vu::run_fast, ps2::vu::run}) {
+                        std::memset(&r, 0, sizeof r);
+                        r.vf[0].w[3] = 0x3f800000;
+                        run(unit, first);
+                        assert(r.vi[1] == 1 && r.tpc == expected_pc);
+                    }
+                };
+                check(exempt ? 32u : 48u);
+                // Even in the delay slot a second branch must see VI1 = 1.
+                // A stale snapshot would jump to 56 instead.
+                put(unit, 8, if_zero + 2, upper_nop | end);
+                check(exempt ? 24u : 40u);
+            }
+        }
+    }
+}
+
 void fixtures(){
     cache_word_changes();
     upper_arithmetic();
     setenv("PS2_VU_EXACT","1",1);
+    delayed_branch_operands();
     for(unsigned unit:{0u,1u})for(unsigned test=0;test<4;++test){
         auto&r=ps2::vu::regs(unit);auto*mem=unit?ps2::g_vu1_mem:ps2::g_vu0_mem;auto*code=unit?ps2::g_vu1_code:ps2::g_vu0_code;const auto size=unit?16384u:4096u;
         std::memset(&r,0,sizeof r);r.vf[0].w[3]=0x3f800000;r.vf[1].w[0]=0x3f800000;r.vf[2].w[0]=0x40000000;

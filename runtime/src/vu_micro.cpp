@@ -1069,9 +1069,16 @@ void run_fast(int n, std::uint32_t address) {
         ++pipe.t;
         read_q(u, pipe, r, current, hi);
         fast_upper(r, d, out);
-        std::uint16_t was[16];
-        view.snapshot(r, was);
         view.arm(u);
+        // Only lower opcodes 0x28..0x2f can read delayed VI operands.
+        // pc is the actual next instruction, including a jump delay slot
+        // or a wrapped target. These branches never write VI, so we can
+        // leave their current snapshot intact and skip saving a new one.
+        std::uint32_t following;
+        std::memcpy(&following, u.code + pc, sizeof following);
+        view.live = (following >> 28) == 5 && (lo >> 28) != 5 &&
+                    !(hi & 0x80000000u) && !branch_delay_exempt(lo);
+        if (view.live) view.snapshot(r, view.before);
         if (hi & 0x80000000u) {
             r.i = lo;
         } else {
@@ -1082,7 +1089,6 @@ void run_fast(int n, std::uint32_t address) {
             if (branch && record_jumps && n == 1 && ((lo >> 25) == 0x24u || (lo >> 25) == 0x25u)) lookup(target);
         }
         u.branch_vi = nullptr;
-        view.commit(was, lo, !(hi & 0x80000000u));
         if (out.target > 0) {
             Reg128 &dst = out.target == kAcc ? r.acc : r.vf[out.target];
             for (int i = 0; i < 4; ++i)
