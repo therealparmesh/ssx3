@@ -1,52 +1,64 @@
-# Browser gamepad verification
+# Controller verification
 
-The production player uses WebGPU and the browser's standard Gamepad API.
-Graphics backend selection does not change controller mappings. The initial
-Play click enables browser audio; press a controller button so the browser
-exposes it to the page. Keep the game tab focused. Start/Options maps to the
-game's Start button. Focus loss pauses the player; Resume restores current
-controller state before the game worker continues.
+[Player controls](../../docs/playing.md#controls) ·
+[Browser setup](../../docs/validation.md#browser-setup) ·
+[Release status](../../docs/release-status.md)
 
-Build the dedicated game worker using [the build instructions](../../docs/building.md#dedicated-game-worker),
-then run the headed browser check against that local player:
+The controller suite checks how the production browser player forwards input to native worker
+exports. It needs a private game build. Run it separately from frame timing tests.
+
+## Run both browsers
+
+Start the [dedicated game worker](../../docs/building.md#dedicated-game-worker) with
+`bash scripts/play_ssx3.sh`. In a second terminal, complete
+[browser setup](../../docs/validation.md#browser-setup) and run these commands from the repository
+root.
 
 ```sh
-NODE_PATH=/tmp/ssx3-browser-tools/node_modules \
-SSX3_TEST_URL=http://127.0.0.1:8681/ \
-node scripts/test_browser_gamepad.cjs chrome
-
-NODE_PATH=/tmp/ssx3-browser-tools/node_modules \
-SSX3_TEST_URL=http://127.0.0.1:8681/ \
-node scripts/test_browser_gamepad.cjs firefox
+export SSX3_TEST_URL=http://127.0.0.1:8620/
+SSX3_TEST_OUTPUT=build/pad-firefox node scripts/test_browser_gamepad.cjs firefox
+SSX3_TEST_OUTPUT=build/pad-chrome node scripts/test_browser_gamepad.cjs chrome
 ```
 
-Use `puppeteer-core` 25.16.0 outside the source checkout, as with the other
-browser checks. `PUPPETEER_MODULE`, `CHROMIUM_EXECUTABLE`, `FIREFOX_EXECUTABLE`
-and `SSX3_TEST_OUTPUT` override dependencies, executables and evidence output.
-Evidence defaults to a new temporary directory. This Linux test explicitly
-enables WebGPU with Chromium's unsafe-WebGPU/Vulkan flags or Firefox's
-`dom.webgpu.enabled` preference. It does not prove default-browser GPU support.
+Expect **31 checkpoints per browser** and a successful exit. Inspect `result.json` and `paused.png`
+in the selected output directory. Without `SSX3_TEST_OUTPUT`, the driver creates a temporary
+directory.
 
-Before supplying synthetic controllers, the driver verifies a secure context
-and calls the browser's real `navigator.getGamepads()`. A missing or denied API
-fails before Play. Run with `SSX3_TEST_DENY_GAMEPAD=1` as a negative control;
-it must exit unsuccessfully with `Native browser Gamepad API access failed`.
-This prevents simulated inputs from hiding a browser permission failure.
+## What the suite verifies
 
-Each browser checks 31 checkpoints covering keyboard controls, all sixteen
-standard controller buttons, both sticks, analog trigger pressure, haptics
-failure, two-player input, disconnection, reordered snapshots and API denial.
-The DualSense and Xbox fixtures check small center offsets, a Steam mirror,
-unplugging a held pad and standalone virtual input. Hiding the tab must
-neutralize both ports after pause acknowledgement. Resume must restore held
-controls before native play continues. The driver checks native frame
-progress and fails on application errors.
+| Area               | Expected behavior                                                                                            |
+| ------------------ | ------------------------------------------------------------------------------------------------------------ |
+| Browser access     | A secure context and a working native `navigator.getGamepads()` call before any simulated input              |
+| Bindings           | Keyboard input, all 16 mapped buttons, independent sticks and trigger pressure reach the correct native port |
+| Two players        | Disconnecting, reordering or reconnecting controllers preserves the other player’s input                     |
+| DualSense and Xbox | Small center offsets stay neutral, duplicate Steam input is handled and a standalone virtual pad still works |
+| Pause and resume   | Both ports clear after pause acknowledgement and held input returns before native play resumes               |
+| Failure handling   | Button input continues after vibration errors, and application errors fail the test                          |
 
-The test supplies standard Gamepad API snapshots and observes calls to the
-actual native worker exports after forwarding them unchanged. It does not
-replace the guest, alter game memory or substitute a native input fixture.
-The private worker wrapper exists only in the test browser and is never shipped
-with the player. This instrumented check is separate from performance testing.
-It requires the user's private game build; no ROM or compiled game asset is
-included in the repository. It does not certify every physical controller or
-Bluetooth connection. Physical-phone testing is outside the release scope.
+The driver supplies standard Gamepad API snapshots. A [test-only observer](worker_observer.js)
+forwards calls unchanged and records their arguments. This verifies the browser-to-worker path.
+Physical pairing, wireless latency and device-specific mappings require a real controller.
+
+## Failure checks
+
+**Denied access.** This command should exit unsuccessfully with
+`Native browser Gamepad API access failed`. A successful exit would mean the simulated input masked
+the permission failure.
+
+```sh
+SSX3_TEST_DENY_GAMEPAD=1 node scripts/test_browser_gamepad.cjs firefox
+```
+
+**Transient asset failure.** This run should pass after the streaming reader retries one HTTP 503
+response with a `Retry-After` header.
+
+```sh
+SSX3_TEST_TRANSIENT_FETCH=1 node scripts/test_browser_gamepad.cjs chrome
+```
+
+## Physical controller check
+
+Pair a controller, click **Play SSX 3**, focus the game and press a face button. Verify steering,
+grabs and menu navigation. Switch tabs while holding an input, return and click **Resume**. Repeat
+with two controllers and disconnect one during play. Record the operating system, browser,
+controller model and connection type with the result.

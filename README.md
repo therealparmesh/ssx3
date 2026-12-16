@@ -1,99 +1,64 @@
-# SSX 3
+![SSX 3 · Browser edition](docs/images/ridgeline.svg)
 
-Unofficial fan project. Not affiliated with or endorsed by Electronic Arts.
+# SSX 3 for the web
 
-An SSX 3 (USA, PlayStation 2) browser port built on [ps2-web-recomp](https://github.com/snuri00/ps2-web-recomp). The Emotion Engine executable is statically translated to C++ and compiled to WebAssembly; the remaining console hardware runs in the runtime, with WebGPU graphics and stereo AudioWorklet output.
+Play the US PlayStation 2 release of SSX 3 in a browser with WebGPU graphics, stereo audio and local
+memory cards. Build the player on Linux from your own disc image.
 
-This repository contains the runtime, recompiler, browser player, build scripts and source regression tests. Supply your own disc image. ROMs, BIOS files, generated game translations, compiled game assets and memory cards are excluded.
+[Build guide](docs/building.md) · [Controls and saves](docs/playing.md) ·
+[Performance](docs/release-status.md) · [Testing](docs/validation.md) · [Credits](UPSTREAM.md)
 
-## Build and play locally
+> **Unofficial fan project.** Independent of Electronic Arts and Sony. Neither company sponsors or
+> endorses this project. This repository contains source and tests only. Keep your game files and
+> generated builds private.
 
-Use Linux with Bash, Git, CMake 3.20+, Ninja, Python 3, Node.js and a recent Clang/C++20 standard library with `<format>` support. Install 7-Zip when using a compressed disc archive. The scripts install the pinned Emscripten SDK and fetch the native graphics dependency when missing. The previously tested environment was Linux; other build hosts need separate qualification.
+## First run
 
-```sh
-bash scripts/build_ssx3.sh "/absolute/path/to/SSX 3 (USA).iso"
-bash scripts/play_ssx3.sh
-```
+1. Install the [build prerequisites](docs/building.md#prerequisites) and locate your US disc image
+   (`SLUS_207.72`).
+2. From the repository root, build the player and start the local server.
 
-Open `http://127.0.0.1:8620/` in a WebGPU-capable browser. The local server supplies the cross-origin isolation headers and HTTP Range support needed for threaded WebAssembly and disc streaming. Keep the disc and resulting build private.
+   ```sh
+   bash scripts/build_ssx3.sh "/absolute/path/to/SSX 3 (USA).iso"
+   bash scripts/play_ssx3.sh
+   ```
 
-The build verifies the executable's SHA-1 before translating it: `77114dfd1205eaccf1ccc18c5f9650097fa78bd8` (`SLUS_207.72`). Other regions/revisions are not supported by the SSX 3 wrapper.
+3. Open [the local player](http://127.0.0.1:8620/). Click **Play SSX 3** to enable audio, then press
+   **Enter** at the title screen.
 
-The default SSX 3 build uses the dedicated Asyncify game worker and a separate WebGPU presentation worker, matching the architecture used for the desktop checks. Build, play and local-host scripts select `build/web-ssx3-asyncify-worker` consistently. The wrapper generates its browser translation without tail calls while retaining the native translation. WebGPU, shared memory and cross-origin isolation are required. Firefox on Linux may require `dom.webgpu.enabled=true` in `about:config`. Other browser variants are described in the [build instructions](docs/building.md).
+The first build translates the game and discovers code paths. For later sessions, run just
+`bash scripts/play_ssx3.sh`. The player needs hardware WebGPU, worker support and cross-origin
+isolation. [Troubleshoot startup](docs/playing.md#troubleshooting).
 
-## Controls
+## On the mountain
 
-Pair a DualSense or Bluetooth Xbox controller in the device settings, then click **Play** to enable sound. Keep the tab focused and press a face button so the browser can detect the controller. Use **Resume** after switching tabs. The player supports two standard gamepads, analog triggers and independent sticks. The innermost 6% of each controller axis stays neutral to prevent drift.
+| Action        | Keyboard                 | DualSense  | Xbox       |
+| ------------- | ------------------------ | ---------- | ---------- |
+| Steer         | W A S D                  | Left stick | Left stick |
+| Charge a jump | Hold Space, then release | Cross      | A          |
+| Boost         | J                        | Square     | X          |
+| Start         | Enter                    | Options    | Menu       |
 
-Touch controls appear on phones. Use `?touch` for layout testing. Keyboard positions follow [PCSX2's layout](https://github.com/PCSX2/pcsx2/blob/master/pcsx2/Input/InputManager.cpp) with Space added for jump/select.
+Pair a controller, focus the game and press a face button. The player supports two standard
+gamepads. See the [full input map](docs/playing.md#controls) for grabs, spins, touch controls and
+shortcuts.
 
-| Action | DualSense | Xbox | Keyboard |
-| --- | --- | --- | --- |
-| Steer / air adjustment | Left stick | Left stick | WASD |
-| Steer / prewind / spins | D-pad | D-pad | Arrows |
-| Crouch / jump / select | Cross | A | Space or K |
-| Back | Triangle | Y | I |
-| Square / Circle | Square / Circle | X / B | J / L |
-| Shoulders | L1 / R1 | LB / RB | Q / E |
-| Triggers | L2 / R2 | LT / RT | 1 / 3 |
-| Stick clicks | L3 / R3 | LS / RS | 2 / 4 |
-| Right stick | Right stick | Right stick | T / F / G / H |
-| Game Start / Select | Options / Create | Menu / View | Enter (including numpad Enter) / Backspace |
-| Player pause / resume | — | — | Escape |
-| Fullscreen | — | — | Alt+Enter or double-click the game |
+**Taking your career to another device?** Save in the game, then choose **Options → Export card** in
+the browser player. [How to restore a card](docs/playing.md#move-a-career).
 
-Z/X remain Cross/Circle aliases. WASD and arrows operate independently; opposing directions on the same stick cancel to neutral. Browser shortcuts and focused form controls do not become game inputs. Browsers can consume Escape while leaving native fullscreen. Losing window focus or hiding the tab pauses play; use Resume after returning.
+## Release status
 
-Hold Space/K (Cross) to crouch and charge a jump; release it to jump. J (Square) boosts when adrenaline is available. Q/E/1/3 operate the shoulder grabs while airborne.
+In three 90-second Firefox tests on Linux, the player averaged 60 frames submitted per second with
+two physical cores and four hardware threads. Restricting the same machine to two threads exposed
+stalls and one audio interruption.
+[See the measurements and remaining blockers](docs/release-status.md).
 
-The steering and air-control labels assume the game's **Default** controller setting. Check it from **Select Character → J (Options) → Controller Settings**. The game's **Pro** setting changes the steering and spin actions; keyboard bindings still represent the same controller inputs.
+## How it works
 
-## Startup, graphics and saves
+The [recompiler](recomp/) translates the Emotion Engine executable to C++. Emscripten compiles it
+and the [runtime](runtime/) to WebAssembly. The [browser player](web/) handles input and audio,
+while separate workers run the game and present frames through WebGPU.
 
-Opening logos, the timed startup screen and opening movies are skipped. There is no full-intro option. The normal title screen, memory-card prompts and profile choices remain interactive.
-
-**Performance** visual effects are the default. The player skips cinematics when the game offers its skip action. **Original** restores manual skipping and lens flares and can reduce frame rate. Resolution and aspect ratio are also selectable. Settings save the current memory card before reloading; a failed save leaves the old setting intact.
-
-Live FPS/statistics and GPU timestamp queries are opt-in. Add `?debug` to the player URL to show diagnostics and GPU timings when supported. Normal play leaves the HUD inactive: repainting it caused native canvas snapshot waits in Firefox. Debug mode adds measurement overhead.
-
-Save career progress in the game first: **Mcomm → Options → Save game**, or the lodge's **Save Game** command. Saves use the browser's storage for the current origin. Then use the player's **Options → Export card** before changing browser, device or host. Import restores that `.ps2` card on the destination; load the career through the game's normal menus. Concurrent tabs cannot independently overwrite the same origin's card.
-
-## Status and testing
-
-The current [WebGPU desktop release status](docs/release-status.md) records exact builds, checks and limitations. Build from your own disc image; generated game binaries and disc data are not distributed in this repository.
-
-The owner-private site runs the WebGPU worker player with compact game assets. The [release status](docs/release-status.md) records the current version, measured allocation reductions and bounded desktop checks.
-
-WebGPU is the selected graphics backend; current production readiness remains unqualified. WebGL work has been abandoned and is not a fallback. A compatible hardware WebGPU adapter is required; the player explains missing browser capabilities before starting.
-
-The Linux timing tests explicitly enable WebGPU: Firefox uses `dom.webgpu.enabled=true`; Chromium uses `--enable-unsafe-webgpu --enable-features=Vulkan`. Fresh automation profiles without those overrides do not start the game on the tested AMD Linux host. Firefox support therefore depends on WebGPU availability in that browser/platform configuration.
-
-Physical-phone testing is outside the current release scope. These desktop results do not qualify phone performance, Bluetooth latency, physical audio/display delivery or full-game coverage, and are not a universal 60 fps or bug-free guarantee.
-
-Asset-free checks can run without a disc image:
-
-```sh
-cmake -S . -B build/checks -G Ninja \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_CXX_COMPILER=clang++ \
-  -DPS2_RUNTIME_TESTS=ON -DPS2_DEVELOPER_TOOLS=OFF
-cmake --build build/checks --parallel 2
-ctest --test-dir build/checks --output-on-failure
-node scripts/test_frame_presentation.cjs
-node scripts/test_frame_status.cjs
-node scripts/test_queue_wait.cjs
-node scripts/test_yield_tasks.cjs
-node scripts/test_gpu_probe.cjs
-node scripts/test_staged_uploads.cjs
-node scripts/test_disc_fetch.cjs
-```
-
-After installing the pinned Emscripten SDK, run `python3 scripts/test_vu_jit_web.py` for the asset-free optimized Wasm VU compiler and worker check.
-
-If your compiler needs libc++, add `-DCMAKE_CXX_FLAGS=-stdlib=libc++` when configuring. Browser regressions require a local build, a WebGPU-capable browser and locally generated fixtures; instructions are in [validation](docs/validation.md).
-
-## Credits and license
-
-The recompiler/runtime is derived from Samir Nuri's MIT-licensed [ps2-web-recomp](https://github.com/snuri00/ps2-web-recomp), based on commit `6526f4803d98e10de50bea3af104a4d26e9df033`. See [UPSTREAM.md](UPSTREAM.md), [LICENSE](LICENSE).
-
-The IPU VLC tables retain Play!'s BSD-2-Clause notice in [runtime/src/ipu/NOTICE](runtime/src/ipu/NOTICE). Game code and assets are not covered by this repository's license. This project is not affiliated with EA or Sony.
+Derived from Samir Nuri’s [ps2-web-recomp](https://github.com/snuri00/ps2-web-recomp). See the
+[MIT license](LICENSE), [third-party notice](runtime/src/ipu/NOTICE) and
+[source history](UPSTREAM.md). The license excludes game code and assets.

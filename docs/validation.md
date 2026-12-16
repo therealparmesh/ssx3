@@ -1,89 +1,176 @@
-# Validation
+# Local validation
 
-Run checks locally. The repository does not trigger GitHub Actions.
+[Home](../README.md) · [Build guide](building.md) · [Gamepads](../tests/browser_gamepad/README.md) ·
+[Release status](release-status.md)
 
-## Runtime and source fixtures
+Run from the repository root. Use a clean browser profile for integration tests. Keep generated
+files, logs, cards and screenshots outside version control.
 
-Use Clang, CMake, Ninja, Python 3 and Node:
+| Check                                         | Requires a game build | Requires a browser |
+| --------------------------------------------- | --------------------- | ------------------ |
+| [Runtime and source](#runtime-and-source)     | No                    | No                 |
+| [Standalone presenter](#standalone-presenter) | No                    | Yes                |
+| [GPU readback](#gpu-readback)                 | No                    | Yes                |
+| [Player integration](#player-integration)     | Yes                   | Yes                |
+| [Performance](#performance)                   | Yes                   | Yes                |
+
+## Runtime and source
+
+Configure a release build with the native tests enabled. If your compiler needs libc++, add
+`-DCMAKE_CXX_FLAGS=-stdlib=libc++` when configuring.
 
 ```sh
-python3 scripts/test_gpu_upload_cache.py --sanitize
 cmake -S . -B build/checks -G Ninja \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang++ \
   -DPS2_RUNTIME_TESTS=ON -DPS2_DEVELOPER_TOOLS=OFF
 cmake --build build/checks --parallel 4
 ctest --test-dir build/checks --output-on-failure
+```
+
+Exercise uploads, byte ranges, CLI wiring and the asset pack. The sanitizer check needs
+AddressSanitizer and UndefinedBehaviorSanitizer.
+
+```sh
+python3 scripts/test_gpu_upload_cache.py --sanitize
+python3 scripts/test_disc_cache.py
+python3 scripts/test_disc_dispatch.py
 python3 tests/test_asset_pack.py
 python3 tests/test_asset_pack_http.py
 python3 scripts/test_web_workflow.py
 ```
 
-The asset-pack fixtures check exact preserved bytes, duplicate blocks, zero
-blocks, partial/cross-block removals, truncated input and invalid output paths.
-Production packs additionally need hashes of every retained file checked against
-the input, plus gameplay verification using the packed streaming path.
+Run the player checks in Bash. The loop stops at the first failure.
 
-The upload-cache check compiles the actual renderer cache functions with poisoned
-backing storage. It covers payload equality, hash collisions, zero guard bytes,
-ring wrap and eviction of pinned entries; `--sanitize` enables ASan and UBSan.
-
-## Browser integration
-
-Build and serve the worker player as described in [building](building.md).
-Install `puppeteer-core` outside the source checkout and set `PUPPETEER_MODULE`
-when it is not on Node's search path. Use an installed Chromium or Firefox with
-WebGPU enabled and a compatible graphics adapter.
-
-```sh
-SSX3_TEST_URL=http://127.0.0.1:8620/ node scripts/test_browser_gamepad.cjs chrome
-SSX3_TEST_URL=http://127.0.0.1:8620/ node scripts/test_browser_gamepad.cjs firefox
-SSX3_TEST_URL=http://127.0.0.1:8620/ node scripts/test_browser_layout.cjs
-node scripts/test_worker_readback_policy.cjs
-node scripts/test_readback_progress.cjs
-node scripts/test_canvas_size.cjs
-node scripts/test_input_resume.cjs
-python3 scripts/test_disc_cache.py
-python3 scripts/test_disc_dispatch.py
-node scripts/test_disc_fetch.cjs
-node scripts/test_frame_status.cjs
-node scripts/test_pixel_presenter_browser.cjs chrome
-node scripts/test_pixel_presenter_browser.cjs firefox
+```bash
+for test in frame_presentation frame_status queue_wait yield_tasks gpu_probe \
+  staged_uploads disc_fetch worker_readback_policy readback_progress \
+  canvas_size input_resume game_worker_client worker_shutdown \
+  worker_runtime_bridge audio_metrics audio_refill audio_source_clock; do
+  node "scripts/test_${test}.cjs" || break
+done
 ```
 
-`CHROMIUM_EXECUTABLE`, `FIREFOX_EXECUTABLE` and `SSX3_TEST_OUTPUT` select browser
-paths and evidence output. The integration scripts explicitly enable Linux
-WebGPU where needed; they do not prove stock-browser or physical-device support.
-Standalone presenter tests need no game assets. The Chromium layout check uses
-emulated touch viewports from 320×568 to 768×1024, actual touch scrolling and
-native input observation across rotation/cancellation; it also checks keyboard
-startup and unchanged controller labels during play. It checks that the D-pad
-stays beside the joystick without overlapping the action buttons, and sends 80
-real touch presses through the native worker. Portrait checks bound controller
-padding and align movement/action rows; an iPhone 14-sized 390×658 viewport at
-DPR 3 verifies that touch output stays at CSS-pixel resolution. Controller checks include bounded
-pending vibration and continued button input after a haptics failure.
-Set `SSX3_TEST_TRANSIENT_FETCH=1` on the controller check to inject one HTTP503
-with Retry-After and verify recovery through the native streaming reader. Retry
-counts are recorded separately from terminal failures.
-Canvas tests reject redundant dimension assignments; browser pixel checks cover
-duplicate, width-only and height-only resizes, including retained images.
-Decoded-texture pixel checks exercise varying texture sizes, the 16 MiB capacity,
-overflow fallback, and rejection of deliberately broken decode shaders or
-undersized decode buffers.
+With the pinned SDK installed, run `python3 scripts/test_vu_jit_web.py` to check the WebAssembly
+vector compiler and worker. Supply `--emxx /path/to/em++` for an external SDK.
 
-For a release, exercise real gameplay, keyboard/controller reconnect, pause and
-focus changes, audio interruption, memory-card persistence/import/export,
-fullscreen and portrait/landscape transitions. Check actual canvas output and
-console/network health, not just the toolbar's reported FPS. Keep diagnostics
-off for timing qualification: profiling itself changes runtime cost.
+## Browser setup
 
-The private hosted check must also verify authentication on every asset,
-COOP/COEP, Wasm/JavaScript MIME types, exact asset hashes and range responses.
-Any change to game data or rendering invalidates inherited gameplay assumptions;
-retain failures and investigate them before publishing.
+Install Puppeteer Core outside the checkout. Run the exports in each shell that launches a browser
+test.
 
-The private compact release verifies all 20 raw/compressed runtime objects by
-SHA-256, pins its pack URL by payload SHA-256, rejects anonymous requests and
-removes the hosted ISO. Release identity includes both compressed and raw bytes.
-Hosted controller automation must record Cloudflare cookie-domain notifications
-separately from application errors; retain every original failing check.
+```sh
+tools="${TMPDIR:-/tmp}/ssx3-browser-tools"
+npm install --prefix "$tools" puppeteer-core@25.16.0
+export PUPPETEER_MODULE="$tools/node_modules/puppeteer-core"
+```
+
+The Linux checks use installed Firefox and Chromium with WebGPU enabled. They require a compatible
+adapter. The test drivers can opt into `dom.webgpu.enabled=true` on Firefox or
+`--enable-unsafe-webgpu --enable-features=Vulkan` on Chromium. Record these overrides alongside the
+browser version. A pass applies only to that configuration.
+
+## Standalone presenter
+
+This check serves its own isolated fixture. It compares real canvas pixels with a bilinear reference
+and exercises resizing, growth of shared storage, pause, resume and device loss.
+
+```sh
+node scripts/test_pixel_presenter_browser.cjs firefox
+node scripts/test_pixel_presenter_browser.cjs chrome
+```
+
+Use `SSX3_BROWSER_EXECUTABLE` for a different browser path or `SSX3_TEST_PRESENTER` to test a
+particular worker file. Use `SSX3_TEST_HEADLESS=1` for correctness checks only. The image comparison
+allows two RGB levels of error and excludes a two-pixel margin at the viewport edge.
+
+## GPU readback
+
+Activate the SDK and build the renderer fixture in one terminal. The server accepts `/dev/null`
+because the fixture reads no game data.
+
+```sh
+. "${EMSDK:-tools/emsdk}/emsdk_env.sh"
+emcmake cmake -S . -B build/gpu-tests -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DPS2_WEB_ASYNC=asyncify -DPS2_GPU_TESTS=ON
+cmake --build build/gpu-tests --target gpu_copy_readback --parallel 2
+python3 scripts/serve.py build/gpu-tests /dev/null 8722
+```
+
+In the terminal with Puppeteer configured, run both browsers. This fixture has its own URL, separate
+from the player.
+
+```sh
+for browser in firefox chrome; do
+  SSX3_TEST_URL=http://127.0.0.1:8722/gpu_copy_readback.html \
+  SSX3_TEST_BROWSER="$browser" SSX3_TEST_OUTPUT="build/readback-$browser" \
+  node scripts/test_gpu_copy_readback.cjs || break
+done
+```
+
+The 13 modes exercise ordered frames, staged uploads, scaling, device loss and read failures.
+Negative controls must detect incorrect shader behavior. Use `SSX3_GPU_TEST_PROFILE=1` to exercise
+the optional timestamp-query path. Allocation counts describe API objects and cannot establish
+resident GPU memory.
+
+## Player integration
+
+Start the [dedicated worker player](building.md#dedicated-game-worker) with
+`bash scripts/play_ssx3.sh`. Run the following commands in another terminal. Use
+`FIREFOX_EXECUTABLE` and `CHROMIUM_EXECUTABLE` to override browser paths.
+
+```sh
+export SSX3_TEST_URL=http://127.0.0.1:8620/
+node scripts/test_browser_gpu_startup.cjs firefox
+node scripts/test_browser_gpu_startup.cjs chrome
+node scripts/test_browser_gamepad.cjs firefox
+node scripts/test_browser_gamepad.cjs chrome
+node scripts/test_browser_layout.cjs
+```
+
+The [controller suite](../tests/browser_gamepad/README.md) checks both ports, disconnection, haptics
+failure and resume ordering. The Chromium layout test drives 80 touch presses, checks rotation and
+cancellation, and verifies control spacing from 320 × 568 to 768 × 1024. The 390 × 658 viewport
+checks CSS-pixel rendering at a device pixel ratio of three. Physical phone stability remains
+unverified.
+
+### JSPI recovery
+
+For the separate main-thread JSPI build, serve a compatible private runtime state from the player
+directory and run this Chromium test against that server. The state filename is relative to the
+served directory.
+
+```sh
+SSX3_TEST_URL=http://127.0.0.1:8620/ SSX3_TEST_STATE=test.state \
+  node scripts/test_browser_copy_wait.cjs
+```
+
+The test disables the card and holds animation callbacks to check pause, backgrounding, runtime
+failure and reload with a full copy queue. The default worker build omits machine snapshots.
+
+## Performance
+
+Use a visible tab, native resolution and Performance effects. Disable the debug overlay and
+profiling. Stop competing builds and GPU jobs. Record the source revision, browser settings, GPU,
+CPU affinity, profile state and course before each run.
+
+1. Include loading, racing, steering, jumps and boost. Keep failed runs alongside successful ones.
+2. Measure submission intervals and inspect the canvas. Record the rate, 99th percentile, longest
+   interval and count above 25 ms.
+3. Check audio source timing, worklet underruns, clipping, image replacements, heap growth and
+   failed requests. Compare output with loopback where available.
+4. Exercise focus loss, controller reconnect, fullscreen, rotation, save and reload, card transfers
+   and audio interruption separately.
+
+The [release criteria](release-status.md#release-criteria) apply to every measured window. A toolbar
+average cannot reveal an isolated late frame.
+
+## Private host checks
+
+- Confirm that anonymous requests fail for the HTML, helpers, runtime objects, map and game-data
+  endpoint. Check authenticated requests separately.
+- Verify isolation headers, content types, negotiated encodings and range boundaries, including
+  invalid ranges.
+- Compare SHA-256 digests of the final HTML, raw and compressed objects, pack and map. Check
+  retained files against the source disc before changing packs.
+- Repeat startup, gameplay, controller and save checks against the hosted URL. Keep browser
+  cookie-domain notices separate from application errors.

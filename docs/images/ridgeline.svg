@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 244" role="img" aria-labelledby="title desc">
+  <title id="title">SSX 3 · Browser edition</title>
+  <desc id="desc">A golden sun rises behind a blue alpine ridge. A dotted trail winds down the snow.</desc>
+  <defs>
+    <linearGradient id="sky" x2="1" y2=".3">
+      <stop stop-color="#08172e"/>
+      <stop offset=".52" stop-color="#133b63"/>
+      <stop offset="1" stop-color="#277799"/>
+    </linearGradient>
+    <linearGradient id="ice" x2=".45" y2="1">
+      <stop stop-color="#fcffff"/>
+      <stop offset="1" stop-color="#90ddec"/>
+    </linearGradient>
+    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#b9ecff" opacity=".18"/>
+    </pattern>
+  </defs>
+  <path fill="url(#sky)" d="M0 0H1200V244H0z"/>
+  <path fill="url(#grid)" d="M0 0H1200V244H0z"/>
+  <circle cx="950" cy="106" r="76" fill="#ffb655"/>
+  <path fill="#4486a8" d="M345 244 571 131 599 145 713 67 834 127 911 85 1002 144 1121 48 1200 106V244Z"/>
+  <path fill="#94cada" d="m534 162 179-95-52 62 16-32-63 53-17-5-39 34Zm491-18 96-96 46 34-46-18-31 45 3-17Z"/>
+  <path fill="#255785" d="M340 244 574 171 640 176 767 94 808 95 872 32 905 68 922 66 990 140 1041 128 1200 215V244Z"/>
+  <path fill="url(#ice)" d="m425 244 215-68 127-82 41 1 64-63-28 68-55 63 55-32-49 69-93 44Zm447-212 33 36 17-2 68 74-71-54 5 22-32-38Z"/>
+  <path fill="#64b7d1" d="m566 244 201-150-48 71 89-70-35 56 29-12-91 62 10-24-98 67Zm306-212-40 85 35-38-23 52-55 32 55-63Z"/>
+  <path fill="#102f54" d="M0 234 270 213 371 226 565 174 634 190 695 177 796 216 972 154 1054 173 1200 94V244H0Z"/>
+  <path fill="#72bfd5" d="m841 224 131-70 82 19 146-79-67 59 27-5-103 52-75-27Z"/>
+  <path fill="#0b203e" d="M0 238 276 229 402 244 608 199 744 229 996 188 1058 202 1200 167V244H0Z"/>
+  <path fill="none" stroke="#ffbb55" stroke-width="3" stroke-linecap="round" stroke-dasharray="2 8" d="M862 28Q759 60 737 83T644 131Q566 154 634 171T537 229"/>
+  <circle cx="862" cy="28" r="5" fill="#ffbb55"/>
+  <g font-family="DejaVu Sans, Arial, sans-serif" font-weight="bold">
+    <text x="55" y="132" fill="#fff" font-size="110" letter-spacing="-5">SSX 3</text>
+    <text x="62" y="179" fill="#a7ebe7" font-size="20" letter-spacing="5">BROWSER EDITION</text>
+  </g>
+</svg>
