@@ -368,9 +368,10 @@ importScripts('./frame-clock.js');
         if (pending.length >= primeFrames) primed = true;
         if (primed && clock.due(stamp)) {
           // A late callback for an already submitted image still supplies
-          // the display timestamp. Never release a second slot for it.
+          // the display timestamp. Only submit once per nominal tick.
+          const now = nextStamp ? performance.now() : 0;
           const covered = (coveredUntil && stamp < coveredUntil) ||
-            (nextStamp && performance.now() < lastSubmit + 9 &&
+            (nextStamp && now < lastSubmit + 9 &&
               (coveredUntil || Math.abs(clock.refreshInterval() - interval) <= 0.3));
           // A backup can land just before the next real refresh. If the
           // display phase moved forward, follow it again on the next tick
@@ -380,14 +381,19 @@ importScripts('./frame-clock.js');
           // deadline in that case and resync on a later callback.
           if (covered && coveredUntil && stamp > lastSubmit && stamp + interval <= lastSubmit + 23)
             nextStamp = Math.min(stamp, lastSubmit + (firefox ? 6 : 5)) + interval;
-          if (coveredUntil) cancelBackup();
-          extended = false;
-          coveredUntil = 0;
-          if (covered) armBackup();
-          else {
-            cancelBackup();
-            submitFrame(stamp);
-          }
+          // A delayed callback can arrive just before the next deadline.
+          // Use the prepared image only if a spare remains, within the
+          // same 4 ms allowance as submitFrame and only once per backup.
+          const catchUp = firefox && coveredUntil && covered && prepared && !extended &&
+            now - stamp >= 10 && now - lastSubmit >= 12 && now - lastSubmit <= 24 &&
+            now >= nextStamp - 4 && Math.abs(clock.refreshInterval() - interval) <= 0.3 &&
+            pending.length >= 2;
+          if (coveredUntil || !covered) cancelBackup();
+          extended = !!catchUp;
+          coveredUntil = catchUp ? nextStamp + interval / 2 : 0;
+          if (catchUp) submitFrame(nextStamp);
+          else if (covered) armBackup();
+          else submitFrame(stamp);
         }
       }
     } catch (error) { failure(error); }

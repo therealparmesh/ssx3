@@ -82,6 +82,18 @@ int main() {
     check(pending.size()==kSlots,"Repeated dispatch duplicated pending requests");
     while(!pending.empty())run_one();
     for(unsigned i=0;i<kSlots;i++)check(find_slot(100+i)&&find_slot(100+i)->state.load()==kReady,"Dispatch lost or retagged a reserved slot");
+    reset_cache();
+    advance(100);read_ahead(100);
+    check(pending.empty(),"A random seek should not speculate");
+    for(unsigned i=1;i<=kReadAhead+2;++i){
+        advance(100+i);
+        read_ahead(100+i);
+        const auto limit=100+i+std::min<std::uint64_t>(i,kReadAhead);
+        check(find_slot(limit)&&!find_slot(limit+1),"Read-ahead window must grow one chunk at a time and stop at its cap");
+        while(!pending.empty())run_one();
+    }
+    advance(500);read_ahead(500);
+    check(pending.empty(),"A new run must discard the previous read-ahead depth");
     reset_cache();const auto before=started;fail_always=true;bool stopped=false;
     try{read_disc(400ull*kChunk,&byte,1);}catch(const std::runtime_error &e){stopped=std::string(e.what()).find("Could not read the game disc")!=std::string::npos;}
     check(stopped&&started-before==4&&pending.empty(),"Terminal failure must stop after four attempts");

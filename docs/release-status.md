@@ -35,6 +35,47 @@ all 157 retained files matched their input checksums. Game data and generated
 game binaries stay private. The site retains authentication and its
 non-affiliation notice; that notice does not grant rights to game assets.
 
+## Late callbacks and asset requests on December 15
+
+A Firefox display callback for an already submitted image arrived 14.24 ms
+late. The next image was ready, but the timer ran 25.40 ms after the last
+submission. A regression test replays this sequence. The presenter can now
+use that callback for the next nominal tick when a spare remains and the
+deadline is within 4 ms. The following callback cannot repeat the draw.
+A separate mapped upload experiment still exceeded 25 ms three times and
+was discarded.
+
+The cache now adds one speculative 256 KiB chunk per consecutive read,
+up to the same 16-chunk cap. The previous policy added two. The following
+tests kept the same two CPU threads, 90-second Snow Jam route and 25 ms
+limit. Request counts include startup and are totals through the end of
+the measurement window. The previous runs are in the next section.
+
+| Browser | Submissions/s | p99 gap | Max gap | Over 25 ms | Requests before / after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Chromium fresh profile | 59.957 | 19.70 ms | 36.75 ms | 4 | 353 / 294 |
+| Chromium returning profile | 59.997 | 19.89 ms | 25.61 ms | 1 | 353 / 300 |
+| Firefox fresh profile | 59.978 | 20.32 ms | 34.54 ms | 3 | 339 / 297 |
+
+All three runs had zero worklet underruns, frame replacements and read
+failures. Firefox loopback matched 4,320,256 stereo frames. Chromium audio
+was checked at the worklet. Three of the fresh Chromium gaps occurred
+between 24.87 and 24.95 seconds with at most one image queued at the last
+observed refresh. The returning Chromium gap included 3.27 ms inside GPU
+submission after the callback arrived at 22.30 ms. These runs show lower
+transfer volume and no consistent improvement in worst-case presentation.
+
+In separate 40-second Firefox runs with 40 ms added to each new asset
+request from race launch, the previous build fetched 327 chunks and had
+four gaps over 25 ms. The current build fetched 269 chunks and had three
+such gaps, reaching 32.68 ms. Both had zero worklet underruns. The earlier
+loopback offset shifted by 512 samples. The current capture matched all
+1,920,000 stereo frames. Both runs reached Snow Jam. Trials that applied
+the delay during menu navigation missed the race and were excluded.
+
+Each browser passed 15 pixel checks and 31 simulated controller checks.
+The two-thread timing requirement remains unmet.
+
 ## Graphics wakeups and late refreshes on December 15
 
 Chromium split presentation now wakes a sleeping renderer on each 256 KiB

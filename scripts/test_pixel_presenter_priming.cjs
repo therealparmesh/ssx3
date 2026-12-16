@@ -191,6 +191,26 @@ async function exercise(firefox, hasScheduler=false){
   tick();prepare();tick();prepare();
   assert.equal(shown,shifted+5);
 
+  // Firefox delivered an already covered tick 14.24 ms late. Its next
+  // backup task did not run until 25.40 ms after the previous submission.
+  if(firefox) {
+   const prior=shown;
+   for(let i=1;i<=3;i++)await publish(prior+i);
+   tick();prepare();
+   const firstTick=stamp;
+   await publish(prior+4);
+   stamp=firstTick+18.30;prepare();prepare();
+   assert.equal(shown,prior+2);
+   const lastDraw=stamp;
+   stamp=lastDraw+12.60;raf(lastDraw-1.64);
+   assert.equal(shown,prior+3,'Use a very late covered callback to service the next prepared frame');
+   stamp=lastDraw+15.04;raf(stamp);prepare();
+   assert.equal(shown,prior+3,'The following real refresh must not release another frame');
+   tick();prepare();
+   assert.equal(shown,prior+4);
+   assert.equal(producer.free.length,3);
+  }
+
   // Snow Jam skipped two callbacks in a 50 ms display interval. Permit
   // the second draw only when both released slots have been refilled.
   for(const scenario of ['partial','full','expired']){

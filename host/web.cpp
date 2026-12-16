@@ -436,7 +436,9 @@ void advance(std::uint64_t index) {
 
 void read_ahead(std::uint64_t index, const Slot *keep = nullptr,
                 std::uint64_t keep_first = 1, std::uint64_t keep_last = 0) {
-    for (std::uint64_t k = 1; k <= std::min(g_run * 2, kReadAhead); ++k)
+    // Grow the speculative window by one chunk per consecutive read. Short
+    // runs should not fetch twice as much data ahead as they have used.
+    for (std::uint64_t k = 1; k <= std::min(g_run, kReadAhead); ++k)
         want(index + k, keep, keep_first, keep_last);
 }
 
