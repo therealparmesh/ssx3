@@ -215,6 +215,7 @@ if (self.name !== 'em-pthread')
       arguments: config.arguments,
       discUrl: config.discUrl,
       discSize: config.discSize,
+      discCacheSlots: mobileWebKit ? 64 : 256,
       stateUrl: config.stateUrl,
       fastBoot: config.fastBoot,
       fullEffects: config.fullEffects,

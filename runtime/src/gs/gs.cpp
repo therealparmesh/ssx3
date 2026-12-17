@@ -17,6 +17,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#ifdef __wasm_simd128__
+#include <wasm_simd128.h>
+#endif
 #include <vector>
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
@@ -1033,7 +1036,18 @@ static bool copy_field(const DisplayRegs *regs, std::vector<std::uint32_t> &rgba
         previous.resize(rgba.size());
     }
 #endif
-    for (std::size_t i = 0; i < rgba.size(); ++i) {
+    std::size_t i = 0;
+#ifdef __wasm_simd128__
+    const v128_t mask = wasm_i32x4_splat(static_cast<std::int32_t>(0xFEFEFEFEu));
+    for (; i + 4 <= rgba.size(); i += 4) {
+        const v128_t c = wasm_v128_load(rgba.data() + i);
+        const v128_t h = wasm_v128_load(history + i);
+        const v128_t avg = wasm_i32x4_add(wasm_v128_and(c, h), wasm_u32x4_shr(wasm_v128_and(wasm_v128_xor(c, h), mask), 1));
+        wasm_v128_store(rgba.data() + i, avg);
+        wasm_v128_store(previous.data() + i, c);
+    }
+#endif
+    for (; i < rgba.size(); ++i) {
         const std::uint32_t c = rgba[i];
         rgba[i] = (c & history[i]) + (((c ^ history[i]) & 0xFEFEFEFEu) >> 1);
         previous[i] = c;

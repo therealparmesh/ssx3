@@ -523,7 +523,7 @@ struct Batch {
     std::uint32_t fbp = 0, fbw = 0, fpsm = 0, zbp = 0, zpsm = 0;
     bool zte = false, zwrite = false;
     std::uint32_t texflushes = 0;
-    int rx1 = -2, ry1 = -2;
+    int rx0 = -2, ry0 = -2, rx1 = -2, ry1 = -2;
     Range fb_range, z_range;
 } g_batch;
 
@@ -897,13 +897,25 @@ bool rendered(const Range &r) {
 struct Decode {
     std::uint32_t setup, offset, words;
 };
+struct CachedDecode {
+    std::uint32_t key[9];
+    std::uint32_t offset;
+    Range range;
+};
 std::vector<Decode> g_decodes;
+std::vector<CachedDecode> g_decoded_cache;
+
+void invalidate_decoded_range(const Range &r) {
+    if (g_decoded_cache.empty() || r.lo >= r.hi) return;
+    std::erase_if(g_decoded_cache, [&](const CachedDecode &c) { return c.range.overlaps(r.lo, r.hi); });
+}
 
 bool plan_decodes(std::uint32_t prims) {
     Batch &b = g_batch;
     g_decodes.clear();
     if (!g_decode || prims <= kDecodePrims) return false;
     bool complete = true;
+    std::uint32_t reused = 0;
     const std::uint32_t setups = static_cast<std::uint32_t>(b.setups.size() / kSetupWords);
     static const int kKey[] = {12, 13, 14, 15, 16, 17, 20, 22};
     for (std::uint32_t i = 0; i < setups; ++i) {
@@ -920,31 +932,37 @@ bool plan_decodes(std::uint32_t prims) {
             complete = false;
             continue;
         }
+        std::uint32_t key[9];
+        key[0] = w[0] & 32768u;
+        for (int j = 0; j < 8; ++j) key[j + 1] = w[kKey[j]];
         bool shared = false;
-        for (const Decode &d : g_decodes) {
-            const std::uint32_t *o = b.setups.data() + d.setup * kSetupWords;
-            bool same = (o[0] & 32768u) == (w[0] & 32768u);
-            for (int k : kKey) same = same && o[k] == w[k];
-            if (same) {
-                w[24] = d.offset;
+        for (const CachedDecode &c : g_decoded_cache) {
+            if (std::memcmp(c.key, key, sizeof key) == 0) {
+                w[24] = c.offset;
+                ++reused;
                 shared = true;
                 break;
             }
         }
         if (shared) continue;
         const std::uint32_t words = 1u << (tw + th);
-        if (g_decoded_used + words > kDecodedWords ||
-            (g_scale > 1 && rendered(pages(w[12], w[13], w[14], 0, 0, (1 << tw) - 1, (1 << th) - 1)))) {
+        const Range tex_range = pages(w[12], w[13], w[14], 0, 0, (1 << tw) - 1, (1 << th) - 1);
+        if (g_decoded_used + words > kDecodedWords || (g_scale > 1 && rendered(tex_range))) {
             complete = false;
             continue;
         }
         w[24] = g_decoded_used;
         g_decodes.push_back({i, g_decoded_used, words});
+        CachedDecode entry{};
+        std::memcpy(entry.key, key, sizeof key);
+        entry.offset = g_decoded_used;
+        entry.range = tex_range;
+        g_decoded_cache.push_back(entry);
         g_decoded_used += words;
     }
     // A single direct sample requires the general pipeline for the whole
     // batch. Splitting it could change primitive order or feedback reads.
-    return complete && !g_decodes.empty();
+    return complete && (!g_decodes.empty() || reused > 0);
 }
 
 std::uint32_t snapshot_batch(std::uint32_t prims, const Range &fb, const Range &z, std::uint32_t &lo, std::uint32_t &hi) {
@@ -1076,7 +1094,11 @@ void flush_batch() {
     note_raster(prims, grid.tiles, grid.entries, snapshot);
     g_commands.push_back({decoded ? kDecodedRaster : kRaster, grid.width, grid.height, param});
     mark_rendered(fb);
-    if (b.zwrite) mark_rendered(z);
+    invalidate_decoded_range(fb);
+    if (b.zwrite) {
+        mark_rendered(z);
+        invalidate_decoded_range(z);
+    }
 #ifdef __EMSCRIPTEN__
     if (recovery.enabled) {
         recovery.dirty.add(fb.lo, fb.hi);
@@ -1094,11 +1116,13 @@ void flush_batch() {
 
 void batch_ranges() {
     Batch &b = g_batch;
-    if (b.rx1 == b.maxx && b.ry1 == b.maxy) return;
+    if (b.rx0 == b.minx && b.ry0 == b.miny && b.rx1 == b.maxx && b.ry1 == b.maxy) return;
+    b.rx0 = b.minx;
+    b.ry0 = b.miny;
     b.rx1 = b.maxx;
     b.ry1 = b.maxy;
-    b.fb_range = region(b.fbp, b.fbw, b.fpsm, b.maxx, b.maxy);
-    b.z_range = region(b.zbp, b.fbw, b.zpsm, b.maxx, b.maxy);
+    b.fb_range = pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy);
+    b.z_range = pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy);
 }
 
 bool batch_conflict(const Range &r, bool clut) {
@@ -1136,10 +1160,12 @@ void emit_pre() {
                 total += g_pre[k].rec[7];
             }
         }
-        if (clut)
+        if (clut) {
             g_commands.push_back({kLoadClut, 1, 1, push_params({offset, count})});
-        else
+        } else {
             dispatch_linear(kUpload, total, push_params({offset, count, total}));
+            for (std::size_t k = i; k < j; ++k) invalidate_decoded_range(g_pre[k].range);
+        }
         i = j;
     }
     g_pre.clear();
@@ -1187,7 +1213,8 @@ std::uint64_t queue_upload(const std::uint8_t *bytes, std::size_t size, std::uin
     const std::uint32_t rec[11] = {im.dbp, im.dbw, im.dpsm, im.dsax, im.dsay, im.rrw, im.done, pixels, offset, lead_bits, im.bpp | source};
     std::memcpy(op.rec, rec, sizeof rec);
     const std::uint32_t first = im.done / im.rrw, last = (im.done + pixels - 1) / im.rrw;
-    op.range = region(im.dbp, im.dbw, im.dpsm, static_cast<int>(im.dsax + im.rrw - 1), static_cast<int>(im.dsay + last));
+    op.range = pages(im.dbp, im.dbw, im.dpsm, static_cast<int>(im.dsax), static_cast<int>(im.dsay),
+                     static_cast<int>(im.dsax + im.rrw - 1), static_cast<int>(im.dsay + last));
     op.x0 = im.dsax;
     op.x1 = im.dsax + im.rrw - 1;
     op.y0 = im.dsay + first;
@@ -1384,6 +1411,7 @@ void profile_submit() {
     g_param_records.clear();
     g_arena.clear();
     g_decoded_used = 0;
+    g_decoded_cache.clear();
     g_clut_loads = 0;
 }
 
@@ -1603,6 +1631,7 @@ void submit(WGPUTextureView present_view = nullptr, WGPUBuffer copy_target = nul
     g_param_records.clear();
     g_arena.clear();
     g_decoded_used = 0;
+    g_decoded_cache.clear();
     g_clut_loads = 0;
 }
 
@@ -2176,7 +2205,8 @@ void draw(const State &st, const Vertex *v, int count) {
         b.zpsm = setup[6];
         b.zte = false;
         b.zwrite = false;
-        b.rx1 = -2;
+        b.rx0 = -2;
+    b.rx1 = -2;
     }
     b.zte = b.zte || zte;
     b.zwrite = b.zwrite || (zte && !(flags & 32u));
@@ -2248,17 +2278,14 @@ void local_copy(const State &s) {
     const std::uint64_t buf = s.bitbltbuf, pos = s.trxpos, reg = s.trxreg;
     const std::uint32_t w = static_cast<std::uint32_t>(reg) & 0xFFFu, h = static_cast<std::uint32_t>(reg >> 32) & 0xFFFu;
     if (!w || !h) return;
-    mark_rendered(pages(static_cast<std::uint32_t>(buf >> 32) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 48) & 0x3Fu,
-                        static_cast<std::uint32_t>(buf >> 56) & 0x3Fu, static_cast<int>(pos >> 32) & 0x7FF,
-                        static_cast<int>(pos >> 48) & 0x7FF, (static_cast<int>(pos >> 32) & 0x7FF) + static_cast<int>(w) - 1,
-                        (static_cast<int>(pos >> 48) & 0x7FF) + static_cast<int>(h) - 1));
+    const Range dst_pages = pages(static_cast<std::uint32_t>(buf >> 32) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 48) & 0x3Fu,
+                                  static_cast<std::uint32_t>(buf >> 56) & 0x3Fu, static_cast<int>(pos >> 32) & 0x7FF,
+                                  static_cast<int>(pos >> 48) & 0x7FF, (static_cast<int>(pos >> 32) & 0x7FF) + static_cast<int>(w) - 1,
+                                  (static_cast<int>(pos >> 48) & 0x7FF) + static_cast<int>(h) - 1);
+    mark_rendered(dst_pages);
+    invalidate_decoded_range(dst_pages);
 #ifdef __EMSCRIPTEN__
-    if (recovery.enabled) {
-        const auto dst = region(static_cast<std::uint32_t>(buf >> 32) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 48) & 0x3Fu,
-                                static_cast<std::uint32_t>(buf >> 56) & 0x3Fu, (static_cast<int>(pos >> 32) & 0x7FF) + w - 1,
-                                (static_cast<int>(pos >> 48) & 0x7FF) + h - 1);
-        recovery.dirty.add(dst.lo, dst.hi);
-    }
+    if (recovery.enabled) recovery.dirty.add(dst_pages.lo, dst_pages.hi);
 #endif
     const std::uint32_t read = push_params({static_cast<std::uint32_t>(buf) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 16) & 0x3Fu,
                                             static_cast<std::uint32_t>(buf >> 24) & 0x3Fu, static_cast<std::uint32_t>(pos) & 0x7FFu,
@@ -2625,6 +2652,8 @@ bool restore_device() {
     auto commands = std::move(g_commands);
     const auto serial = g_serial;
     const auto decoded = g_decoded_used, loads = g_clut_loads;
+    auto decoded_cache = std::move(g_decoded_cache);
+    g_decoded_cache.clear();
     for (const auto &rec : r.records) {
         if (!rec.commands) {
             auto *data = g_cache_copy.get() + rec.offset;
@@ -2646,6 +2675,7 @@ bool restore_device() {
     g_commands = std::move(commands);
     g_serial = serial;
     g_decoded_used = decoded;
+    g_decoded_cache = std::move(decoded_cache);
     g_clut_loads = loads;
     r.log = {};
     r.snapshot.reset();

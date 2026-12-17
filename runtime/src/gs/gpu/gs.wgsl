@@ -543,17 +543,9 @@ fn sample(s: Setup, uin: f32, vin: f32, k: u32) -> u32 {
 }
 
 fn blend4(c00: u32, c10: u32, c01: u32, c11: u32, fx: f32, fy: f32) -> u32 {
-    var out = 0u;
-    for (var ch = 0u; ch < 32u; ch = ch + 8u) {
-        let a = f32((c00 >> ch) & 0xFFu);
-        let b = f32((c10 >> ch) & 0xFFu);
-        let c = f32((c01 >> ch) & 0xFFu);
-        let d = f32((c11 >> ch) & 0xFFu);
-        let top = a + (b - a) * fx;
-        let bottom = c + (d - c) * fx;
-        out = out | (u32(clamp(top + (bottom - top) * fy + 0.5, 0.0, 255.0)) << ch);
-    }
-    return out;
+    let top = mix(unpack4x8unorm(c00), unpack4x8unorm(c10), fx);
+    let bottom = mix(unpack4x8unorm(c01), unpack4x8unorm(c11), fx);
+    return pack4x8unorm(mix(top, bottom, fy));
 }
 
 fn read_frame(s: Setup, l: Loc, k: u32) -> u32 {

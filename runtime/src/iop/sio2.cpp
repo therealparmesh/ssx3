@@ -78,7 +78,7 @@ Dma g_dma[2];
 void no_device() { g_stat |= 0xC000u | (0x10000u << (g_index & 15u)); }
 
 void controller(int port, std::size_t at, std::uint32_t out_size) {
-    const std::vector<std::uint8_t> in(g_in.begin(), g_in.end());
+    const auto &in = g_in;
     if (port > 1 || !g_pads[port].connected || in.empty() || in[0] != 0x01) {
         no_device();
         return;
@@ -240,7 +240,7 @@ void load_card() {
 
 void memory_card(std::size_t at, std::uint32_t out_size) {
     Card &c = g_card;
-    const std::vector<std::uint8_t> in(g_in.begin(), g_in.end());
+    const auto &in = g_in;
     if (!c.present || in.size() < 2 || in[0] != 0x81) {
         no_device();
         return;

@@ -82,12 +82,12 @@ inline std::uint32_t ld32(std::uint32_t a) {
 }
 
 inline std::uint64_t ld64(std::uint32_t a) {
-    if (auto *p = fast<std::uint8_t>(a)) return load<std::uint64_t>(p);
+    if (auto *p = fast<std::uint8_t, true>(a)) return load<std::uint64_t>(p);
     return slow_ld64(a);
 }
 
 inline void ld128(std::uint32_t a, Reg128 &out) {
-    if (auto *p = fast<std::uint8_t>(a)) {
+    if (auto *p = fast<std::uint8_t, true>(a)) {
         std::memcpy(&out, p, 16);
         return;
     }

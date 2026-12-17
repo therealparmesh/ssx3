@@ -41,6 +41,12 @@ std::uint32_t g_ctrl = 0, g_pcr = 0, g_sqwc = 0, g_rbsr = 0, g_rbor = 0, g_stadr
 constexpr std::uint32_t kBase[10] = {0x10008000u, 0x10009000u, 0x1000A000u, 0x1000B000u, 0x1000B400u,
                                      0x1000C000u, 0x1000C400u, 0x1000C800u, 0x1000D000u, 0x1000D400u};
 
+inline int channel_for(std::uint32_t a) {
+    if (a < 0x10008000u || a >= 0x1000D500u || (a & 0x300u)) return -1;
+    static constexpr std::int8_t kSlot[22] = {0, -1, -1, -1, 1, -1, -1, -1, 2, -1, -1, -1, 3, 4, -1, -1, 5, 6, 7, -1, 8, 9};
+    return kSlot[(a - 0x10008000u) >> 10];
+}
+
 std::uint64_t g_starts[10];
 bool g_mfifo_waiting = false;
 
@@ -71,7 +77,35 @@ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
     const std::size_t room =
         (address & 0x80000000u) ? kScratchpadSize - (address & (kScratchpadSize - 1)) : kRamSize - (address & (kRamSize - 16));
     const std::uint8_t *data = source(address);
-    if (bytes > room || ch == 9) {
+    if (ch == 9) {
+        std::uint32_t done = 0;
+        std::uint32_t sadr = g_ch[9].sadr & (kScratchpadSize - 1);
+        const bool from_spr = (address & 0x80000000u) != 0;
+        if (from_spr) {
+            buffer.resize(bytes);
+            for (std::uint32_t i = 0; i < qwc; ++i) std::memcpy(buffer.data() + i * 16, source(address + i * 16), 16);
+            while (done < qwc) {
+                const std::uint32_t take = std::min(qwc - done, (kScratchpadSize - sadr) >> 4);
+                std::memcpy(g_spr + sadr, buffer.data() + static_cast<std::size_t>(done) * 16, static_cast<std::size_t>(take) * 16);
+                sadr = (sadr + take * 16) & (kScratchpadSize - 1);
+                done += take;
+            }
+        } else {
+            std::uint32_t src_off = address & (kRamSize - 16);
+            while (done < qwc) {
+                const std::uint32_t src_room = (kRamSize - src_off) >> 4;
+                const std::uint32_t dst_room = (kScratchpadSize - sadr) >> 4;
+                const std::uint32_t take = std::min({qwc - done, src_room, dst_room});
+                std::memcpy(g_spr + sadr, g_ram + src_off, static_cast<std::size_t>(take) * 16);
+                src_off = (src_off + take * 16) & (kRamSize - 16);
+                sadr = (sadr + take * 16) & (kScratchpadSize - 1);
+                done += take;
+            }
+        }
+        g_ch[9].sadr = sadr;
+        return;
+    }
+    if (bytes > room) {
         buffer.resize(bytes);
         for (std::uint32_t i = 0; i < qwc; ++i) std::memcpy(buffer.data() + i * 16, source(address + i * 16), 16);
         data = buffer.data();
@@ -80,10 +114,6 @@ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
     case 0: vif::transfer(0, data, qwc); break;
     case 1: vif::transfer(1, data, qwc); break;
     case 2: gif::transfer(3, data, qwc); break;
-    case 9:
-        for (std::uint32_t i = 0; i < qwc; ++i) std::memcpy(g_spr + ((g_ch[9].sadr + i * 16) & (kScratchpadSize - 1)), data + i * 16, 16);
-        g_ch[9].sadr = (g_ch[9].sadr + qwc * 16) & (kScratchpadSize - 1);
-        break;
     default: std::fprintf(stderr, "[dma] channel %d data (%u qwords) not handled\n", ch, qwc); break;
     }
 }
@@ -121,12 +151,22 @@ void finish(int ch) {
 
 void spr_to_ram(Channel &c, std::uint32_t qwc) {
     const bool wrap = mfifo_vif1();
-    for (std::uint32_t i = 0; i < qwc; ++i) {
-        const std::uint32_t at = wrap ? ring(c.madr + i * 16) : c.madr + i * 16;
-        std::memcpy(target(at), g_spr + ((c.sadr + i * 16) & (kScratchpadSize - 1)), 16);
-        watch_span(at, 16, "dma:spr_to_ram");
+    std::uint32_t done = 0;
+    std::uint32_t sadr = c.sadr & (kScratchpadSize - 1);
+    while (done < qwc) {
+        const std::uint32_t at = wrap ? ring(c.madr + done * 16) : (c.madr + done * 16);
+        const std::uint32_t dst_off = at & (kRamSize - 16);
+        const std::uint32_t spr_room = (kScratchpadSize - sadr) >> 4;
+        const std::uint32_t ram_room = (kRamSize - dst_off) >> 4;
+        const std::uint32_t ring_room = wrap ? (((g_rbsr - (at & g_rbsr)) >> 4) + 1) : (qwc - done);
+        const std::uint32_t take = std::min({qwc - done, spr_room, ram_room, ring_room});
+        const std::size_t nbytes = static_cast<std::size_t>(take) * 16;
+        std::memcpy(g_ram + dst_off, g_spr + sadr, nbytes);
+        watch_span(at, static_cast<std::uint32_t>(nbytes), "dma:spr_to_ram");
+        sadr = (sadr + take * 16) & (kScratchpadSize - 1);
+        done += take;
     }
-    c.sadr = (c.sadr + qwc * 16) & (kScratchpadSize - 1);
+    c.sadr = sadr;
 }
 
 std::uint32_t spr_advance(std::uint32_t madr, std::uint32_t qwc) { return mfifo_vif1() ? ring(madr + qwc * 16) : madr + qwc * 16; }
@@ -425,8 +465,8 @@ std::uint32_t read(std::uint32_t a) {
     case 0x1000E060u: return g_stadr;
     default: break;
     }
-    for (int ch = 0; ch < 10; ++ch) {
-        if (a < kBase[ch] || a >= kBase[ch] + 0x100u) continue;
+    const int ch = channel_for(a);
+    if (ch >= 0) {
         const Channel &c = g_ch[ch];
         static const bool trace = kDiagnostics && std::getenv("PS2_TRACE_DMA") != nullptr;
         if (trace && ch == 4)
@@ -456,8 +496,8 @@ void write(std::uint32_t a, std::uint32_t v) {
     case 0x1000E060u: g_stadr = v; return;
     default: break;
     }
-    for (int ch = 0; ch < 10; ++ch) {
-        if (a < kBase[ch] || a >= kBase[ch] + 0x100u) continue;
+    const int ch = channel_for(a);
+    if (ch >= 0) {
         Channel &c = g_ch[ch];
         switch (a - kBase[ch]) {
         case 0x00: {
@@ -478,7 +518,6 @@ void write(std::uint32_t a, std::uint32_t v) {
         case 0x80: c.sadr = v & (kScratchpadSize - 16); break;
         default: break;
         }
-        return;
     }
 }
 

@@ -5,6 +5,9 @@
 #include <bit>
 #include <cstdint>
 #include <limits>
+#ifdef __wasm_simd128__
+#include <wasm_simd128.h>
+#endif
 
 namespace ps2::mmi {
 
@@ -35,6 +38,49 @@ template <typename T> inline T sat_sub(T a, T b) {
         d = r; \
     }
 
+#ifdef __wasm_simd128__
+#define PS2_SIMD_BIN(name, op) \
+    inline void name(Reg128 &d, const Reg128 &s, const Reg128 &t) { \
+        wasm_v128_store(&d, op(wasm_v128_load(&s), wasm_v128_load(&t))); \
+    }
+
+PS2_SIMD_BIN(paddw, wasm_i32x4_add)
+PS2_SIMD_BIN(psubw, wasm_i32x4_sub)
+PS2_SIMD_BIN(paddh, wasm_i16x8_add)
+PS2_SIMD_BIN(psubh, wasm_i16x8_sub)
+PS2_SIMD_BIN(paddb, wasm_i8x16_add)
+PS2_SIMD_BIN(psubb, wasm_i8x16_sub)
+PS2_LANES(paddsw, sw, 4, sat_add(s.sw[i], t.sw[i]))
+PS2_LANES(psubsw, sw, 4, sat_sub(s.sw[i], t.sw[i]))
+PS2_SIMD_BIN(paddsh, wasm_i16x8_add_sat)
+PS2_SIMD_BIN(psubsh, wasm_i16x8_sub_sat)
+PS2_SIMD_BIN(paddsb, wasm_i8x16_add_sat)
+PS2_SIMD_BIN(psubsb, wasm_i8x16_sub_sat)
+PS2_LANES(padduw, w, 4, sat_add(s.w[i], t.w[i]))
+PS2_LANES(psubuw, w, 4, sat_sub(s.w[i], t.w[i]))
+PS2_SIMD_BIN(padduh, wasm_u16x8_add_sat)
+PS2_SIMD_BIN(psubuh, wasm_u16x8_sub_sat)
+PS2_SIMD_BIN(paddub, wasm_u8x16_add_sat)
+PS2_SIMD_BIN(psubub, wasm_u8x16_sub_sat)
+PS2_SIMD_BIN(pcgtw, wasm_i32x4_gt)
+PS2_SIMD_BIN(pcgth, wasm_i16x8_gt)
+PS2_SIMD_BIN(pcgtb, wasm_i8x16_gt)
+PS2_SIMD_BIN(pceqw, wasm_i32x4_eq)
+PS2_SIMD_BIN(pceqh, wasm_i16x8_eq)
+PS2_SIMD_BIN(pceqb, wasm_i8x16_eq)
+PS2_SIMD_BIN(pmaxw, wasm_i32x4_max)
+PS2_SIMD_BIN(pminw, wasm_i32x4_min)
+PS2_SIMD_BIN(pmaxh, wasm_i16x8_max)
+PS2_SIMD_BIN(pminh, wasm_i16x8_min)
+PS2_LANES(padsbh, h, 8, static_cast<std::uint16_t>(i < 4 ? s.h[i] - t.h[i] : s.h[i] + t.h[i]))
+PS2_SIMD_BIN(pand, wasm_v128_and)
+PS2_SIMD_BIN(por, wasm_v128_or)
+PS2_SIMD_BIN(pxor, wasm_v128_xor)
+inline void pnor(Reg128 &d, const Reg128 &s, const Reg128 &t) {
+    wasm_v128_store(&d, wasm_v128_not(wasm_v128_or(wasm_v128_load(&s), wasm_v128_load(&t))));
+}
+#undef PS2_SIMD_BIN
+#else
 PS2_LANES(paddw, w, 4, s.w[i] + t.w[i])
 PS2_LANES(psubw, w, 4, s.w[i] - t.w[i])
 PS2_LANES(paddh, h, 8, static_cast<std::uint16_t>(s.h[i] + t.h[i]))
@@ -68,6 +114,7 @@ PS2_LANES(pand, d, 2, s.d[i] & t.d[i])
 PS2_LANES(por, d, 2, s.d[i] | t.d[i])
 PS2_LANES(pxor, d, 2, s.d[i] ^ t.d[i])
 PS2_LANES(pnor, d, 2, ~(s.d[i] | t.d[i]))
+#endif
 PS2_LANES(pextlw, w, 4, (i & 1) ? s.w[i >> 1] : t.w[i >> 1])
 PS2_LANES(pextuw, w, 4, (i & 1) ? s.w[2 + (i >> 1)] : t.w[2 + (i >> 1)])
 PS2_LANES(pextlh, h, 8, (i & 1) ? s.h[i >> 1] : t.h[i >> 1])

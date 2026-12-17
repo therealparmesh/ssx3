@@ -132,9 +132,16 @@ async function startWorkerPlayer(runtimeUrl) {
   Module._ps2web_idle_ms = (which) => bridge.status(['eeIdleMs', 'renderIdleMs', 'vuIdleMs'][which]);
   Module._ps2web_vu_interpreted = () => bridge.status('vuInterpreted');
   Module._ps2web_audio_ring = () => audioRing;
+  let cachedAudioBuffer = null,
+    cachedAudioRingView = null;
   Module._ps2web_audio_queued_ms = () => {
     if (!audioRing || bridge.phase !== 'ready') return 0;
-    const ring = new Int32Array(bridge.heap().buffer, audioRing, 4);
+    const buffer = bridge.heap().buffer;
+    if (cachedAudioBuffer !== buffer) {
+      cachedAudioBuffer = buffer;
+      cachedAudioRingView = new Int32Array(buffer, audioRing, 4);
+    }
+    const ring = cachedAudioRingView;
     // Read the consumer first, matching the native observer. A preempted
     // page must not subtract a new read counter from an old write counter.
     const read = Atomics.load(ring, 1),

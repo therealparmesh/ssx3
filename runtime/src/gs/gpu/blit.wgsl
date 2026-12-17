@@ -26,33 +26,44 @@ fn vs(@builtin(vertex_index) i: u32) -> VertexOut {
     return o;
 }
 
-fn texel(base: u32, x: i32, y: i32) -> vec4<f32> {
-    let cx = u32(clamp(x, 0, i32(blit.width) - 1));
-    let cy = u32(clamp(y, 0, i32(blit.height) - 1));
-    return unpack4x8unorm(pixels[base + cy * blit.width + cx]);
+fn sample_at(base: u32, o00: u32, o10: u32, o01: u32, o11: u32, f: vec2<f32>) -> vec4<f32> {
+    let c00 = unpack4x8unorm(pixels[base + o00]);
+    if (f.x == 0.0 && f.y == 0.0) {
+        return c00;
+    }
+    let c10 = unpack4x8unorm(pixels[base + o10]);
+    let top = mix(c00, c10, f.x);
+    if (f.y == 0.0) {
+        return top;
+    }
+    let c01 = unpack4x8unorm(pixels[base + o01]);
+    let c11 = unpack4x8unorm(pixels[base + o11]);
+    return mix(top, mix(c01, c11, f.x), f.y);
 }
 
-fn sample(base: u32, uv: vec2<f32>) -> vec4<f32> {
+@fragment
+fn fs(in: VertexOut) -> @location(0) vec4<f32> {
     let size = vec2<f32>(f32(blit.width), f32(blit.height));
     let scale = max(floor(vec2<f32>(f32(blit.out_width), f32(blit.out_height)) / size), vec2<f32>(1.0));
-    let t = uv * size;
+    let t = in.uv * size;
     let d = fract(t) - 0.5;
     let region = 0.5 - 0.5 / scale;
     let p = floor(t) + (d - clamp(d, -region, region)) * scale;
     let origin = floor(p);
     let f = p - origin;
-    let x = i32(origin.x);
-    let y = i32(origin.y);
-    let top = mix(texel(base, x, y), texel(base, x + 1, y), f.x);
-    let bottom = mix(texel(base, x, y + 1), texel(base, x + 1, y + 1), f.x);
-    return mix(top, bottom, f.y);
-}
-
-@fragment
-fn fs(in: VertexOut) -> @location(0) vec4<f32> {
-    var c = sample(blit.current, in.uv);
+    let max_x = i32(blit.width) - 1;
+    let max_y = i32(blit.height) - 1;
+    let x0 = u32(clamp(i32(origin.x), 0, max_x));
+    let x1 = u32(clamp(i32(origin.x) + 1, 0, max_x));
+    let y0 = u32(clamp(i32(origin.y), 0, max_y)) * blit.width;
+    let y1 = u32(clamp(i32(origin.y) + 1, 0, max_y)) * blit.width;
+    let o00 = y0 + x0;
+    let o10 = y0 + x1;
+    let o01 = y1 + x0;
+    let o11 = y1 + x1;
+    var c = sample_at(blit.current, o00, o10, o01, o11, f);
     if (blit.blend != 0u) {
-        c = (c + sample(blit.previous, in.uv)) * 0.5;
+        c = (c + sample_at(blit.previous, o00, o10, o01, o11, f)) * 0.5;
     }
     return vec4<f32>(c.rgb, 1.0);
 }

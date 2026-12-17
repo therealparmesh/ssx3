@@ -575,7 +575,13 @@ bool run_command() {
         while (g_count) {
             std::uint8_t raw[384];
             const bool ok = atomic([&] {
-                for (std::uint8_t &v : raw) v = static_cast<std::uint8_t>(get(8));
+                if ((g_bit & 7u) == 0) {
+                    if (!have(384 * 8)) throw NeedData{};
+                    std::memcpy(raw, g_in.data() + (g_bit >> 3), 384);
+                    g_bit += 384 * 8;
+                } else {
+                    for (std::uint8_t &v : raw) v = static_cast<std::uint8_t>(get(8));
+                }
                 convert(raw, (cmd >> 27) & 1u);
             });
             if (!ok) return false;

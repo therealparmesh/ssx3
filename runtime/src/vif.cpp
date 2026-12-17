@@ -100,6 +100,23 @@ void unpack_fast(std::uint8_t *mem, std::uint32_t mask, std::uint32_t addr, std:
         }
     }
     const auto write = [&](std::uint32_t n, std::uint32_t dest) {
+#ifdef __wasm_simd128__
+        if constexpr (Bits == 16 && Components == 4) {
+            const v128_t vec = Usn ? wasm_u32x4_load16x4(bytes + static_cast<std::size_t>(n) * 8)
+                                   : wasm_i32x4_load16x4(bytes + static_cast<std::size_t>(n) * 8);
+            wasm_v128_store(mem + (dest & mask) * 16, vec);
+            return;
+        }
+        if constexpr (Bits == 8 && Components == 4) {
+            std::uint32_t packed;
+            std::memcpy(&packed, bytes + static_cast<std::size_t>(n) * 4, 4);
+            const v128_t b = wasm_i32x4_splat(static_cast<std::int32_t>(packed));
+            const v128_t vec = Usn ? wasm_u32x4_extend_low_u16x8(wasm_u16x8_extend_low_u8x16(b))
+                                   : wasm_i32x4_extend_low_i16x8(wasm_i16x8_extend_low_i8x16(b));
+            wasm_v128_store(mem + (dest & mask) * 16, vec);
+            return;
+        }
+#endif
         std::uint32_t value[4];
         if constexpr (Bits == 5) {
             std::uint16_t c;

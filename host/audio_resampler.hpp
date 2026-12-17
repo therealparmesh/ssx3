@@ -6,6 +6,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#ifdef __wasm_simd128__
+#include <wasm_simd128.h>
+#endif
 
 namespace ps2::audio {
 
@@ -57,12 +60,34 @@ class RateConverter {
                 float left = 0, right = 0;
                 const auto center = (latest_ + kHistory - distance) & (kHistory - 1);
                 const auto *window = history_.data() + ((center + kHistory - (kLookahead - 1)) & (kHistory - 1));
+                const float *c0 = coefficients[index].data();
+                const float *c1 = coefficients[index + 1].data();
+#ifdef __wasm_simd128__
+                const v128_t vmix = wasm_f32x4_splat(mix);
+                v128_t acc0 = wasm_f32x4_splat(0.0f);
+                v128_t acc1 = wasm_f32x4_splat(0.0f);
+                for (std::size_t tap = 0; tap < kTaps; tap += 4) {
+                    const v128_t a = wasm_v128_load(c0 + tap);
+                    const v128_t b = wasm_v128_load(c1 + tap);
+                    const v128_t w = wasm_f32x4_add(a, wasm_f32x4_mul(wasm_f32x4_sub(b, a), vmix));
+                    const v128_t s0 = wasm_v128_load(&window[tap][0]);
+                    const v128_t s1 = wasm_v128_load(&window[tap + 2][0]);
+                    const v128_t w01 = wasm_i32x4_shuffle(w, w, 0, 0, 1, 1);
+                    const v128_t w23 = wasm_i32x4_shuffle(w, w, 2, 2, 3, 3);
+                    acc0 = wasm_f32x4_add(acc0, wasm_f32x4_mul(s0, w01));
+                    acc1 = wasm_f32x4_add(acc1, wasm_f32x4_mul(s1, w23));
+                }
+                const v128_t sum = wasm_f32x4_add(acc0, acc1);
+                left = wasm_f32x4_extract_lane(sum, 0) + wasm_f32x4_extract_lane(sum, 2);
+                right = wasm_f32x4_extract_lane(sum, 1) + wasm_f32x4_extract_lane(sum, 3);
+#else
                 for (std::size_t tap = 0; tap < kTaps; ++tap) {
-                    const float a = coefficients[index][tap];
-                    const float weight = a + (coefficients[index + 1][tap] - a) * mix;
+                    const float a = c0[tap];
+                    const float weight = a + (c1[tap] - a) * mix;
                     left += window[tap][0] * weight;
                     right += window[tap][1] * weight;
                 }
+#endif
                 emit(left, right);
                 ahead_ -= step;
             }
@@ -160,10 +185,16 @@ class PeakLimiter {
         double end = std::min(required, next_required);
         if (end > gain_) end = std::min(end, gain_ + (1.0 - gain_) * pending_count_ / 480.0);
         minimum_gain_ = std::min({minimum_gain_, gain_, end});
-        for (std::size_t i = 0; i < pending_count_; ++i) {
-            const double gain = gain_ + (end - gain_) * (i + 1) / pending_count_;
-            emit(static_cast<float>(pending_[i][0] * gain), static_cast<float>(pending_[i][1] * gain));
-            if (gain < 1.0 - 1e-8) ++limited_frames_;
+        if (gain_ == 1.0 && end == 1.0) {
+            for (std::size_t i = 0; i < pending_count_; ++i) emit(pending_[i][0], pending_[i][1]);
+        } else {
+            const double inv_count = 1.0 / static_cast<double>(pending_count_);
+            const double step_gain = (end - gain_) * inv_count;
+            for (std::size_t i = 0; i < pending_count_; ++i) {
+                const double gain = gain_ + step_gain * static_cast<double>(i + 1);
+                emit(static_cast<float>(pending_[i][0] * gain), static_cast<float>(pending_[i][1] * gain));
+                if (gain < 1.0 - 1e-8) ++limited_frames_;
+            }
         }
         gain_ = end;
         pending_count_ = 0;

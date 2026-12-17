@@ -479,6 +479,17 @@ PS2_VU_INLINE v4u vitof(v4u x, int fraction) {
 
 PS2_VU_INLINE void flags(Vu0Regs &r, const Reg128 &v, unsigned dest) {
     std::uint32_t mac = 0;
+#ifdef __wasm_simd128__
+    static constexpr std::uint8_t kRev[16] = {0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15};
+    const v128_t x = wasm_v128_load(&v);
+    const v128_t exp_mask = wasm_i32x4_splat(0x7F800000);
+    const v128_t abs_mask = wasm_i32x4_splat(0x7FFFFFFF);
+    const v128_t zero = wasm_i32x4_splat(0);
+    const std::uint32_t z = kRev[wasm_i32x4_bitmask(wasm_i32x4_eq(wasm_v128_and(x, exp_mask), zero))] & dest;
+    const std::uint32_t s = kRev[wasm_i32x4_bitmask(x)] & dest;
+    const std::uint32_t o = kRev[wasm_i32x4_bitmask(wasm_i32x4_eq(wasm_v128_and(x, abs_mask), abs_mask))] & dest;
+    mac = z | (s << 4) | (o << 12);
+#else
     for (int i = 0; i < 4; ++i) {
         if (!(dest & (8u >> i))) continue;
         const std::uint32_t bit = 3u - static_cast<std::uint32_t>(i);
@@ -487,6 +498,7 @@ PS2_VU_INLINE void flags(Vu0Regs &r, const Reg128 &v, unsigned dest) {
         if (x & 0x80000000u) mac |= 1u << (bit + 4);
         if ((x & 0x7FFFFFFFu) == 0x7FFFFFFFu) mac |= 1u << (bit + 12);
     }
+#endif
     r.mac = mac;
     std::uint32_t status = r.status & 0xFF0u;
     if (mac & 0x000Fu) status |= 0x1u;

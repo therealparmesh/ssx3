@@ -1111,9 +1111,28 @@ function circleOf(el) {
   const r = el.getBoundingClientRect();
   return { x: r.left + r.width / 2, y: r.top + r.height / 2, r: r.width / 2 };
 }
+let cachedTouchRects = null;
+function touchButtonRects() {
+  if (!cachedTouchRects) {
+    cachedTouchRects = touchButtons.map(({ el, mask }) => ({ rect: el.getBoundingClientRect(), mask }));
+  }
+  return cachedTouchRects;
+}
+function hitTouchButton(x, y) {
+  const rects = touchButtonRects();
+  for (let i = 0; i < rects.length; ++i) {
+    const r = rects[i].rect;
+    if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return rects[i].mask;
+  }
+  return 0;
+}
+window.addEventListener('resize', () => { cachedTouchRects = null; });
+window.addEventListener('orientationchange', () => { cachedTouchRects = null; });
+let lastKnobTransform = '';
 function onTouch(e) {
   if (e.cancelable) e.preventDefault();
   if (e.type === 'touchcancel') { pausePlayer(); releaseInput(); return; }
+  if (e.type === 'touchstart') cachedTouchRects = null;
   seenTouches.clear();
   let buttons = 0, sx = 0, sy = 0, radius = 0, stick = false;
   for (const t of e.touches) {
@@ -1143,19 +1162,28 @@ function onTouch(e) {
       }
     } else {
       // Moving the stick also delivers every stationary button finger.
-      // Hit-test only a new or sliding finger, before any visual writes.
+      // Hit-test only a new or sliding finger; use cached button rects on move
+      // to avoid synchronous layout/hit-testing at 120-240 Hz.
       if (f.x !== t.clientX || f.y !== t.clientY) {
         f.x = t.clientX; f.y = t.clientY;
-        if (hit === undefined) hit = document.elementFromPoint(f.x, f.y);
-        const button = hit && hit.closest('[data-btn]');
-        f.mask = button && touchRoot.contains(button) ? Number(button.dataset.btn) : 0;
+        if (hit !== undefined) {
+          const button = hit && hit.closest('[data-btn]');
+          f.mask = button && touchRoot.contains(button) ? Number(button.dataset.btn) : 0;
+        } else {
+          f.mask = hitTouchButton(f.x, f.y);
+        }
       }
       buttons |= f.mask;
     }
   }
   for (const id of fingers.keys()) if (!seenTouches.has(id)) fingers.delete(id);
-  if (stick) knob.style.transform = 'translate(' + (sx * radius * 0.6) + 'px,' + (sy * radius * 0.6) + 'px)';
-  else if (touchPad.stick) knob.style.transform = '';
+  const nextTransform = stick
+    ? 'translate(' + Math.round(sx * radius * 0.6) + 'px,' + Math.round(sy * radius * 0.6) + 'px)'
+    : '';
+  if (nextTransform !== lastKnobTransform) {
+    lastKnobTransform = nextTransform;
+    knob.style.transform = nextTransform;
+  }
   const changed = touchPad.buttons ^ buttons;
   touchPad.buttons = buttons; touchPad.x = sx; touchPad.y = sy; touchPad.stick = stick;
   for (const { el, mask } of touchButtons) if (changed & mask) el.classList.toggle('on', !!(buttons & mask));
@@ -1348,9 +1376,10 @@ class Output extends AudioWorkletProcessor {
       const start = read & mask;
       const count = Math.min((write - read) >>> 0, this.capacity - start, left.length - i);
       const end = i + count;
+      const inv = 1 / 32768;
       for (let at = start * 2; i < end; ++i) {
-        lastLeft = samples[at++] / 32768;
-        lastRight = samples[at++] / 32768;
+        lastLeft = samples[at++] * inv;
+        lastRight = samples[at++] * inv;
         left[i] = lastLeft;
         right[i] = lastRight;
       }

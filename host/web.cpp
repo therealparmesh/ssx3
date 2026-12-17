@@ -57,7 +57,7 @@ EM_JS(void, ps2web_fetch, (const char *url, double offset, int size, void *out, 
                 ++stats.attempts;
                 const response = await fetch(target, {signal: controller.signal,
                     headers: {Range: 'bytes=' + offset + '-' + (offset + size - 1)}});
-                const range = new RegExp('^bytes ([0-9]+)-([0-9]+)/([0-9]+)$').exec(response.headers.get('Content-Range') || "");
+                const range = (Module._rangeRe ||= new RegExp('^bytes ([0-9]+)-([0-9]+)/([0-9]+)$')).exec(response.headers.get('Content-Range') || "");
                 if (response.status !== 206 || !range || Number(range[1]) !== offset ||
                     Number(range[2]) !== offset + size - 1 || Number(range[3]) <= offset + size - 1) {
                     retryable = response.status === 408 || response.status === 429 || response.status >= 500;
@@ -369,7 +369,13 @@ Slot g_slots[kSlots];
 std::atomic<std::uint64_t> g_disc_wait_count{0}, g_disc_wait_us{0}, g_disc_max_wait_us{0};
 std::atomic<std::uint32_t> g_disc_wait_active{0};
 std::atomic<double> g_disc_wait_started{0.0}, g_disc_wait_ended{0.0};
-std::uint64_t g_disc_size = 0, g_use_clock = 0, g_last_chunk = ~0ull, g_run = 0;
+std::uint64_t g_disc_size = 0, g_use_clock = 0, g_stream_clock = 0, g_last_chunk = ~0ull, g_run = 0;
+std::uint32_t g_active_slots = kSlots;
+struct ReadStream {
+    std::uint64_t last = ~0ull, run = 0, used = 0;
+};
+constexpr std::size_t kStreams = 4;
+ReadStream g_streams[kStreams]{};
 char *g_disc_url = nullptr;
 #ifdef PS2_DEVELOPER_TOOLS
 char *g_state_url = nullptr;
@@ -408,7 +414,8 @@ Slot *want(std::uint64_t index, const Slot *keep = nullptr, std::uint64_t keep_f
     if (index * kChunk >= g_disc_size) return nullptr;
     if (Slot *s = find_slot(index)) return s;
     Slot *victim = nullptr;
-    for (Slot &s : g_slots) {
+    for (std::uint32_t i = 0; i < g_active_slots; ++i) {
+        Slot &s = g_slots[i];
         if (&s == keep) continue;
         const std::uint32_t state = s.state.load(std::memory_order_acquire);
         if (state == kEmpty) {
@@ -432,15 +439,45 @@ Slot *want(std::uint64_t index, const Slot *keep = nullptr, std::uint64_t keep_f
 }
 
 void advance(std::uint64_t index) {
-    if (index <= g_last_chunk && g_last_chunk - index <= kReadAhead * 4) return;
-    g_run = index == g_last_chunk + 1 ? g_run + 1 : 0;
-    g_last_chunk = index;
+    if (g_last_chunk == ~0ull) {
+        for (ReadStream &s : g_streams) s = {};
+    } else if (g_streams[0].used == 0) {
+        g_streams[0] = {g_last_chunk, g_run, ++g_stream_clock};
+    }
+    for (ReadStream &s : g_streams) {
+        if (s.last != ~0ull && index <= s.last && s.last - index <= kReadAhead * 4) {
+            s.used = ++g_stream_clock;
+            g_last_chunk = s.last;
+            g_run = s.run;
+            return;
+        }
+    }
+    for (ReadStream &s : g_streams) {
+        if (s.last != ~0ull && index == s.last + 1) {
+            ++s.run;
+            s.last = index;
+            s.used = ++g_stream_clock;
+            g_last_chunk = s.last;
+            g_run = s.run;
+            return;
+        }
+    }
+    ReadStream *lru = &g_streams[0];
+    for (std::size_t i = 1; i < kStreams; ++i) {
+        if (g_streams[i].used < lru->used) lru = &g_streams[i];
+    }
+    lru->last = index;
+    lru->run = 0;
+    lru->used = ++g_stream_clock;
+    g_last_chunk = lru->last;
+    g_run = lru->run;
 }
 
 void read_ahead(std::uint64_t index, const Slot *keep = nullptr, std::uint64_t keep_first = 1, std::uint64_t keep_last = 0) {
     // Grow the speculative window by one chunk per consecutive read. Short
     // runs should not fetch twice as much data ahead as they have used.
-    for (std::uint64_t k = 1; k <= std::min(g_run, kReadAhead); ++k) want(index + k, keep, keep_first, keep_last);
+    const std::uint64_t limit = std::min(g_run, kReadAhead);
+    for (std::uint64_t k = 1; k <= limit; ++k) want(index + k, keep, keep_first, keep_last);
 }
 
 void fail(const char *reason) {
@@ -617,16 +654,16 @@ void push_audio(const std::int16_t *samples, std::size_t frames) {
         g_audio.write.store(write, std::memory_order_release);
         // Independent atomic counters are diagnostic samples, not a coherent
         // multi-field snapshot. They add no worker messages or worklet work.
-        g_audio_rate_stats[0].store(static_cast<double>(g_audio_source_frames));
-        g_audio_rate_stats[1].store(static_cast<double>(g_audio_output_frames));
-        g_audio_rate_stats[2].store(g_audio_ratio);
-        g_audio_rate_stats[3].store(g_audio_peak_deviation);
-        g_audio_rate_stats[4].store(static_cast<double>(g_audio_clipped_frames));
-        g_audio_rate_stats[5].store(static_cast<double>(g_audio_capacity_waits));
-        g_audio_rate_stats[6].store(g_audio_limiter.minimum_gain());
-        g_audio_rate_stats[7].store(g_audio_limiter.maximum_input_peak());
-        g_audio_rate_stats[8].store(static_cast<double>(g_audio_limiter.limited_frames()));
-        g_audio_rate_stats[9].store(target);
+        g_audio_rate_stats[0].store(static_cast<double>(g_audio_source_frames), std::memory_order_relaxed);
+        g_audio_rate_stats[1].store(static_cast<double>(g_audio_output_frames), std::memory_order_relaxed);
+        g_audio_rate_stats[2].store(g_audio_ratio, std::memory_order_relaxed);
+        g_audio_rate_stats[3].store(g_audio_peak_deviation, std::memory_order_relaxed);
+        g_audio_rate_stats[4].store(static_cast<double>(g_audio_clipped_frames), std::memory_order_relaxed);
+        g_audio_rate_stats[5].store(static_cast<double>(g_audio_capacity_waits), std::memory_order_relaxed);
+        g_audio_rate_stats[6].store(g_audio_limiter.minimum_gain(), std::memory_order_relaxed);
+        g_audio_rate_stats[7].store(g_audio_limiter.maximum_input_peak(), std::memory_order_relaxed);
+        g_audio_rate_stats[8].store(static_cast<double>(g_audio_limiter.limited_frames()), std::memory_order_relaxed);
+        g_audio_rate_stats[9].store(target, std::memory_order_relaxed);
         offset += count;
     }
 }
@@ -870,7 +907,7 @@ int main(int argc, char **argv) {
     if (!EM_ASM_INT({ return Module.noCard ? 1 : 0; })) {
         ps2::g_options.memcard_path = "/memcard/Mcd001.ps2";
         ps2::g_options.on_memcard_saved = [] {
-            MAIN_THREAD_EM_ASM({ if (Module.ps2CardSaved) Module.ps2CardSaved(); });
+            MAIN_THREAD_ASYNC_EM_ASM({ if (Module.ps2CardSaved) Module.ps2CardSaved(); });
         };
         ps2::g_options.on_memcard_save_failed = [] {
             MAIN_THREAD_ASYNC_EM_ASM({ if (Module.ps2CardSaveFailed) Module.ps2CardSaveFailed(); });
@@ -885,6 +922,9 @@ int main(int argc, char **argv) {
         fail("Hardware graphics could not start. Reload to try again.");
         return 1;
     }
+    const int requested_slots = EM_ASM_INT({ return Module.discCacheSlots | 0; });
+    if (requested_slots >= 16 && static_cast<std::uint32_t>(requested_slots) <= kSlots)
+        g_active_slots = static_cast<std::uint32_t>(requested_slots);
     const bool no_surface = EM_ASM_INT({ return Module.noSurface ? 1 : 0; });
     bool copy = EM_ASM_INT({ return Module.presentCopy ? 1 : 0; });
     bool surface = false;

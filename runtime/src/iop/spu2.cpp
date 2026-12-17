@@ -290,6 +290,14 @@ void render_effect(int core, const std::int32_t input[2], std::int16_t output[2]
         k.effect_input[ch][at] = clamp16(input[ch]);
         k.effect_output[ch][at] = 0;
     }
+    const bool writes = (k.attr & 0x80) != 0;
+    const bool irq_active = ((g_cores[0].attr & 0x40u) && !g_cores[0].irq) || ((g_cores[1].attr & 0x40u) && !g_cores[1].irq);
+    if (!writes && !irq_active && k.evol[0] == 0 && k.evol[1] == 0) {
+        if (k.effect_sample & 1u) k.effect_position = (k.effect_position + 1) % length;
+        output[0] = output[1] = 0;
+        ++k.effect_sample;
+        return;
+    }
     {
         const unsigned ch = k.effect_sample & 1;
         const auto address = [&](std::int32_t offset) {
@@ -318,7 +326,6 @@ void render_effect(int core, const std::int32_t input[2], std::int16_t output[2]
         };
         const auto offset = [&](unsigned index) { return static_cast<std::int32_t>(effect_address(k, 0x2E4 + index * 4) & kRamMask); };
         const auto *coef = k.effect_coefficients;
-        const bool writes = (k.attr & 0x80) != 0;
         if (writes) {
             // Read reflection inputs before writing either destination.
             std::int32_t reflected[4];
@@ -377,6 +384,8 @@ void tick() {
     static const bool count = kDiagnostics && std::getenv("PS2_SPU2_COUNT") != nullptr;
     static std::uint64_t ticks = 0, active = 0, phases[5] = {};
     for (int c = 0; c < 2; ++c) {
+        const std::uint32_t route_masks[4] = {register_pair(g_cores[c], 0x188), register_pair(g_cores[c], 0x190),
+                                              register_pair(g_cores[c], 0x18C), register_pair(g_cores[c], 0x194)};
         for (int i = 0; i < 24; ++i) {
             Voice &v = g_cores[c].voices[i];
             if (!v.key_on && v.phase == kOff) continue;
@@ -384,11 +393,9 @@ void tick() {
                 ++active;
                 ++phases[v.phase];
             }
-            unsigned routes = 0;
-            for (unsigned route = 0; route < 4; ++route) {
-                constexpr unsigned offsets[] = {0x188, 0x190, 0x18C, 0x194};
-                if (register_pair(g_cores[c], offsets[route]) & (1u << i)) routes |= 1u << route;
-            }
+            const std::uint32_t bit = 1u << i;
+            const unsigned routes = ((route_masks[0] & bit) ? 1u : 0u) | ((route_masks[1] & bit) ? 2u : 0u) |
+                                    ((route_masks[2] & bit) ? 4u : 0u) | ((route_masks[3] & bit) ? 8u : 0u);
             render_voice(v, dry[c], wet[c], routes, i == 1 ? rings[c][2] : i == 3 ? rings[c][3] : nullptr);
         }
         for (unsigned n = 0; n < kBatch; ++n) {
@@ -709,13 +716,19 @@ void dma(int core, std::uint32_t madr, std::uint32_t words, bool to_spu, int cha
     }
     const std::uint32_t halfwords = words * 2;
     if (to_spu) check_irq(k.tsa, halfwords);
-    for (std::uint32_t i = 0; i < halfwords; ++i) {
-        std::uint16_t *spu = &g_ram[(k.tsa + i) & kRamMask];
-        std::uint8_t *iop = ram_ptr(madr + i * 2);
+    std::uint32_t done = 0;
+    while (done < halfwords) {
+        const std::uint32_t spu_pos = (k.tsa + done) & kRamMask;
+        const std::uint32_t iop_addr = madr + done * 2;
+        const std::uint32_t iop_pos = iop_addr & 0x1FFFFFu;
+        const std::uint32_t spu_room = kRamWords - spu_pos;
+        const std::uint32_t iop_room = (0x200000u - iop_pos) >> 1;
+        const std::uint32_t take = std::min({halfwords - done, spu_room, iop_room ? iop_room : 1u});
         if (to_spu)
-            std::memcpy(spu, iop, 2);
+            std::memcpy(&g_ram[spu_pos], ram_ptr(iop_addr), static_cast<std::size_t>(take) * 2);
         else
-            std::memcpy(iop, spu, 2);
+            std::memcpy(ram_ptr(iop_addr), &g_ram[spu_pos], static_cast<std::size_t>(take) * 2);
+        done += take;
     }
     k.tsa = (k.tsa + halfwords) & kRamMask;
     if (channel >= 0)
