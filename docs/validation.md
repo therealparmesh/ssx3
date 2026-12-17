@@ -78,7 +78,11 @@ and exercises resizing, growth of shared storage, pause, resume and device loss.
 ```sh
 node scripts/test_pixel_presenter_browser.cjs firefox
 node scripts/test_pixel_presenter_browser.cjs chrome
+node scripts/test_pixel_presenter_browser.cjs chrome --prepare-texture
 ```
+
+The third run exercises the mobile texture upload path on Chromium. It checks pixel accuracy and
+device recovery. Testing frame timing on an iPhone still requires WebKit on the device.
 
 Use `SSX3_BROWSER_EXECUTABLE` for a different browser path or `SSX3_TEST_PRESENTER` to test a
 particular worker file. Use `SSX3_TEST_HEADLESS=1` for correctness checks only. The image comparison
@@ -108,7 +112,14 @@ for browser in firefox chrome; do
 done
 ```
 
-The 13 modes exercise ordered frames, staged uploads, scaling, device loss and read failures. The
+The 14 modes exercise ordered frames, staged uploads, scaling, device loss and read failures. The
+texture checks cover both fully decoded batches and batches that still need direct reads. One case
+samples beyond the decoded region between two draws that share a texture key. A negative control
+corrupts only the specialized raster shader to verify that the test exercises it. The alpha fixture
+checks all eight comparisons against values below, equal to and above the reference. For each of the
+four failure actions, later draws probe depth and destination alpha alongside RGB. The normal run
+compares raster and transfer addresses, shifts and masks across all 64 format codes and all 64
+buffer widths. It reads the shader from the checkout, so rebuild the fixture after edits. The
 ordering test also takes one completed image between display requests, checks its field mode and
 rejects a second take. Negative controls must detect incorrect shader behavior. Use
 `SSX3_GPU_TEST_PROFILE=1` to exercise the optional timestamp-query path. Allocation counts describe

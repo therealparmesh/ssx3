@@ -1115,25 +1115,25 @@ function onTouch(e) {
   if (e.cancelable) e.preventDefault();
   if (e.type === 'touchcancel') { pausePlayer(); releaseInput(); return; }
   seenTouches.clear();
-  let buttons = 0, sx = 0, sy = 0, stick = false;
+  let buttons = 0, sx = 0, sy = 0, radius = 0, stick = false;
   for (const t of e.touches) {
     seenTouches.add(t.identifier);
-    let f = fingers.get(t.identifier);
+    let f = fingers.get(t.identifier), hit;
     if (!f) {
-      const start = document.elementFromPoint(t.clientX, t.clientY);
-      const region = start && start.closest('[data-stick],[data-dpad]');
+      hit = document.elementFromPoint(t.clientX, t.clientY);
+      const region = hit && hit.closest('[data-stick],[data-dpad]');
       f = region ? { kind: region.hasAttribute('data-stick') ? 'stick' : 'dpad', el: region } : { kind: 'button' };
       fingers.set(t.identifier, f);
     }
     if (f.kind === 'stick') {
-      const c = circleOf(f.el);
+      const c = f.circle ||= circleOf(f.el);
       let dx = (t.clientX - c.x) / c.r, dy = (t.clientY - c.y) / c.r;
       const len = Math.hypot(dx, dy);
       if (len > 1) { dx /= len; dy /= len; }
       sx = dx; sy = dy; stick = true;
-      knob.style.transform = 'translate(' + (dx * c.r * 0.6) + 'px,' + (dy * c.r * 0.6) + 'px)';
+      radius = c.r;
     } else if (f.kind === 'dpad') {
-      const d = circleOf(f.el), ox = t.clientX - d.x, oy = t.clientY - d.y;
+      const d = f.circle ||= circleOf(f.el), ox = t.clientX - d.x, oy = t.clientY - d.y;
       if (Math.hypot(ox, oy) > d.r * 0.2) {
         const angle = Math.atan2(oy, ox) * 180 / Math.PI;
         if (angle > -67.5 && angle < 67.5) buttons |= 0x20;
@@ -1142,13 +1142,20 @@ function onTouch(e) {
         if (angle > -157.5 && angle < -22.5) buttons |= 0x10;
       }
     } else {
-      const over = document.elementFromPoint(t.clientX, t.clientY);
-      const button = over && over.closest('[data-btn]');
-      if (button && touchRoot.contains(button)) buttons |= Number(button.dataset.btn);
+      // Moving the stick also delivers every stationary button finger.
+      // Hit-test only a new or sliding finger, before any visual writes.
+      if (f.x !== t.clientX || f.y !== t.clientY) {
+        f.x = t.clientX; f.y = t.clientY;
+        if (hit === undefined) hit = document.elementFromPoint(f.x, f.y);
+        const button = hit && hit.closest('[data-btn]');
+        f.mask = button && touchRoot.contains(button) ? Number(button.dataset.btn) : 0;
+      }
+      buttons |= f.mask;
     }
   }
   for (const id of fingers.keys()) if (!seenTouches.has(id)) fingers.delete(id);
-  if (!stick) knob.style.transform = '';
+  if (stick) knob.style.transform = 'translate(' + (sx * radius * 0.6) + 'px,' + (sy * radius * 0.6) + 'px)';
+  else if (touchPad.stick) knob.style.transform = '';
   const changed = touchPad.buttons ^ buttons;
   touchPad.buttons = buttons; touchPad.x = sx; touchPad.y = sy; touchPad.stick = stick;
   for (const { el, mask } of touchButtons) if (changed & mask) el.classList.toggle('on', !!(buttons & mask));
@@ -1216,7 +1223,16 @@ controlsButton.addEventListener('click', () => {
   if (Module.running) canvas.focus();
 });
 
+function invalidateTouchGeometry() {
+  for (const finger of fingers.values()) {
+    finger.circle = null;
+    finger.x = finger.y = undefined;
+  }
+}
+window.addEventListener('scroll', invalidateTouchGeometry, { passive: true });
+window.visualViewport?.addEventListener('scroll', invalidateTouchGeometry, { passive: true });
 function fitCanvas() {
+  invalidateTouchGeometry();
   // The toolbar wraps on narrow phones and disappears in fullscreen. Keep
   // landscape controls above its actual edge instead of assuming one row.
   const toolbarHeight = document.getElementById('bar').getBoundingClientRect().height;

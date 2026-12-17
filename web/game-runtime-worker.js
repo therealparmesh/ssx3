@@ -162,26 +162,37 @@ if (self.name !== 'em-pthread')
       event.preventDefault();
       failure(event.reason);
     });
-    const chromium = /(?:Chrom(?:e|ium)|Edg)\//.test(self.navigator?.userAgent || '');
-    const firefoxPresenter = config.splitPresenter && /Firefox\//.test(self.navigator?.userAgent || '');
+    const agent = self.navigator?.userAgent || '';
+    const chromium = /(?:Chrom(?:e|ium)|Edg)\//.test(agent);
+    const firefoxPresenter = config.splitPresenter && /Firefox\//.test(agent);
+    // FxiOS and CriOS use the mobile WebKit path, independently of branding.
+    const mobileWebKit = config.splitPresenter && !chromium && /AppleWebKit\/.*\bMobile\//.test(agent);
     if (config.splitPresenter) {
       try {
         importScripts('./pixel-producer.js', './readback-progress.js');
         // Chromium progresses READ mappings without extra empty submissions.
         // Keep the polling workaround for engines that need it, including Firefox.
         if (!chromium) {
-          // Keep the normal 3 ms head start for Firefox compute work. When
-          // both queues run low, use the short first poll to unblock the
-          // render thread before another field of audio is consumed.
-          const firstPoll = () =>
-            ready && !Module.paused && producer.frames.length < 2 && Module.audioQueuedMs() < 40 ? 1 : 3;
-          readbackProgress = ps2ReadbackProgress.install(self, failure, firefoxPresenter ? firstPoll : 1);
+          // Poll promptly under audio pressure. With two images in hand
+          // WebKit can spend most of a refresh completing the map natively.
+          // A map that resolves early cancels the timer immediately.
+          const firstPoll = () => {
+            if (!ready || Module.paused) return 3;
+            if (producer.frames.length >= 2) return mobileWebKit && Module.audioQueuedMs() >= 40 ? 12 : 3;
+            return Module.audioQueuedMs() < 40 ? 1 : 3;
+          };
+          readbackProgress = ps2ReadbackProgress.install(
+            self,
+            failure,
+            firefoxPresenter || mobileWebKit ? firstPoll : 1
+          );
         }
         producer = ps2PixelProducer.create({
           canvas: config.canvas,
           port: config.presenterPort,
           primeFrames: 3,
           slotBytes: 4,
+          prepareTexture: mobileWebKit,
           url: assetUrl('pixel-presenter-worker.js'),
           lowPower: config.lowPower,
           onFailure: failure,
@@ -203,6 +214,7 @@ if (self.name !== 'em-pthread')
       mainScriptUrlOrBlob: config.runtimeUrl,
       deferPthreads: !!config.threadPorts,
       inlineVU: !!producer,
+      shareDisplay: mobileWebKit,
       locateFile: assetUrl,
       arguments: config.arguments,
       discUrl: config.discUrl,
@@ -215,9 +227,9 @@ if (self.name !== 'em-pthread')
       presentCopy: !!producer,
       bufferedSurface: !producer,
       prepareCopyFrames: !!producer,
-      // Chromium frequently drains the graphics queue mid-frame. Coalesce
-      // packet wakes there. Firefox rarely waits for individual packets.
-      batchRenderWakes: chromium && !!producer,
+      // Coalesce graphics packet wakes. Present, download and other
+      // synchronization commands still wake the consumer immediately.
+      batchRenderWakes: (chromium || mobileWebKit) && !!producer,
       yieldForBufferedFrames: true,
       stagedUploads: config.stagedUploads,
       print: (text) => host.event('log', text),
@@ -250,9 +262,10 @@ if (self.name !== 'em-pthread')
       onFrame() {},
       preRun: [
         () => {
-          // Amortize Firefox GPU process traffic across more commands.
+          // Amortize GPU process traffic across more commands.
           // The display copy still flushes the last partial batch each frame.
-          if (firefoxPresenter) ENV.PS2_GPU_SUBMIT_COMMANDS = '64';
+          if (mobileWebKit) ENV.PS2_GPU_SUBMIT_COMMANDS = '128';
+          else if (firefoxPresenter) ENV.PS2_GPU_SUBMIT_COMMANDS = '64';
           // Match the pool supplied by the client. A single helper owns both
           // EE and VU1, avoiding a second DMA stream and a separate 16 MiB ring.
           if (producer) ENV.PS2_NO_VU_THREAD = '1';

@@ -26,6 +26,8 @@ async function exercise(
     delay;
   const snapshots = [];
   const firefoxPresenter = splitPresenter && /Firefox\//.test(userAgent);
+  const iphone = splitPresenter && /iPhone/.test(userAgent);
+  const adaptive = firefoxPresenter || iphone;
   const scope = {
     navigator: userAgent === undefined ? undefined : { userAgent },
     ENV: {},
@@ -86,6 +88,7 @@ async function exercise(
     },
     ps2PixelProducer: {
       create(options) {
+        assert.equal(options.prepareTexture, iphone);
         producerUrl = String(options.url);
         if (failProducer) throw new Error('Controlled presenter failure');
         return { frames: [], close() {}, pause() {} };
@@ -128,11 +131,7 @@ async function exercise(
   });
   assert.equal(installs, expected, `Incorrect polling setup for ${userAgent}`);
   if (expected)
-    assert.equal(
-      firefoxPresenter ? firstPoll() : firstPoll,
-      firefoxPresenter ? 3 : 1,
-      'Unexpected GPU polling delay'
-    );
+    assert.equal(adaptive ? firstPoll() : firstPoll, adaptive ? 3 : 1, 'Unexpected GPU polling delay');
   if (failProducer) {
     assert.equal(scope.Module.failed, true);
     assert.equal(fatals, 1);
@@ -146,16 +145,20 @@ async function exercise(
           'https://example.test/releases/player/'
         ).href
       );
-    assert.equal(scope.Module.batchRenderWakes, splitPresenter && /Chrom(?:e|ium)\//.test(userAgent));
+    assert.equal(
+      scope.Module.batchRenderWakes,
+      iphone || (splitPresenter && /Chrom(?:e|ium)\//.test(userAgent))
+    );
     assert(imported);
     scope.Module.preRun[0]();
     assert.equal(
       scope.ENV.PS2_GPU_SUBMIT_COMMANDS,
-      firefoxPresenter ? '64' : undefined,
-      'Only Firefox split presentation should use larger command batches'
+      iphone ? '128' : firefoxPresenter ? '64' : undefined,
+      'Unexpected split graphics command batch'
     );
     assert.equal(fatals, 0);
     assert.equal(scope.Module.inlineVU, splitPresenter);
+    assert.equal(scope.Module.shareDisplay, iphone);
     assert.equal(scope.ENV.PS2_NO_VU_THREAD, splitPresenter ? '1' : undefined);
     assert.equal(scope.PThread.unusedWorkers.length, threadPorts?.length ?? 0);
     if (threadPorts) {
@@ -225,14 +228,17 @@ async function exercise(
       ])
         scope.Module['_ps2web_' + name] = () => 0;
       await scope.Module.onRuntimeInitialized();
-      if (firefoxPresenter) {
+      if (adaptive) {
         const frames = scope.Module.blitFrames;
         scope.Module._ps2web_audio_queued_ms = () => 40;
         assert.equal(firstPoll(), 3);
         scope.Module._ps2web_audio_queued_ms = () => 39;
         assert.equal(firstPoll(), 1);
         frames.push(1, 2);
-        assert.equal(firstPoll(), 3);
+        assert.equal(firstPoll(), 3, 'Low audio must not defer polling behind queued images');
+        scope.Module._ps2web_audio_queued_ms = () => 40;
+        assert.equal(firstPoll(), iphone ? 12 : 3);
+        scope.Module._ps2web_audio_queued_ms = () => 39;
         frames.pop();
         assert.equal(firstPoll(), 1);
         scope.Module.paused = true;
@@ -293,7 +299,9 @@ async function exercise(
     ['Mozilla/5.0 Chromium/156.0', 0],
     ['Mozilla/5.0 Chrome/156.0 Edg/156.0', 0],
     ['Mozilla/5.0 (Linux; Android 16) Chrome/156.0 Mobile Safari/537.36', 0],
-    ['Mozilla/5.0 (iPhone) CriOS/156.0 Mobile Safari/604.1', 1],
+    ['Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 CriOS/156.0 Mobile/15E148 Safari/604.1', 1],
+    ['Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 FxiOS/156.0 Mobile/15E148 Safari/605.1', 1],
+    ['Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 Version/26.0 Mobile/15E148 Safari/605.1', 1],
     ['Mozilla/5.0 Version/26.0 Safari/605.1', 1],
     ['', 1],
     [undefined, 1],
@@ -312,7 +320,7 @@ async function exercise(
   await exercise('Chrome/156.0', true, 0, false, mapped);
   await exercise('Firefox/159.0', true, 1, false, mapped);
   console.log(
-    'PASS: 23 worker cases including status polling and pause acknowledgement; mapped/legacy presenter URLs, Chromium uncached Wasm streaming, MIME fallback and HTTP failures, Firefox/WebKit preservation, direct path and partial-startup cleanup'
+    'PASS: 27 worker cases including status polling and pause acknowledgement; mapped/legacy presenter URLs, Chromium uncached Wasm streaming, MIME fallback and HTTP failures, Firefox/WebKit preservation, direct path and partial-startup cleanup'
   );
 })().catch((error) => {
   console.error(error);

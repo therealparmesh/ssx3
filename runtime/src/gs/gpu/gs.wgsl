@@ -12,6 +12,7 @@ struct Params {
 @group(0) @binding(7) var<storage, read_write> decoded: array<u32>;
 
 override SCALE: u32 = 1u;
+override DECODED_ONLY: bool = false;
 
 const PSMCT32: u32 = 0x00u;
 const PSMCT24: u32 = 0x01u;
@@ -130,80 +131,27 @@ struct Fmt {
     mask: u32,
 }
 
+// One descriptor per six-bit GS format. Bits 0..15 are the address fields
+// decoded by addr(), 16..23 select a swizzle table in 2048-word units,
+// and 24..31 give the right shift for the texel mask. Unknown formats
+// follow the same 32-bit layout as locate(). Each row covers eight codes.
+const RGBA32 = 0x00000056u;
+const formats = array<u32, 64>(
+    RGBA32, 0x08000056u, 0x10020266u, RGBA32, RGBA32, RGBA32, RGBA32, RGBA32,
+    RGBA32, RGBA32, 0x10040266u, RGBA32, RGBA32, RGBA32, RGBA32, RGBA32,
+    RGBA32, RGBA32, RGBA32, 0x180a0367u, 0x1c0e0777u, RGBA32, RGBA32, RGBA32,
+    RGBA32, RGBA32, RGBA32, 0x1800c056u, RGBA32, RGBA32, RGBA32, RGBA32,
+    RGBA32, RGBA32, RGBA32, RGBA32, 0x1c00c056u, RGBA32, RGBA32, RGBA32,
+    RGBA32, RGBA32, RGBA32, RGBA32, 0x1c00e056u, RGBA32, RGBA32, RGBA32,
+    0x00010056u, 0x08010056u, 0x10060266u, RGBA32, RGBA32, RGBA32, RGBA32, RGBA32,
+    RGBA32, RGBA32, 0x10080266u, RGBA32, RGBA32, RGBA32, RGBA32, RGBA32,
+);
+
 fn fmt_of(psm: u32, bp: u32, bw: u32) -> Fmt {
-    var pws = 6u;
-    var phs = 5u;
-    var table = T_OFF32;
-    var amask = 0u;
-    var nbit = 0u;
-    var fixed = 0u;
-    var mask = 0xFFFFFFFFu;
-    switch psm {
-        case 0x30u {
-            table = T_OFFZ32;
-        }
-        case 0x31u {
-            table = T_OFFZ32;
-            mask = 0xFFFFFFu;
-        }
-        case 0x01u {
-            mask = 0xFFFFFFu;
-        }
-        case 0x02u {
-            phs = 6u;
-            table = T_OFF16;
-            amask = 2u;
-            mask = 0xFFFFu;
-        }
-        case 0x0Au {
-            phs = 6u;
-            table = T_OFF16S;
-            amask = 2u;
-            mask = 0xFFFFu;
-        }
-        case 0x32u {
-            phs = 6u;
-            table = T_OFFZ16;
-            amask = 2u;
-            mask = 0xFFFFu;
-        }
-        case 0x3Au {
-            phs = 6u;
-            table = T_OFFZ16S;
-            amask = 2u;
-            mask = 0xFFFFu;
-        }
-        case 0x13u {
-            pws = 7u;
-            phs = 6u;
-            table = T_OFF8;
-            amask = 3u;
-            mask = 0xFFu;
-        }
-        case 0x14u {
-            pws = 7u;
-            phs = 7u;
-            table = T_OFF4;
-            amask = 3u;
-            nbit = 1u;
-            mask = 0xFu;
-        }
-        case 0x1Bu {
-            fixed = 24u;
-            mask = 0xFFu;
-        }
-        case 0x24u {
-            fixed = 24u;
-            mask = 0xFu;
-        }
-        case 0x2Cu {
-            fixed = 28u;
-            mask = 0xFu;
-        }
-        default {
-        }
-    }
-    return Fmt(bp * 256u, max(1u, (bw * 64u) >> pws), table, pws | (phs << 4u) | (amask << 8u) | (nbit << 10u) | (fixed << 11u), mask);
+    let v = formats[psm & 63u];
+    let per_row = max(1u, (bw * 64u) >> (v & 15u));
+    let table = ((v >> 16u) & 255u) << 11u;
+    return Fmt(bp * 256u, per_row, table, v & 65535u, 0xffffffffu >> (v >> 24u));
 }
 
 fn addr(f: Fmt, x: u32, y: u32) -> Loc {
@@ -408,19 +356,11 @@ fn display(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 struct Setup {
     flags: u32,
-    fbp: u32,
-    fbw: u32,
     fpsm: u32,
     fbmsk: u32,
-    zbp: u32,
-    zpsm: u32,
     modes: u32,
     aref: u32,
     fix: u32,
-    scax0: i32,
-    scax1: i32,
-    scay0: i32,
-    scay1: i32,
     tbp: u32,
     tbw: u32,
     tpsm: u32,
@@ -439,8 +379,6 @@ struct Setup {
     zmax: u32,
     dec: u32,
     tf: Fmt,
-    ff: Fmt,
-    zf: Fmt,
 }
 
 const F_IIP: u32 = 1u;
@@ -463,19 +401,11 @@ const F_AEM: u32 = 32768u;
 fn load_setup(at: u32) -> Setup {
     var s: Setup;
     s.flags = data[at];
-    s.fbp = data[at + 1u];
-    s.fbw = data[at + 2u];
     s.fpsm = data[at + 3u];
     s.fbmsk = data[at + 4u];
-    s.zbp = data[at + 5u];
-    s.zpsm = data[at + 6u];
     s.modes = data[at + 7u];
     s.aref = data[at + 8u];
     s.fix = data[at + 9u];
-    s.scax0 = i32(data[at + 10u] & 0xFFFFu);
-    s.scax1 = i32(data[at + 10u] >> 16u);
-    s.scay0 = i32(data[at + 11u] & 0xFFFFu);
-    s.scay1 = i32(data[at + 11u] >> 16u);
     s.tbp = data[at + 12u];
     s.tbw = data[at + 13u];
     s.tpsm = data[at + 14u];
@@ -494,8 +424,6 @@ fn load_setup(at: u32) -> Setup {
     s.zmax = data[at + 23u];
     s.dec = data[at + 24u];
     s.tf = fmt_of(s.tpsm, s.tbp, s.tbw);
-    s.ff = fmt_of(s.fpsm, s.fbp, s.fbw);
-    s.zf = fmt_of(s.zpsm, s.zbp, s.fbw);
     return s;
 }
 
@@ -562,7 +490,7 @@ fn load_texel(l: Loc, k: u32) -> u32 {
 fn fetch(s: Setup, xi: i32, yi: i32, k: u32) -> u32 {
     let x = texel_x(s, xi);
     let y = texel_y(s, yi);
-    if (s.dec != 0xFFFFFFFFu) {
+    if (DECODED_ONLY || s.dec != 0xFFFFFFFFu) {
         return decoded[s.dec + (y << s.tw) + x];
     }
     return convert(s, load_texel(addr(s.tf, x, y), k));
@@ -694,10 +622,7 @@ struct Attr {
     z: u32,
 }
 
-fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
-    if (x < s.scax0 || x > s.scax1 || y < s.scay0 || y > s.scay1) {
-        return;
-    }
+fn plot(s: Setup, y: i32, k: u32, at: Attr, fl: Loc, zl: Loc) {
     let scanmsk = mode(s, 28u, 2u);
     if (scanmsk == 2u && (y & 1) == 0) {
         return;
@@ -705,11 +630,7 @@ fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
     if (scanmsk == 3u && (y & 1) != 0) {
         return;
     }
-    let ux = u32(x);
-    let uy = u32(y);
     let z = min(at.z, s.zmax);
-    let fl = addr(s.ff, ux, uy);
-    var zl = Loc(0u, 0u, 0u);
 
     var dst = 0u;
     var have_dst = false;
@@ -727,7 +648,6 @@ fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
         if (ztst == 0u) {
             return;
         }
-        zl = addr(s.zf, ux, uy);
         if (ztst != 1u) {
             let old = load_at(zl, k) & s.zmax;
             if ((ztst == 2u && z < old) || (ztst == 3u && z <= old)) {
@@ -810,49 +730,17 @@ fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
     var write_alpha = true;
     if (has(s, F_ATE)) {
         let av = u32(a);
-        var ok = false;
-        switch mode(s, 0u, 3u) {
-            case 0u {
-                ok = false;
+        // Each mask contains the GS alpha-test modes that pass for one
+        // comparison result, indexed by the three ATST bits.
+        let passing = select(select(0x3Au, 0xE2u, av > s.aref), 0x8Eu, av < s.aref);
+        if ((passing & (1u << mode(s, 0u, 3u))) == 0u) {
+            let fail = mode(s, 4u, 2u);
+            if (fail == 0u) {
+                return;
             }
-            case 1u {
-                ok = true;
-            }
-            case 2u {
-                ok = av < s.aref;
-            }
-            case 3u {
-                ok = av <= s.aref;
-            }
-            case 4u {
-                ok = av == s.aref;
-            }
-            case 5u {
-                ok = av >= s.aref;
-            }
-            case 6u {
-                ok = av > s.aref;
-            }
-            default {
-                ok = av != s.aref;
-            }
-        }
-        if (!ok) {
-            switch mode(s, 4u, 2u) {
-                case 0u {
-                    return;
-                }
-                case 1u {
-                    write_z = false;
-                }
-                case 2u {
-                    write_fb = false;
-                }
-                default {
-                    write_z = false;
-                    write_alpha = false;
-                }
-            }
+            write_z = write_z && fail == 2u;
+            write_fb = fail != 2u;
+            write_alpha = fail != 3u;
         }
     }
 
@@ -869,30 +757,10 @@ fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
             let bb = mode(s, 14u, 2u);
             let bc = mode(s, 16u, 2u);
             let bd = mode(s, 18u, 2u);
-            var cc = i32(s.fix);
-            if (bc == 0u) {
-                cc = a;
-            } else if (bc == 1u) {
-                cc = ad;
-            }
-            var av = vec3<i32>(0);
-            var bv = vec3<i32>(0);
-            var dv = vec3<i32>(0);
-            if (ba == 0u) {
-                av = cs;
-            } else if (ba == 1u) {
-                av = cd;
-            }
-            if (bb == 0u) {
-                bv = cs;
-            } else if (bb == 1u) {
-                bv = cd;
-            }
-            if (bd == 0u) {
-                dv = cs;
-            } else if (bd == 1u) {
-                dv = cd;
-            }
+            let cc = select(select(i32(s.fix), ad, bc == 1u), a, bc == 0u);
+            let av = select(select(vec3i(0), cd, ba == 1u), cs, ba == 0u);
+            let bv = select(select(vec3i(0), cd, bb == 1u), cs, bb == 0u);
+            let dv = select(select(vec3i(0), cd, bd == 1u), cs, bd == 0u);
             var o = (((av - bv) * cc) >> vec3<u32>(7u)) + dv;
             if (colclamp) {
                 o = clamp(o, vec3<i32>(0), vec3<i32>(255));
@@ -953,36 +821,37 @@ fn z_at(p: u32, d: f32) -> u32 {
 }
 
 fn edge_in(w: f32, inclusive: u32) -> bool {
-    return w > 0.0 || (w == 0.0 && inclusive != 0u);
+    return select(w > 0.0, w >= 0.0, inclusive != 0u);
 }
 
-fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
-    let kind = (data[p + 11u] >> 24u) & 3u;
+fn triangle_weights(p: u32, x: i32, y: i32, k: u32, px: f32, py: f32) -> vec3f {
+    // All 16-bit components and their differences are exact in f32.
+    let xy = vec3u(data[p + 4u], data[p + 5u], data[p + 6u]);
+    let origin = data[p + 7u];
+    let vx = (vec3f(xy & vec3u(65535u)) - vec3f(f32(origin & 65535u))) * 0.0625;
+    let vy = (vec3f(xy >> vec3u(16u)) - vec3f(f32(origin >> 16u))) * 0.0625;
+    var dx = vx - vec3<f32>(px);
+    var dy = vy - vec3<f32>(py);
+    var inv = fat(p + 10u);
+    if (SCALE == 3u) {
+        // Thirds cannot be represented exactly. Evaluate the edges on
+        // the integer sample grid so a shared diagonal retains its tie.
+        dx = vx * 3.0 - vec3<f32>(f32(x * 3 + i32(k % 3u)));
+        dy = vy * 3.0 - vec3<f32>(f32(y * 3 + i32(k / 3u)));
+        inv /= 9.0;
+    }
+    let w0 = (dx.y * dy.z - dx.z * dy.y) * inv;
+    let w1 = (dx.z * dy.x - dx.x * dy.z) * inv;
+    let c2 = (dx.x * dy.y - dx.y * dy.x) * inv;
+    return vec3f(w0, w1, c2);
+}
+
+fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32, kind: u32, weights: vec3f, fl: Loc, zl: Loc) {
     var at: Attr;
     switch kind {
         case 0u {
-            // All 16-bit components and their differences are exact in f32.
-            let xy = vec3u(data[p + 4u], data[p + 5u], data[p + 6u]);
-            let origin = data[p + 7u];
-            let vx = (vec3f(xy & vec3u(65535u)) - vec3f(f32(origin & 65535u))) * 0.0625;
-            let vy = (vec3f(xy >> vec3u(16u)) - vec3f(f32(origin >> 16u))) * 0.0625;
-            var dx = vx - vec3<f32>(px);
-            var dy = vy - vec3<f32>(py);
-            var inv = fat(p + 10u);
-            if (SCALE == 3u) {
-                // Thirds cannot be represented exactly. Evaluate the edges on
-                // the integer sample grid so a shared diagonal retains its tie.
-                dx = vx * 3.0 - vec3<f32>(f32(x * 3 + i32(k % 3u)));
-                dy = vy * 3.0 - vec3<f32>(f32(y * 3 + i32(k / 3u)));
-                inv /= 9.0;
-            }
-            let w0 = (dx.y * dy.z - dx.z * dy.y) * inv;
-            let w1 = (dx.z * dy.x - dx.x * dy.z) * inv;
-            let c2 = (dx.x * dy.y - dx.y * dy.x) * inv;
-            let inclusive = data[p + 11u] >> 26u;
-            if (!edge_in(w0, inclusive & 1u) || !edge_in(w1, inclusive & 2u) || !edge_in(c2, inclusive & 4u)) {
-                return;
-            }
+            let w0 = weights.x;
+            let w1 = weights.y;
             let w2 = 1.0 - w0 - w1;
             let a = vertex_attr(p, 0u);
             let b = vertex_attr(p, 1u);
@@ -1087,7 +956,7 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
             at = Attr(c.x, c.y, c.z, c.w, t.x, t.y, t.z, t.w, data[p + 1u]);
         }
     }
-    plot(s, x, y, k, at);
+    plot(s, y, k, at, fl, zl);
 }
 
 @compute @workgroup_size(64)
@@ -1158,10 +1027,19 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
     let lists = prm(4u);
     let prims = prm(1u);
     let setups = prm(2u);
+    // The CPU clips inclusive bounds to the scissor and the 11-bit GS grid.
+    // Each difference fits in a signed half-word. A borrow from x can
+    // change y only when x is already outside and its sign bit rejects it.
+    let xy = u32(x) | (u32(y) << 16u);
+    // gpu::draw ends the batch when the frame or depth target changes.
+    // Only addresses are invariant. Read the current values for each hit.
+    let fbw = data[setups + 2u];
+    let ff = fmt_of(data[setups + 3u], data[setups + 1u], fbw);
+    let zf = fmt_of(data[setups + 6u], data[setups + 5u], fbw);
+    let fl = addr(ff, u32(x), u32(y));
+    let zl = addr(zf, u32(x), u32(y));
     snapshot_lo = prm(5u);
     snapshot_hi = prm(6u);
-    var last_setup = 0xFFFFFFFFu;
-    var s: Setup;
     for (var i = 0u; i < count; i = i + 1u) {
         let h = first + i;
         var p = prims;
@@ -1170,14 +1048,25 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
         }
         let lo = data[p + 2u];
         let hi = data[p + 3u];
-        if (x < i32(lo & 0xFFFFu) || y < i32(lo >> 16u) || x > i32(hi & 0xFFFFu) || y > i32(hi >> 16u)) {
+        if ((((xy - lo) | (hi - xy)) & 0x80008000u) != 0u) {
             continue;
         }
-        let si = data[p];
-        if (si != last_setup) {
-            s = load_setup(setups + si * SETUP_WORDS);
-            last_setup = si;
+        // Reject pixels outside the triangle before decoding its setup.
+        // Keep the setup local so it need not survive the loop back edge.
+        let flags = data[p + 11u];
+        let kind = (flags >> 24u) & 3u;
+        var weights: vec3f;
+        if (kind == 0u) {
+            weights = triangle_weights(p, x, y, k, px, py);
+            let inclusive = flags >> 26u;
+            if (!edge_in(weights.x, inclusive & 1u) |
+                !edge_in(weights.y, inclusive & 2u) |
+                !edge_in(weights.z, inclusive & 4u)) {
+                continue;
+            }
         }
-        shade_at(p, s, x, y, k, px, py);
+        let si = data[p];
+        let s = load_setup(setups + si * SETUP_WORDS);
+        shade_at(p, s, x, y, k, px, py, kind, weights, fl, zl);
     }
 }

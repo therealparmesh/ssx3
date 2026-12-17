@@ -109,6 +109,7 @@
         slotState: state.buffer,
         primeFrames,
         lowPower: !!options.lowPower,
+        prepareTexture: !!options.prepareTexture,
       },
       [options.canvas]
     );

@@ -206,7 +206,10 @@ async function exercise(usePort) {
     SharedArrayBuffer,
     Atomics: atomics,
     navigator: {
-      userAgent: 'Mozilla/5.0 Firefox/158.0',
+      userAgent:
+        usePort === 'iphone'
+          ? 'Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 FxiOS/156.0 Mobile/15E148 Safari/605.1'
+          : 'Mozilla/5.0 Firefox/158.0',
       gpu: {
         requestAdapter: async () => ({ requestDevice: async () => device }),
         getPreferredCanvasFormat: () => 'bgra8unorm',
@@ -252,6 +255,7 @@ async function exercise(usePort) {
     url: 'presenter.js',
     canvas: {},
     slotBytes: 4,
+    prepareTexture: usePort === 'iphone',
     onFailure: (e) => failures.push(e.message),
   });
   worker = Worker.last;
@@ -603,6 +607,7 @@ async function exerciseInitializationStop(phase) {
     false,
     true,
     'stop',
+    'iphone',
     'stop-active',
     'stop-prepared',
     'prepare-failure',
@@ -612,7 +617,7 @@ async function exerciseInitializationStop(phase) {
   ])
     await exercise(mode);
   console.log(
-    'PASS: Firefox preparation, worker/port transport, pixel ownership, upload order, resource cleanup, initialization cancellation, pause, resize and device loss'
+    'PASS: Firefox and iPhone preparation, worker/port transport, pixel ownership, upload order, resource cleanup, initialization cancellation, pause, resize and device loss'
   );
 })()
   .catch((error) => {

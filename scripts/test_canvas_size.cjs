@@ -7,7 +7,7 @@ const shell = fs.readFileSync(
   process.env.SSX3_TEST_CANVAS_SHELL || path.join(__dirname, '../web/shell.html'),
   'utf8'
 );
-const first = shell.indexOf('function fitCanvas() {');
+const first = shell.indexOf('function invalidateTouchGeometry() {');
 const last = shell.indexOf("\nwindow.addEventListener('resize', fitCanvas)", first);
 assert(first >= 0 && last > first);
 const source = shell.slice(first, last);
@@ -63,7 +63,8 @@ for (const touch of [false, true])
         Module,
         scale: '2',
         aspect: '4:3',
-        window: {},
+        window: { addEventListener() {} },
+        fingers: new Map(),
         document: {
           getElementById(id) {
             assert.equal(id, 'bar');
@@ -79,6 +80,12 @@ for (const touch of [false, true])
         },
       });
       vm.runInContext(source, context);
+      const finger = { circle: { r: 50 }, x: 100, y: 20 };
+      context.fingers.set(1, finger);
+      context.fitCanvas();
+      assert.equal(finger.circle, null);
+      assert.equal(finger.x, undefined);
+      assert.equal(finger.y, undefined);
       for (const [scale, aspect, w, h, expected] of [
         ['1', '4:3', 960, 599, [960, 599]],
         ['1', '16:9', 960, 599, [960, 599]],

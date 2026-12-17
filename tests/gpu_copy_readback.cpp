@@ -196,6 +196,102 @@ unsigned check_triangle_coverage(std::uint32_t scale, bool fractional, bool reve
         }
     return width * height;
 }
+void check_alpha_modes(std::uint32_t scale) {
+    fill_color(0x80000000u);
+    ps2::gs::State state{};
+    state.prim = 6;
+    state.prmodecont = state.colclamp = 1;
+    auto &context = state.ctx[0];
+    context.frame = 1ull << 16;
+    context.zbuf = 4;
+    ps2::gs::Vertex vertices[2]{};
+    vertices[1].x = 32 * 16;
+    vertices[1].y = 16 * 16;
+    const auto draw = [&](unsigned test, unsigned z, unsigned red, unsigned alpha) {
+        context.test = test;
+        ++ps2::gs::g_setup_generation;
+        vertices[1].z = z;
+        vertices[1].r = red;
+        vertices[1].a = alpha;
+        ps2::gs::gpu::draw(state, vertices, 2);
+    };
+    context.scissor = (31ull << 16) | (15ull << 48);
+    draw(3u << 16, 10, 0, 128);
+    // Eight comparisons across, four failure actions per comparison.
+    // Use two extra rows to probe depth and the destination alpha bit.
+    for (unsigned x = 0; x < 32; ++x)
+        for (unsigned row = 0; row < 3; ++row) {
+            const auto rows = [&](unsigned first, unsigned last) {
+                context.scissor =
+                    x | (std::uint64_t(x) << 16) | (std::uint64_t(row * 3 + first) << 32) | (std::uint64_t(row * 3 + last) << 48);
+            };
+            rows(0, 2);
+            draw((3u << 16) | 1u | ((x / 4) << 1) | (64u << 4) | ((x % 4) << 12), 90, 100, 63 + row);
+            rows(1, 1);
+            draw(7u << 16, 50, 200, 128);
+            rows(2, 2);
+            draw(3u << 14, 0, 250, 128);
+        }
+    std::vector<std::uint32_t> output;
+    std::uint32_t width = 0, height = 0;
+    check(ps2::gs::gpu::display(color_source, output, width, height), "Alpha mode readback");
+    check(width == 32 * scale && height == 16 * scale, "Alpha mode dimensions");
+    for (unsigned y = 0; y < 9 * scale; ++y)
+        for (unsigned x = 0; x < width; ++x) {
+            const unsigned col = x / scale, row = y / scale, a = 63 + row / 3;
+            const bool passes[] = {false, true, a < 64, a <= 64, a == 64, a >= 64, a > 64, a != 64};
+            const bool pass = passes[col / 4];
+            const unsigned fail = col % 4;
+            unsigned red = pass || (fail & 1) ? 100 : 0;
+            if (row % 3 == 1 && !pass && fail != 2) red = 200;
+            if (row % 3 == 2 && !pass && fail != 1) red = 250;
+            check((output[y * width + x] & 0xffffffu) == red, "Alpha comparison and failure action");
+        }
+}
+void check_clipped_depth(std::uint32_t scale) {
+    fill_color(0x80000000u);
+    ps2::gs::State state{};
+    state.prim = 6;
+    state.prmodecont = state.colclamp = 1;
+    auto &context = state.ctx[0];
+    context.frame = 1ull << 16;
+    ps2::gs::Vertex vertices[2]{};
+    vertices[1].x = 32 * 16;
+    vertices[1].y = 16 * 16;
+    const auto draw = [&](unsigned page, unsigned test, unsigned z, unsigned red, unsigned left, unsigned right) {
+        context.zbuf = page;
+        context.test = (1u << 16) | (test << 17);
+        context.scissor = left | (std::uint64_t(right) << 16) | (3ull << 32) | (11ull << 48);
+        ++ps2::gs::g_setup_generation;
+        vertices[1].z = z;
+        vertices[1].r = red;
+        ps2::gs::gpu::draw(state, vertices, 2);
+    };
+    // Initialize two independent depth pages. Reuse the first page across
+    // several setups, with a one-pixel strip at the tile boundary.
+    draw(4, 1, 90, 10, 2, 28);
+    draw(5, 1, 20, 20, 2, 28);
+    draw(4, 3, 80, 30, 2, 28);
+    draw(4, 3, 100, 40, 15, 15);
+    draw(4, 3, 95, 50, 15, 24);
+    draw(5, 3, 25, 60, 16, 16);
+    std::vector<std::uint32_t> output;
+    std::uint32_t width = 0, height = 0;
+    check(ps2::gs::gpu::display(color_source, output, width, height), "Clipped depth readback");
+    check(width == 32 * scale && height == 16 * scale, "Clipped depth dimensions");
+    for (unsigned y = 0; y < height; ++y)
+        for (unsigned x = 0; x < width; ++x) {
+            const unsigned u = x / scale, v = y / scale;
+            unsigned red = 0;
+            if (u >= 2 && u <= 28 && v >= 3 && v <= 11) {
+                red = 20;
+                if (u == 15) red = 40;
+                if (u == 16) red = 60;
+                if (u > 16 && u <= 24) red = 50;
+            }
+            check((output[y * width + x] & 0xffffffu) == red, "Scissor bounds and depth page changes remain exact");
+        }
+}
 void check_disjoint_setups(std::uint32_t scale) {
     fill_color(0x80123456u);
     ps2::gs::State state{};
@@ -225,8 +321,8 @@ void check_disjoint_setups(std::uint32_t scale) {
     check(ps2::gs::gpu::display(color_source, output, width, height), "Disjoint setup readback");
     check(width == 32 * scale && height == 16 * scale, "Disjoint setup dimensions");
     // All triangles share a tile. The missed middle triangle introduces the
-    // green mask reused by the last triangle. Skipping it must preserve the
-    // pixel's cached setup identity until the visible triangle loads that mask.
+    // green mask reused by the last triangle. The visible triangle must
+    // use that mask even when the pixel skipped the middle triangle.
     const unsigned samples[][3] = {{1, 1, 0x12ffffu}, {5, 1, 0x12ff56u}, {1, 5, 0x123456u},
                                    {2, 2, 0x123456u}, {6, 2, 0x123456u}, {7, 7, 0x123456u}};
     for (const auto &sample : samples)
@@ -302,6 +398,44 @@ void check_decoded_textures(std::uint32_t scale) {
             for (unsigned x = 0; x < width; ++x)
                 check((output[y * width + x] & 0xffffffu) == (input[(y / scale) * across + x / scale] & 0xffffffu),
                       "Decoded texture pixels remain exact");
+    }
+    // The second sprite shares a texture key but clamps to column 16,
+    // outside the declared 16-wide decode. It must read the original VRAM.
+    {
+        ps2::gs::State state{};
+        std::vector<std::uint32_t> input(32 * 16, 0xff445566u);
+        input[16] = 0xff123456u;
+        state.bitbltbuf = (8192ull << 32) | (1ull << 48);
+        state.trxreg = 32ull | (16ull << 32);
+        ps2::gs::gpu::image_begin(state);
+        ps2::gs::gpu::image_data(reinterpret_cast<const std::uint8_t *>(input.data()), input.size() * 4);
+        state.prim = 6u | 0x110u;
+        state.prmodecont = state.colclamp = 1;
+        auto &ctx = state.ctx[0];
+        ctx.frame = 1ull << 16;
+        ctx.zbuf = 1ull << 32;
+        ctx.scissor = (31ull << 16) | (15ull << 48);
+        ctx.tex0 = 8192ull | (1ull << 14) | (4ull << 26) | (4ull << 30) | (1ull << 34);
+        ps2::gs::Vertex vertices[2]{};
+        for (auto &vertex : vertices) {
+            vertex.r = vertex.g = vertex.b = vertex.a = 128;
+            vertex.q = 1;
+        }
+        vertices[1].y = 16;
+        for (unsigned col = 0; col < 3; ++col) {
+            ctx.clamp = col == 1 ? 6u | (16u << 4) | (16u << 14) : 5u;
+            ++ps2::gs::g_setup_generation;
+            vertices[0].x = col * 16;
+            vertices[1].x = (col + 1) * 16;
+            for (unsigned i = 0; i < 24; ++i) ps2::gs::gpu::draw(state, vertices, 2);
+        }
+        std::vector<std::uint32_t> output;
+        std::uint32_t width = 0, height = 0;
+        const DisplaySource src{0, 1, ps2::gs::PSMCT32, 0, 0, 3, 1, false};
+        check(ps2::gs::gpu::display(src, output, width, height), "Mixed clamp readback");
+        check(width == 3 * scale && height == scale, "Mixed clamp dimensions");
+        for (unsigned i = 0; i < width * height; ++i)
+            check((output[i] & 0xffffffu) == ((i % width) / scale == 1 ? 0x123456u : 0x445566u), "Mixed clamp pixels");
     }
     // Four different setup keys fill the original 16 MiB decoded budget; a
     // fifth keeps the existing direct-sampling fallback. All samples read a
@@ -473,7 +607,9 @@ int main() {
     check_fade_and_modulation(scale);
     check_disjoint_setups(scale);
     check_decoded_textures(scale);
+    check_alpha_modes(scale);
+    check_clipped_depth(scale);
     ps2::gs::gpu::wait_idle();
-    EM_ASM({window.qaProbe.result=({passed:true,frames:$0,pixels:$1,hash:$2>>>0,scale:$3,synchronous:true,nonzeroSourceOffset:$4,modulationCases:4,fadeCases:3,constantAlphaCases:1,varyingColorCases:3,varyingLineCases:3,failedReadbackCases:$5,disjointSetupSamples:6,coveragePixels:$6,combinedFadeTint:true,decodedTextureCases:4});},received,pixels,hash,scale,offset,failed_readback_cases,coverage_pixels);
+    EM_ASM({window.qaProbe.result=({passed:true,frames:$0,pixels:$1,hash:$2>>>0,scale:$3,synchronous:true,nonzeroSourceOffset:$4,modulationCases:4,fadeCases:3,constantAlphaCases:1,varyingColorCases:3,varyingLineCases:3,failedReadbackCases:$5,disjointSetupSamples:6,coveragePixels:$6,combinedFadeTint:true,decodedTextureCases:5});},received,pixels,hash,scale,offset,failed_readback_cases,coverage_pixels);
     return 0;
 }

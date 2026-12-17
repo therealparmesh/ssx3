@@ -257,6 +257,46 @@ async function geometry() {
   await frames(15);
   assert.deepEqual((await query()).pads[0], [0, 128, 128, 128, 128]);
   assert.equal(await page.evaluate(() => fingers.size), 0);
+  // A held face button and a moving thumb must not force layout for every sample.
+  const points = await page.evaluate(() => {
+    const center = (selector, id) => {
+      const r = document.querySelector(selector).getBoundingClientRect();
+      return { x: r.x + r.width / 2, y: r.y + r.height / 2, id };
+    };
+    const points = [center('.stick', 1), center('.cr', 2), center('.sq', 2)];
+    const stick = document.querySelector('.stick');
+    const rect = stick.getBoundingClientRect.bind(stick),
+      hit = document.elementFromPoint.bind(document);
+    window.qaReads = { rect: 0, hit: 0 };
+    stick.getBoundingClientRect = () => {
+      ++window.qaReads.rect;
+      return rect();
+    };
+    document.elementFromPoint = (...args) => {
+      ++window.qaReads.hit;
+      return hit(...args);
+    };
+    return points;
+  });
+  const [thumb, held, slide] = points;
+  const gesture = (type, touchPoints) => stress.send('Input.dispatchTouchEvent', { type, touchPoints });
+  await gesture('touchStart', [thumb, held]);
+  for (let i = 0; i < 40; ++i)
+    await gesture('touchMove', [{ ...thumb, x: thumb.x + (i % 2 ? 27 : -27) }, held]);
+  const steering = (await query()).pads[0];
+  assert.equal(steering[0], 0x4000);
+  assert(steering[1] > 128);
+  const reads = await page.evaluate(() => {
+    delete document.querySelector('.stick').getBoundingClientRect;
+    delete document.elementFromPoint;
+    return window.qaReads;
+  });
+  assert(reads.rect <= 2 && reads.hit <= 4, JSON.stringify(reads));
+  await gesture('touchMove', [thumb, slide]);
+  assert.equal((await query()).pads[0][0], 0x8000);
+  await gesture('touchEnd', []);
+  assert.deepEqual((await query()).pads[0], [0, 128, 128, 128, 128]);
+  checks.push({ label: 'steer-with-held-button-and-slide', reads, passed: true });
   await stress.detach();
   await shot('portrait-playing');
   await page.click('#pause');

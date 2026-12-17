@@ -19,10 +19,10 @@ importScripts('./frame-clock.js');
   const send = (message) => transport.postMessage(message);
   let device, context, pipeline, sampler, texture, bundle, canvas, state, buffers, clock;
   let uploadBuffer, uploadDestination, uploadLayout, uploadSize, uploadSource;
-  // Firefox queue writes can wait inside the display callback. Prepare its
-  // next texture between refreshes, retaining the pinned slot until drawn.
+  // Snapshot shared pixels between refreshes while keeping the slot pinned
+  // until draw. Direct texture writes also avoid a staging buffer and copy.
   const firefox = /Firefox\//.test(scope.navigator?.userAgent || '');
-  const prepareUploads = firefox || !!scope.scheduler?.postTask;
+  let directTexture, prepareUploads, wake;
   let prepared = null,
     prepareTimer = null,
     preparedUploads = 0,
@@ -319,6 +319,10 @@ importScripts('./frame-clock.js');
         primeFrames = message.primeFrames === undefined ? 2 : message.primeFrames;
         if (!Number.isInteger(primeFrames) || primeFrames < 2 || primeFrames > COUNT)
           throw new Error('Invalid presenter priming depth.');
+        directTexture = firefox || message.prepareTexture === true;
+        prepareUploads = directTexture || !!scope.scheduler?.postTask;
+        if (!firefox && prepareUploads && typeof Atomics.waitAsync === 'function')
+          wake = new Int32Array(new SharedArrayBuffer(4));
         canvas = message.canvas;
         state = new Int32Array(message.slotState);
         buffers = message.buffers.map((buffer) => {
@@ -435,13 +439,6 @@ importScripts('./frame-clock.js');
     nextStamp = 0,
     lastSubmit = 0,
     coveredUntil = 0;
-  // A worker timeout can sit behind other browser tasks even with pixels ready.
-  // Race it with a nonblocking wait at the predicted refresh. The private word
-  // is never written or notified, so only the timeout can settle the wait.
-  const wake =
-    !firefox && prepareUploads && typeof Atomics.waitAsync === 'function'
-      ? new Int32Array(new SharedArrayBuffer(4))
-      : null;
   function cancelBackup() {
     if (backup !== null) clearTimeout(backup);
     backup = null;
@@ -471,17 +468,32 @@ importScripts('./frame-clock.js');
     const remaining = deadline - now;
     const delay = Math.max(0, firefox ? Math.round(remaining) : Math.ceil(remaining));
     backupDue = now + delay;
-    const cover = () => {
-      backup = null;
-      // When the previous draw emptied the queue, a prepared image
-      // necessarily arrived after it. Keep the usual spare in all other cases.
+    const cover = (early = false, retry = false) => {
+      // The predicted refresh can arrive just before a spare is published.
+      // Keep the fallback timer until the early wake can actually draw.
+      if (!early) backup = null;
       if (stopped || paused || (firefox && !prepared)) return;
-      // Require evidence of a new publication since the first draw.
-      // Two old queued images alone cannot authorize a second timer.
-      if (coveredUntil) {
-        if (pending.length < refillDepth || performance.now() - lastSubmit > 24) return;
-        extended = true;
-      } else if (pending.length < (drained && prepared ? 1 : 2)) return;
+      // Preserve a spare unless the upload followed an empty queue. A second
+      // consecutive backup always needs a proven refill and a spare.
+      const needed = coveredUntil ? refillDepth : drained && prepared ? 1 : 2;
+      if (pending.length < needed) {
+        if (early || !prepared || !directTexture || firefox) return;
+        // A pinned upload suppresses the producer's next notification. Give
+        // a spare until 22 ms to arrive, then use the prepared frame once if
+        // the display callback is still missing. Never extend the 24 ms limit.
+        if (!retry) {
+          const delay = Math.ceil(lastSubmit + 22 - performance.now());
+          if (delay > 0) {
+            backup = setTimeout(() => cover(false, true), delay);
+            return;
+          }
+          retry = true;
+        }
+        if (coveredUntil) return;
+      }
+      if ((coveredUntil || retry) && performance.now() - lastSubmit > 24) return;
+      if (coveredUntil) extended = true;
+      if (early) cancelBackup();
       try {
         coveredUntil = nextStamp + interval / 2;
         submitFrame(nextStamp);
@@ -495,6 +507,9 @@ importScripts('./frame-clock.js');
     }
     const timer = setTimeout(cover, delay);
     backup = timer;
+    // A worker timeout can sit behind other browser tasks even with pixels ready.
+    // Race it with a nonblocking wait at the predicted refresh. The private word
+    // is never written or notified, so only the timeout can settle the wait.
     if (!wake) return;
     const refresh = Math.max(nextStamp, lastSubmit + 14);
     if (refresh > now) {
@@ -504,8 +519,7 @@ importScripts('./frame-clock.js');
           // A refresh, pause, device loss or the timer itself may have retired
           // this deadline. Only the owner can run the normal refill checks.
           if (backup !== timer) return;
-          clearTimeout(timer);
-          cover();
+          cover(true);
         });
     }
   }
@@ -567,9 +581,9 @@ importScripts('./frame-clock.js');
     if (prepareUploads) {
       const remaining = pending.length;
       drained = remaining === 0;
-      // A full pool always proves a refill. Firefox can also prove one
+      // A full pool always proves a refill. Direct uploads can also prove one
       // when the pool grew from zero or one image to two after submission.
-      refillDepth = firefox && remaining < 2 ? 2 : COUNT;
+      refillDepth = directTexture && remaining < 2 ? 2 : COUNT;
       armBackup();
     }
     // An immediate scan of a just-drained queue usually finds nothing.
@@ -660,7 +674,7 @@ importScripts('./frame-clock.js');
       uploadSize = { width: textureWidth, height: textureHeight, depthOrArrayLayers: 1 };
       // Buffer-to-texture copies require aligned rows. Other widths retain
       // the ordinary texture upload, with the same pixels and filtering.
-      if (!firefox && (textureWidth * 4) % 256 === 0) {
+      if (!directTexture && (textureWidth * 4) % 256 === 0) {
         uploadBuffer = device.createBuffer({
           size: textureWidth * textureHeight * 4,
           usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,

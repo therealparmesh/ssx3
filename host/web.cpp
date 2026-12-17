@@ -355,6 +355,11 @@ std::uint64_t g_audio_source_frames = 0, g_audio_output_frames = 0, g_audio_clip
 double g_audio_ratio = 1.0, g_audio_peak_deviation = 0.0;
 double g_audio_target_frames = 1920.0;
 bool g_split_presenter = false;
+bool g_share_display = false;
+// Odd while the renderer is waiting for a full display queue to drain.
+// Each wait has its own generation so an old timeout cannot block a new frame.
+std::atomic<std::uint32_t> g_display_wait{0};
+std::atomic<double> g_last_capacity{0.0};
 std::atomic<bool> g_paused{false};
 std::atomic<std::uint32_t> g_pause_request{0}, g_pause_acknowledged{0};
 std::atomic<bool> g_emulation_active{false};
@@ -566,6 +571,21 @@ void push_audio(const std::int16_t *samples, std::size_t frames) {
             else
                 usleep(1000);
             read = g_audio.read.load(std::memory_order_acquire);
+        }
+        // This runs on the emulation worker at packet boundaries. With 80 ms
+        // of PCM in reserve, yield at most once near the next 60 Hz refresh.
+        // A slot release ends the wait immediately, even if it races the futex.
+        if (g_share_display && write - read >= 80 * 48) {
+            static std::uint32_t yielded = 0;
+            const auto wait = g_display_wait.load();
+            if ((wait & 1u) && wait != yielded) {
+                const double elapsed = emscripten_get_now() - g_last_capacity.load();
+                if (elapsed >= 14.0 && elapsed < 20.0) {
+                    yielded = wait;
+                    emscripten_futex_wait(&g_display_wait, wait, std::min(4.0, 20.0 - elapsed));
+                    read = g_audio.read.load(std::memory_order_acquire);
+                }
+            }
         }
         const double target = g_audio_target_frames;
         // Normal field-to-field variation keeps the gentle clock correction.
@@ -834,6 +854,7 @@ int main(int argc, char **argv) {
 #endif
     ps2::g_options.fast_boot = EM_ASM_INT({ return Module.fastBoot ? 1 : 0; }) != 0;
     ps2::g_options.full_visual_effects = EM_ASM_INT({ return Module.fullEffects ? 1 : 0; }) != 0;
+    g_share_display = EM_ASM_INT({ return Module.shareDisplay ? 1 : 0; }) != 0;
     ps2::g_options.on_vblank = on_vblank;
 #ifdef PS2_DEVELOPER_TOOLS
     ps2::g_options.on_vu_program = [](const std::string &name, const std::uint8_t *code, std::size_t size) {
@@ -920,7 +941,14 @@ int main(int argc, char **argv) {
         const double audio_ms = audio_queued_ms();
         const bool capacity_only = g_audio.active.load() && audio_ms < 40.0;
         if (capacity_only && !ps2web_wait_capacity_safe(audio_ms)) return;
+        const bool full = g_share_display && audio_ms >= 80 && ps2web_wait_capacity_safe(audio_ms);
+        if (full) g_display_wait.fetch_add(1);
         ps2web_wait_shown(capacity_only ? 1 : 0);
+        if (full) {
+            g_last_capacity.store(emscripten_get_now());
+            g_display_wait.fetch_add(1);
+            emscripten_futex_wake(&g_display_wait, 1);
+        }
         g_render_idle.store(g_render_idle.load() + emscripten_get_now() - start);
     };
     for (;;) {

@@ -12,7 +12,7 @@ execFileSync('python3', [
   root + '/web/frame-presentation.js',
   temp + '/frame-clock.js',
 ]);
-async function exercise(firefox, hasScheduler = false, hasAsyncWait = false) {
+async function exercise(firefox, hasScheduler = false, hasAsyncWait = false, mobile = false) {
   let raf,
     listener,
     shown = 0,
@@ -113,7 +113,10 @@ async function exercise(firefox, hasScheduler = false, hasAsyncWait = false) {
   const atomics = Object.create(Atomics);
   atomics.waitAsync = hasAsyncWait
     ? (array, index, value, delay) => {
-        assert.ok(!firefox && hasScheduler, 'Only the buffered presenter should request a wake');
+        assert.ok(
+          !firefox && (hasScheduler || mobile),
+          'Only a presenter with prepared uploads can request a wake'
+        );
         assert.equal(Atomics.load(array, index), value);
         assert.ok(delay > 0);
         return { async: true, value: new Promise((resolve) => wakes.push(resolve)) };
@@ -166,6 +169,7 @@ async function exercise(firefox, hasScheduler = false, hasAsyncWait = false) {
     url: 'presenter',
     canvas: {},
     slotBytes: 4,
+    prepareTexture: mobile,
     primeFrames: 3,
     onPresent() {
       ++shown;
@@ -700,7 +704,7 @@ async function exercise(firefox, hasScheduler = false, hasAsyncWait = false) {
     assert.equal(shown, base + 4);
     assert.equal(producer.free.length, 3);
   }
-  if (firefox) {
+  if (firefox || mobile) {
     // Snow Jam skipped the callback after a timer drew from a two-image queue.
     // A publication after that draw leaves a spare even without a third image.
     producer.pause(true);
@@ -712,12 +716,26 @@ async function exercise(firefox, hasScheduler = false, hasAsyncWait = false) {
     tick();
     const origin = stamp;
     prepare();
-    stamp = origin + 18;
+    stamp = origin + (mobile ? 19 : 18);
     prepare();
     prepare();
     assert.equal(shown, start + 2);
+    if (mobile && hasAsyncWait) {
+      // The predicted tick arrives just before the spare. The later timer
+      // must retain the opportunity to draw once that publication arrives.
+      stamp = origin + 34;
+      wakes.pop()('timed-out');
+      await Promise.resolve();
+      assert.equal(shown, start + 2, 'Keep the last frame until a spare arrives');
+    }
+    if (mobile && !hasAsyncWait) {
+      stamp = origin + 37;
+      prepare();
+      assert.equal(shown, start + 2);
+      assert.equal(timers.size, 1, 'Keep one bounded scan for a silent refill');
+    }
     await publish(start + 4);
-    stamp = origin + 36;
+    stamp = origin + (mobile ? (hasAsyncWait ? 37 : 41) : 36);
     prepare();
     prepare();
     assert.equal(shown, start + 3, 'Cover the second tick after a proven refill with a spare');
@@ -732,6 +750,51 @@ async function exercise(firefox, hasScheduler = false, hasAsyncWait = false) {
       pixels.slice(start),
       [1, 2, 3, 4, 5].map((i) => start + i)
     );
+  }
+  if (mobile) {
+    producer.pause(true);
+    await deliver();
+    producer.pause(false);
+    await deliver();
+    const start = shown;
+    for (let i = 1; i <= 3; ++i) await publish(start + i);
+    tick();
+    prepare();
+    tick();
+    prepare();
+    stamp += 19;
+    prepare();
+    assert.equal(timers.size, 1, 'A pinned frame gets one final scan');
+    if (hasAsyncWait) {
+      // Happiness had the next texture prepared but no spare or display
+      // callback at the final scan. Release it once, then resume on RAF.
+      assert.equal(shown, start + 2);
+      stamp += 4;
+      prepare();
+      assert.equal(shown, start + 3, 'A missing callback must not strand the only prepared frame');
+      assert.equal(producer.free.length, 3);
+      stamp += 12;
+      raf(stamp - 4);
+      assert.equal(shown, start + 3, 'A delayed callback cannot repeat the frame');
+      await publish(start + 4);
+      tick();
+      assert.equal(shown, start + 4);
+      assert.equal(producer.free.length, 3);
+      assert.deepEqual(
+        pixels.slice(start),
+        [1, 2, 3, 4].map((i) => start + i)
+      );
+    } else {
+      await publish(start + 4);
+      stamp += 6;
+      prepare();
+      assert.equal(shown, start + 2, 'An expired scan must leave the frame for a real tick');
+      assert.equal(timers.size, 0, 'An expired scan cannot rearm itself');
+      raf(stamp);
+      tick();
+      assert.equal(shown, start + 4);
+      assert.equal(producer.free.length, 3);
+    }
   }
   if (firefox) {
     // Snow Jam published a frame 10.26 ms after an emptying draw. Its
@@ -909,6 +972,8 @@ async function exercise(firefox, hasScheduler = false, hasAsyncWait = false) {
 }
 (async () => {
   await exercise(false);
+  await exercise(false, false, false, true);
+  await exercise(false, false, true, true);
   await exercise(true);
   await exercise(true, true, true);
   await exercise(false, true);

@@ -7,6 +7,69 @@ const kind = process.env.SSX3_TEST_BROWSER || 'firefox';
 assert(['chrome', 'firefox'].includes(kind));
 const base = new URL(process.env.SSX3_TEST_URL || 'http://127.0.0.1:8722/gpu_copy_readback.html');
 const output = process.env.SSX3_TEST_OUTPUT || 'build/gpu-copy-readback';
+// Compare the hot raster address calculation with the transfer path for
+// every GS format, including page crossings, sub-word shifts and VRAM wrap.
+async function checkFormats(page) {
+  const shader = fs.readFileSync(path.join(__dirname, '../runtime/src/gs/gpu/gs.wgsl'), 'utf8');
+  const mismatches = await page.evaluate(async (source) => {
+    const device = qaDevice;
+    device.pushErrorScope('validation');
+    const module = device.createShaderModule({
+      code:
+        source +
+        `
+@compute @workgroup_size(64)
+fn check_formats(@builtin(global_invocation_id) id: vec3u) {
+    let psm = id.x;
+    let bw = id.y;
+    let bp = 16383u - id.z;
+    let f = fmt_of(psm, bp, bw);
+    for (var i = 0u; i < 64u; i++) {
+        let x = i * 17u + id.z;
+        let y = id.z * 31u + i;
+        let a = locate(psm, bp, bw, x, y);
+        let b = addr(f, x, y);
+        if (a.word != b.word || a.shift != b.shift || a.mask != b.mask) {
+            atomicAdd(&vram[psm], 1u);
+        }
+    }
+}`,
+    });
+    const pipeline = await device.createComputePipelineAsync({
+      layout: 'auto',
+      compute: { module, entryPoint: 'check_formats' },
+    });
+    const usage = GPUBufferUsage;
+    // Distinct synthetic offsets make a wrong table selection observable.
+    const values = Uint32Array.from({ length: 28672 + 128 * 128 }, (_, i) => i * 13);
+    const tables = device.createBuffer({ size: values.byteLength, usage: usage.STORAGE | usage.COPY_DST });
+    const counts = device.createBuffer({ size: 256, usage: usage.STORAGE | usage.COPY_SRC });
+    const result = device.createBuffer({ size: 256, usage: usage.MAP_READ | usage.COPY_DST });
+    device.queue.writeBuffer(tables, 0, values);
+    const encoder = device.createCommandEncoder();
+    const pass = encoder.beginComputePass();
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(
+      0,
+      device.createBindGroup({
+        layout: pipeline.getBindGroupLayout(0),
+        entries: [counts, tables].map((buffer, binding) => ({ binding, resource: { buffer } })),
+      })
+    );
+    pass.dispatchWorkgroups(1, 64, 16);
+    pass.end();
+    encoder.copyBufferToBuffer(counts, 0, result, 0, 256);
+    device.queue.submit([encoder.finish()]);
+    const error = await device.popErrorScope();
+    if (error) throw Error(error.message);
+    await result.mapAsync(GPUMapMode.READ);
+    const failures = Array.from(new Uint32Array(result.getMappedRange()));
+    for (const buffer of [tables, counts, result]) buffer.destroy();
+    return failures;
+  }, shader);
+  assert.deepEqual(mismatches, Array(64).fill(0), 'Mismatch by GS pixel format');
+}
+
 let browser;
 (async () => {
   fs.mkdirSync(output, { recursive: true });
@@ -38,6 +101,7 @@ let browser;
       'negative-setup',
       'negative-coverage',
       'negative-decode',
+      'negative-decoded-raster',
       'negative-decode-capacity',
       'read-failure',
     ];
@@ -98,23 +162,27 @@ let browser;
         const createShaderModule = GPUDevice.prototype.createShaderModule;
         GPUDevice.prototype.createShaderModule = function (descriptor) {
           const fixed =
-            fault === 'negative-coverage'
-              ? 'return w > 0.0 || (w == 0.0 && inclusive != 0u);'
-              : fault === 'negative-setup'
-                ? 'if (si != last_setup) {'
-                : fault === 'negative-decode'
-                  ? 'decoded[prm(1u) + i] = convert(s, load_at(addr(s.tf, x, y), 0u));'
-                  : 'return select(value, a, (a == b) & (a == c));';
+            fault === 'negative-decoded-raster'
+              ? 'if (DECODED_ONLY || s.dec != 0xFFFFFFFFu) {'
+              : fault === 'negative-coverage'
+                ? 'return select(w > 0.0, w >= 0.0, inclusive != 0u);'
+                : fault === 'negative-setup'
+                  ? 'let s = load_setup(setups + si * SETUP_WORDS);'
+                  : fault === 'negative-decode'
+                    ? 'decoded[prm(1u) + i] = convert(s, load_at(addr(s.tf, x, y), 0u));'
+                    : 'return select(value, a, (a == b) & (a == c));';
           const broken =
-            fault === 'negative-coverage'
-              ? 'return w > 0.0;'
-              : fault === 'negative-setup'
-                ? 'if (si != last_setup && data[setups + si * SETUP_WORDS + 4u] != 0x00ff00ffu) {'
-                : fault === 'negative-decode'
-                  ? 'decoded[prm(1u) + i] = 0u;'
-                  : fault === 'negative-varying'
-                    ? 'return a;'
-                    : 'return value;';
+            fault === 'negative-decoded-raster'
+              ? 'if (DECODED_ONLY) { return 0u; } if (s.dec != 0xFFFFFFFFu) {'
+              : fault === 'negative-coverage'
+                ? 'return w > 0.0;'
+                : fault === 'negative-setup'
+                  ? 'let s = load_setup(setups + si * SETUP_WORDS); if (s.fbmsk == 0x00ff00ffu) { continue; }'
+                  : fault === 'negative-decode'
+                    ? 'decoded[prm(1u) + i] = 0u;'
+                    : fault === 'negative-varying'
+                      ? 'return a;'
+                      : 'return value;';
           if (descriptor.code.includes(fixed)) {
             descriptor = { ...descriptor, code: descriptor.code.replace(fixed, broken) };
             ++qaConstantFaults;
@@ -190,7 +258,7 @@ let browser;
                 ? 'PROBE_FAIL: Disjoint triangle setups and untouched pixels remain exact'
                 : mode === 'negative-varying'
                   ? 'PROBE_FAIL: Varying red and constant green/blue remain exact'
-                  : mode === 'negative-decode'
+                  : mode === 'negative-decode' || mode === 'negative-decoded-raster'
                     ? 'PROBE_FAIL: Decoded texture pixels remain exact'
                     : mode === 'negative-decode-capacity'
                       ? 'PROBE_FAIL: Decoded capacity and fallback pixels remain exact'
@@ -229,7 +297,7 @@ let browser;
     assert.equal(result.native.disjointSetupSamples, 6);
     assert.equal(result.native.coveragePixels, 6 * 32 * 16 * scale * scale);
     assert.equal(result.native.combinedFadeTint, true);
-    assert.equal(result.native.decodedTextureCases, 4);
+    assert.equal(result.native.decodedTextureCases, 5);
     assert.equal(result.native.failedReadbackCases, mode === 'read-failure' ? 2 : 0);
     assert.equal(result.expectedReadFailures, mode === 'read-failure' ? 2 : 0);
     assert(result.native.nonzeroSourceOffset >= 8192);
@@ -246,6 +314,7 @@ let browser;
     if (mode === 'staged') assert(result.uploads.staged > 0, 'Exercise actual mapped staging');
     if (mode === 'profile')
       assert(result.profileBytes > 0, 'Profiling test requires GPU timestamp-query support');
+    if (mode === 'normal') await checkFormats(page);
     console.log('PASS', mode, JSON.stringify({ native: result.native, gpu: result.gpu }));
     // Destroy only the device created by this fixture, after collecting errors.
     await page.evaluate(() => {

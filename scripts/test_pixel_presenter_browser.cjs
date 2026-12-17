@@ -9,6 +9,7 @@ const { execFileSync } = require('node:child_process');
 const puppeteer = require(process.env.PUPPETEER_MODULE || 'puppeteer-core');
 const root = path.join(__dirname, '..');
 const kind = process.argv[2] || 'chrome';
+const prepareTexture = process.argv.includes('--prepare-texture');
 assert(['chrome', 'firefox'].includes(kind), 'Select chrome or firefox');
 const output =
   process.env.SSX3_TEST_OUTPUT || fs.mkdtempSync(path.join(os.tmpdir(), 'ssx3-pixel-' + kind + '-'));
@@ -44,7 +45,7 @@ window.deviceCount=0;
 fixtureWorker.addEventListener('message',e=>{if(e.data?.qaDevice)++window.deviceCount});
 fixtureWorker.addEventListener('error',e=>{window.workerError=e.message});
 fixtureWorker.postMessage({type:'connect',port:link.port2},[link.port2]);
-window.producer=ps2PixelProducer.create({canvas:canvas.transferControlToOffscreen(),port:link.port1,slotBytes:4,onPresent:()=>++shown,onFailure:e=>failures.push(e.message)});
+window.producer=ps2PixelProducer.create({canvas:canvas.transferControlToOffscreen(),port:link.port1,slotBytes:4,prepareTexture:${prepareTexture},onPresent:()=>++shown,onFailure:e=>failures.push(e.message)});
 producer.ready.then(()=>window.initialized=true,e=>window.initError=e.message);
 window.send=(width,height,wide,solid)=>{const bytes=new Uint8Array(width*height*4);for(let y=0;y<height;y++)for(let x=0;x<width;x++){
 const rgb=solid||[(x*13+y*7)%256,(x*3+y*19)%256,(x*23+y*5)%256];bytes.set([...rgb,[0,127,255][x%3]],(y*width+x)*4)}producer.publish(bytes,width,height,wide)};
@@ -290,12 +291,12 @@ async function verify(page, label, frame, width = 129, height = 97) {
   );
   assert.equal(
     notifications,
-    kind === 'firefox' || stats.priority ? 1 : 0,
+    prepareTexture || kind === 'firefox' || stats.priority ? 1 : 0,
     'One wake covers the whole queue of same-size images'
   );
-  if (kind === 'firefox') {
-    assert.equal(stats.bufferWrites, 0, 'Firefox retains its prepared texture-upload path');
-    assert.equal(stats.textureWrites, 14, 'Every Firefox frame must upload its pixels');
+  if (prepareTexture || kind === 'firefox') {
+    assert.equal(stats.bufferWrites, 0, 'Direct texture uploads must bypass the staging buffer');
+    assert.equal(stats.textureWrites, 14, 'Every frame must upload its pixels');
   } else {
     assert(
       stats.bufferWrites > 0 && stats.textureWrites > 0,
@@ -341,6 +342,7 @@ async function verify(page, label, frame, width = 129, height = 97) {
       {
         passed: true,
         kind,
+        prepareTexture,
         checks,
         stats,
         errors,
@@ -352,7 +354,7 @@ async function verify(page, label, frame, width = 129, height = 97) {
       2
     )
   );
-  console.log(JSON.stringify({ passed: true, kind, checks: checks.length, stats, output }));
+  console.log(JSON.stringify({ passed: true, kind, prepareTexture, checks: checks.length, stats, output }));
 })()
   .catch((error) => {
     console.error(error);

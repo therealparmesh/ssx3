@@ -19,6 +19,14 @@ void audio_test_sleep(unsigned microseconds) {
     std::this_thread::sleep_for(std::chrono::microseconds(microseconds));
 }
 void audio_test_publication_checkpoint();
+double now_ms = 0, waited_ms = 0;
+unsigned display_waits = 0;
+double emscripten_get_now() { return now_ms; }
+void emscripten_futex_wait(std::atomic<std::uint32_t> *word, std::uint32_t expected, double timeout) {
+    assert(word->load() == expected && (expected & 1u));
+    ++display_waits;
+    waited_ms = timeout;
+}
 #include HOST_AUDIO_PRODUCER
 
 std::atomic<unsigned> publication_checks{0};
@@ -64,6 +72,34 @@ int main() {
         input[i * 2] = 12345;
         input[i * 2 + 1] = -23456;
     }
+    reset();
+    g_share_display = true;
+    g_last_capacity = 100;
+    g_display_wait = 1;
+    now_ms = 115;
+    g_audio.write = 3839;
+    push_audio(input, 32);
+    assert(display_waits == 0);
+    g_audio.write = 3840;
+    now_ms = 113;
+    push_audio(input, 32);
+    assert(display_waits == 0);
+    now_ms = 114;
+    push_audio(input, 32);
+    push_audio(input, 32);
+    assert(display_waits == 1 && waited_ms == 4);
+    g_display_wait = 2;
+    push_audio(input, 32);
+    assert(display_waits == 1);
+    g_display_wait = 3;
+    now_ms = 119;
+    push_audio(input, 32);
+    assert(display_waits == 2 && waited_ms == 1);
+    g_display_wait = 5;
+    now_ms = 120;
+    push_audio(input, 32);
+    assert(display_waits == 2 && g_audio_source_frames == 7 * 32);
+    g_share_display = false;
     reset();
     g_audio.write = kAudioFrames;
     auto writer = std::async(std::launch::async, [&] { push_audio(input, 32); });

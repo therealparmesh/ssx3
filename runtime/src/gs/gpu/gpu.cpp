@@ -200,9 +200,9 @@ constexpr bool kDiagnostics = false;
 constexpr bool kDiagnostics = true;
 #endif
 
-enum Pipeline { kUpload, kCopyRead, kCopyWrite, kLoadClut, kDisplay, kRaster, kResolve, kSnapshot, kDecode, kPipelines };
+enum Pipeline { kUpload, kCopyRead, kCopyWrite, kLoadClut, kDisplay, kRaster, kResolve, kSnapshot, kDecode, kDecodedRaster, kPipelines };
 const char *const kEntryPoints[kPipelines] = {"upload", "copy_read", "copy_write", "load_clut", "display",
-                                              "raster", "resolve",   "snapshot",   "decode"};
+                                              "raster", "resolve",   "snapshot",   "decode",    "raster"};
 
 constexpr std::uint32_t kParamStride = 256;
 // Only GPU dynamic offsets require a 256-byte stride. Bound the payload at
@@ -804,15 +804,27 @@ struct Decode {
 };
 std::vector<Decode> g_decodes;
 
-void plan_decodes(std::uint32_t prims) {
+bool plan_decodes(std::uint32_t prims) {
     Batch &b = g_batch;
     g_decodes.clear();
-    if (!g_decode || prims <= kDecodePrims) return;
+    if (!g_decode || prims <= kDecodePrims) return false;
+    bool complete = true;
     const std::uint32_t setups = static_cast<std::uint32_t>(b.setups.size() / kSetupWords);
     static const int kKey[] = {12, 13, 14, 15, 16, 17, 20, 22};
     for (std::uint32_t i = 0; i < setups; ++i) {
         std::uint32_t *w = b.setups.data() + i * kSetupWords;
         if (!(w[0] & 2u)) continue;
+        // CLAMP can differ between two uses of the same texture. Check
+        // each sampling region before reusing another setup's decode.
+        const std::uint32_t tw = w[15] & 0xFFu, th = w[15] >> 8;
+        const std::uint32_t mu = (w[7] >> 24) & 3u, mv = (w[7] >> 26) & 3u;
+        const auto inside = [](std::uint32_t mode, std::uint32_t region, std::uint32_t size) {
+            return mode < 2 || ((region & 0x3FFu) < (1u << size) && (region >> 16) < (1u << size));
+        };
+        if (!inside(mu, w[18], tw) || !inside(mv, w[19], th)) {
+            complete = false;
+            continue;
+        }
         bool shared = false;
         for (const Decode &d : g_decodes) {
             const std::uint32_t *o = b.setups.data() + d.setup * kSetupWords;
@@ -825,19 +837,19 @@ void plan_decodes(std::uint32_t prims) {
             }
         }
         if (shared) continue;
-        const std::uint32_t tw = w[15] & 0xFFu, th = w[15] >> 8;
-        const std::uint32_t mu = (w[7] >> 24) & 3u, mv = (w[7] >> 26) & 3u;
-        const auto inside = [](std::uint32_t mode, std::uint32_t region, std::uint32_t size) {
-            return mode < 2 || ((region & 0x3FFu) < (1u << size) && (region >> 16) < (1u << size));
-        };
-        if (!inside(mu, w[18], tw) || !inside(mv, w[19], th)) continue;
         const std::uint32_t words = 1u << (tw + th);
-        if (g_decoded_used + words > kDecodedWords) continue;
-        if (g_scale > 1 && rendered(pages(w[12], w[13], w[14], 0, 0, (1 << tw) - 1, (1 << th) - 1))) continue;
+        if (g_decoded_used + words > kDecodedWords ||
+            (g_scale > 1 && rendered(pages(w[12], w[13], w[14], 0, 0, (1 << tw) - 1, (1 << th) - 1)))) {
+            complete = false;
+            continue;
+        }
         w[24] = g_decoded_used;
         g_decodes.push_back({i, g_decoded_used, words});
         g_decoded_used += words;
     }
+    // A single direct sample requires the general pipeline for the whole
+    // batch. Splitting it could change primitive order or feedback reads.
+    return complete && !g_decodes.empty();
 }
 
 std::uint32_t snapshot_batch(std::uint32_t prims, const Range &fb, const Range &z, std::uint32_t &lo, std::uint32_t &hi) {
@@ -951,7 +963,7 @@ void flush_batch() {
         return;
     }
     const std::uint32_t prims = static_cast<std::uint32_t>(b.prims.size() / kPrimWords);
-    plan_decodes(prims);
+    const bool decoded = plan_decodes(prims);
     const std::uint32_t prim_offset = b.prims.seal();
     const std::uint32_t setup_offset = arena_append(b.setups.data(), b.setups.size() * 4);
     for (const Decode &d : g_decodes)
@@ -964,7 +976,7 @@ void flush_batch() {
     const std::uint32_t param =
         push_params({grid.origin, prim_offset, setup_offset, grid.tiles, grid.list, snapshot_lo, snapshot_hi, grid.mode});
     note_raster(prims, grid.tiles, grid.entries, snapshot);
-    g_commands.push_back({kRaster, grid.width, grid.height, param});
+    g_commands.push_back({decoded ? kDecodedRaster : kRaster, grid.width, grid.height, param});
     mark_rendered(fb);
     if (b.zwrite) mark_rendered(z);
     b.prims.words = 0;
@@ -1833,11 +1845,13 @@ bool init(Mode m) {
         cd.layout = g_pipeline_layout;
         cd.compute.module = module;
         cd.compute.entryPoint = view(kEntryPoints[i]);
-        WGPUConstantEntry constant = WGPU_CONSTANT_ENTRY_INIT;
-        constant.key = view("SCALE");
-        constant.value = static_cast<double>(g_scale);
-        cd.compute.constantCount = 1;
-        cd.compute.constants = &constant;
+        WGPUConstantEntry constants[] = {WGPU_CONSTANT_ENTRY_INIT, WGPU_CONSTANT_ENTRY_INIT};
+        constants[0].key = view("SCALE");
+        constants[0].value = static_cast<double>(g_scale);
+        constants[1].key = view("DECODED_ONLY");
+        constants[1].value = 1;
+        cd.compute.constantCount = i == kDecodedRaster ? 2 : 1;
+        cd.compute.constants = constants;
         g_pipelines[i] = wgpuDeviceCreateComputePipeline(g_device, &cd);
         if (!g_pipelines[i]) return false;
     }
