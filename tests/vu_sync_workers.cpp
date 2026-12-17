@@ -222,6 +222,24 @@ void delayed_branch_operands() {
     constexpr unsigned if_zero = (0x28u << 25) | (1u << 11) | 3u;
     for (unsigned unit : {0u, 1u}) {
         auto &r = ps2::vu::regs(unit);
+        // A NOP between the write and branch makes the new VI visible.
+        // The same lower bits with the immediate flag set must write I.
+        for (const unsigned immediate : {0u, 0x80000000u}) {
+            put(unit, 0, set_one);
+            put(unit, 8, nop, upper_nop | immediate);
+            put(unit, 16, if_zero);
+            put(unit, 24, nop);
+            put(unit, 32, nop, upper_nop | end);
+            put(unit, 40, nop);
+            put(unit, 48, nop, upper_nop | end);
+            put(unit, 56, nop);
+            ps2::vu::code_changed(unit);
+            for (auto run : {ps2::vu::run_fast, ps2::vu::run}) {
+                r = {};
+                run(unit, 0);
+                assert(r.tpc == 48 && r.vi[1] == 1 && r.i == (immediate ? nop : 0u));
+            }
+        }
         const unsigned last = (unit ? 16384u : 4096u) - 8u;
         for (bool jump : {false, true}) {
             for (bool exempt : {false, true}) {

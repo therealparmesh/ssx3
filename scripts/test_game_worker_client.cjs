@@ -198,7 +198,7 @@ async function exercise(userAgent, query, expectedSplit, failureMode, assetUrls)
   assert.equal(initialized, 1);
   const helpers = workers.filter((w) => w.name === 'em-pthread');
   assert.equal(helpers.length, userAgent.startsWith('Firefox/') ? (expectedSplit ? 1 : 2) : 0);
-  assert.equal(!!Module.inlineVU, helpers.length === 1);
+  assert.equal(Module.inlineVU, expectedSplit);
   assert.equal(workers.length, (expectedSplit ? 2 : 1) + helpers.length);
   for (const [i, thread] of helpers.entries()) {
     const channel = ports[i + Number(expectedSplit)];

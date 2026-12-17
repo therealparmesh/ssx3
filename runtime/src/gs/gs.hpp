@@ -91,6 +91,9 @@ bool copy_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uin
 // callers receive an owned image in rgba, independent of the field history.
 bool copy_frame(const DisplayRegs &regs, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height,
                 const std::uint32_t **borrowed = nullptr);
+#if defined(PS2_GPU) && defined(__EMSCRIPTEN__)
+bool take_ready_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height, const std::uint32_t **borrowed);
+#endif
 bool attach_window(int kind, void *display, std::uint64_t window, void *surface, const char *selector, std::uint32_t width,
                    std::uint32_t height);
 void resize_window(std::uint32_t width, std::uint32_t height);

@@ -1,76 +1,90 @@
 # Release status
 
 [Home](../README.md) · [Build guide](building.md) · [Validation](validation.md) ·
-[Full experiment log](https://github.com/therealparmesh/ssx3/blob/0cb7331922f05b3afcd6f11b777371028f56653d/docs/release-status.md)
+[Earlier experiment log](https://github.com/therealparmesh/ssx3/blob/0cb7331922f05b3afcd6f11b777371028f56653d/docs/release-status.md)
 
-**December 15, 2026 ·
-[WebGPU candidate 0cb7331](https://github.com/therealparmesh/ssx3/commit/0cb7331922f05b3afcd6f11b777371028f56653d)
-· Qualification open**
+## December 16, 2026 · Desktop WebGPU
 
-Firefox completed three 90-second runs at 60 submissions per second on two physical cores with four
-hardware threads. Restricting the same machine to two hardware threads exposed late frames and a
-short audio interruption. The stricter configuration remains a release blocker.
+**All six runs passed the 25 ms timing gate.** The same local player submitted 32,399 frames over
+nine minutes. Each 90-second window included loading and automated play. Tests ran on Linux with a
+Ryzen 7 8745HS and Radeon 780M, using Firefox 162.0 and Chromium 158.0.8127.107 with WebGPU enabled.
 
-## Desktop results
+| Browser and course             | Logical CPUs | Submissions/s | 99th percentile | Longest gap |
+| ------------------------------ | -----------: | ------------: | --------------: | ----------: |
+| Firefox · Snow Jam · fresh     |           16 |        60.000 |        17.18 ms |    17.60 ms |
+| Firefox · Snow Jam · returning |           16 |        60.000 |        17.18 ms |    19.16 ms |
+| Firefox · Happiness · fresh    |           16 |        60.000 |        17.18 ms |    17.50 ms |
+| Chromium · Snow Jam · fresh    |           16 |        59.997 |        17.46 ms |    19.46 ms |
+| Firefox · Snow Jam · repeat    |           16 |        60.000 |        17.24 ms |    17.96 ms |
+| Firefox · Snow Jam · stress    |            2 |        59.989 |        19.50 ms |    24.06 ms |
 
-The tests used Linux, a Radeon 780M, Firefox 162 and Chromium 158. The
-[test browsers explicitly enabled WebGPU](validation.md#browser-setup). Fresh profiles without those
-overrides failed to start the player on this host. Each run included loading and automated play.
+Firefox loopback matched all 21,601,280 stereo frames at a fixed offset per recording. Chromium
+audio checks end at the worklet. Neither browser reported an underrun or image replacement.
 
-### Two cores with four hardware threads
+The stress test alone pinned the browser and driver to logical CPUs 0 and 1, one thread on each of
+two physical cores. The player imposes no CPU limit. The stress result leaves 0.94 ms of margin.
+Broader hardware coverage remains open.
 
-| Firefox course | Submissions/s | 99th percentile | Longest gap | Gaps over 25 ms | Missing stereo frames |
-| -------------- | ------------: | --------------: | ----------: | --------------: | --------------------: |
-| Snow Jam       |        60.000 |        17.68 ms |    20.58 ms |               0 |                     0 |
-| Metro-City     |        60.000 |        17.66 ms |    20.56 ms |               0 |                     0 |
-| Happiness      |        60.000 |        17.86 ms |    21.18 ms |               0 |                     0 |
+### Returning Firefox and the 31.90 ms gap
 
-With CPU affinity set to 0, 1, 8 and 9, the browser submitted **16,200 frames** across three runs.
-The Firefox output captured through PipeWire matched all **12,960,768 stereo frames**.
+The earlier Snow Jam trace sampled an empty queue just before a late refresh during loading. A first
+revision waited for the queue to empty before checking for a completed GPU readback. It passed
+ordinary playback but an instrumented replay recorded a 31.18 ms gap at 2.93 seconds.
 
-### Two cores with two hardware threads
+The renderer now checks while one or zero images remain. Between render batches it can hand off a
+completed readback before the next game frame, without waiting on the GPU or advancing emulation.
+The GPU fixture verifies order, field mode and single consumption. A separate instrumented two-CPU
+trial recorded a 29.06 ms gap and 512 silent stereo frames in loopback despite no worklet shortage.
+The final uninstrumented stress test passed. These observations cannot isolate a single cause for
+every delay.
 
-| Browser and course             | Submissions/s | 99th percentile | Longest gap | Gaps over 25 ms | Missing stereo frames |
-| ------------------------------ | ------------: | --------------: | ----------: | --------------: | --------------------: |
-| Firefox · Snow Jam · fresh     |        59.966 |        19.24 ms |    33.54 ms |               3 |                   256 |
-| Firefox · Snow Jam · returning |        60.000 |        20.62 ms |    25.52 ms |               2 |                     0 |
-| Firefox · Happiness · fresh    |        60.000 |        20.84 ms |    28.44 ms |               3 |                     0 |
-| Chromium · Snow Jam · fresh    |        59.998 |        19.01 ms |    33.49 ms |               1 |                     0 |
+## Renderer changes
 
-With CPU affinity set to 0 and 1, the fresh Firefox Snow Jam run drained its queue between 60.00 and
-60.17 seconds. The audio interruption lasted **5.33 ms**. In the returning profile and on Happiness,
-the last refresh before each late submission had at least two images queued.
+The renderer writes primitives directly into the submission arena. An intervening uncached texture
+upload moves the unfinished batch into temporary storage to keep its records contiguous. A separate
+45-second Firefox Snow Jam trace counted 49,983,378 direct records and 119,167 records in
+interrupted batches. After accounting for 72,742 records copied out of the arena, this avoided
+101.54 MiB/s of CPU copying. The figure excludes GPU transfers and does not establish a frame rate
+improvement.
 
-Moving the test driver to CPUs 4 and 5 left three Firefox gaps during loading. The longest was 31.66
-ms. One included 11.22 ms inside GPU submission. All 4,320,256 captured stereo frames matched in
-that run. Chromium audio measurements end at the worklet.
+The address lookup table shrank from 208,896 entries to 204. All 835,584 instruction slots were
+checked. Lower dispatch counts did not establish a throughput gain. The split player reserves 4,864
+audio frames, including two extra 128-frame blocks to cover scheduling delays.
 
-## What changed
+## Previous two-CPU results
 
-- **Firefox workers.** The default player runs VU1 on the emulation thread. This removes a second
-  packet stream, a 16 MiB queue and a 16 MiB worker stack. Sampled emulation CPU time fell from
-  58.98 to 49.52 seconds across two comparable 90-second runs. This measurement excludes the
-  renderer and browser.
-- **Graphics.** The rasterizer reuses primitive bounds, rejects fully clipped triangles earlier and
-  avoids division at the native tile stride.
-- **Memory.** The starting Wasm heap remains 256 MiB. Longer runs and graphics recovery can grow it.
-  Removing allocations inside that reservation does not imply an equivalent reduction in resident
-  memory.
+Each count below records intervals above 25 ms in a 90-second run. The first three columns after the
+build name are Firefox. Chromium used a fresh Snow Jam profile. The earlier unrestricted comparison
+recorded one late interval in returning Firefox and zero in the other three runs.
 
-A fourth buffered image still left two late submissions with the queue full. Capping parallel reads,
-batching Firefox wakeups and removing the secondary wake also missed deadlines. The
-[experiment log](https://github.com/therealparmesh/ssx3/blob/0cb7331922f05b3afcd6f11b777371028f56653d/docs/release-status.md)
-retains those trials and the older course matrix.
+| Build                           | Fresh Snow Jam | Returning Snow Jam | Happiness | Chromium | Longest gap |
+| ------------------------------- | -------------: | -----------------: | --------: | -------: | ----------: |
+| Geometry upload                 |              1 |                  2 |         1 |        0 |    27.00 ms |
+| Presenter wake-up               |              2 |                  1 |         1 |        2 |    35.79 ms |
+| Dispatch index                  |              0 |                  0 |         3 |        5 |    51.83 ms |
+| CPU translation                 |              1 |                  1 |         0 |        2 |    32.36 ms |
+| Frame throughput and delivery   |              5 |                  1 |         2 |        1 |     32.4 ms |
+| WebGPU command encoding         |              1 |                  0 |         1 |        2 |    32.82 ms |
+| Compact geometry                |              4 |                  2 |         3 |        3 |     43.9 ms |
+| Vector interpreter              |              2 |                  0 |         1 |        0 |    31.74 ms |
+| Packet scanner and presentation |              3 |                  0 |         1 |        0 |     34.8 ms |
+| Cache and audio changes         |              1 |                  2 |         0 |        1 |    34.24 ms |
+| Initial run                     |              1 |                  3 |         0 |        1 |    30.75 ms |
+
+Earlier failures included a 512-frame playback offset change and a separate loss of 128 audio frames
+with three image replacements. Expanding the frame pool, widening the late-frame window, changing
+read concurrency and batching Firefox wake-ups all left missed deadlines or audio regressions. Keep
+the original limits when comparing new builds.
 
 ## Coverage and open issues
 
-| Area     | Evidence                                                          | Remaining limit                                                                                  |
-| -------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| Runtime  | 34 native checks passed                                           | Generated code and game data require a separate build                                            |
-| Graphics | 13 GPU modes per browser, including compute loss and failed reads | Video can freeze during device recovery. The spontaneous reset remains unexplained.              |
-| Input    | 31 simulated controller checkpoints per browser                   | Bluetooth latency and physical controller compatibility remain unverified                        |
-| Mobile   | Automated touch and rotation fixtures                             | The reported iPhone 14 tab restart during touch play remains unverified                          |
-| Courses  | Three timed Firefox courses on this candidate                     | Earlier checks of 19 additional events covered partial runs. A complete career remains untested. |
+- All 35 native checks and 27 JavaScript checks passed. Both browsers passed 15 presenter checks and
+  all 13 WebGPU fixture cases, including read failure and device loss. Recovery can still interrupt
+  video.
+- Earlier tests covered simulated controllers, rotation and touch. Physical Bluetooth controllers
+  and the reported iPhone 14 tab restart remain unverified.
+- These timings cover two courses. A full career, other hardware and the hosted build require
+  separate validation.
 
 ## Release criteria
 

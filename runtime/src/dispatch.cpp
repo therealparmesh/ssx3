@@ -3,6 +3,7 @@
 #include "binary_file.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cstdio>
 #include <set>
 #include <string>
@@ -12,10 +13,47 @@ namespace ps2 {
 
 namespace {
 
-std::vector<UnitInfo> g_units;
-std::vector<const UnitInfo *> g_index;
-std::uint32_t g_origin = 0;
-std::uint32_t g_unit_size = 1;
+// Index guest address ranges independently of the translator's choice of
+// function boundaries. Each bucket starts at its first possible owner.
+class UnitIndex {
+  public:
+    void reset(const UnitInfo *units, std::uint32_t count) {
+        units_.clear();
+        first_.clear();
+        if (!count) return;
+        units_.assign(units, units + count);
+        std::sort(units_.begin(), units_.end(), [](const auto &a, const auto &b) { return a.base < b.base; });
+        origin_ = units_.front().base;
+        const auto &last = units_.back();
+        const auto extent = last.base - origin_ + last.size - 1;
+        // Round the mean span up to a power of two. Even a sparse image
+        // needs at most one index entry per unit, regardless of alignment.
+        shift_ = std::min(31u, static_cast<unsigned>(std::bit_width(extent / count)));
+        first_.resize((extent >> shift_) + 1);
+        std::uint32_t owner = 0;
+        for (std::uint32_t i = 0; i < first_.size(); ++i) {
+            const auto start = origin_ + (i << shift_);
+            while (owner + 1 < count && start >= units_[owner].base && start - units_[owner].base >= units_[owner].size) ++owner;
+            first_[i] = owner;
+        }
+    }
+
+    const UnitInfo *find(std::uint32_t pc) const {
+        const auto bucket = (pc - origin_) >> shift_;
+        if (pc < origin_ || bucket >= first_.size()) return nullptr;
+        for (auto i = first_[bucket]; i < units_.size() && units_[i].base <= pc; ++i)
+            if (pc - units_[i].base < units_[i].size) return &units_[i];
+        return nullptr;
+    }
+
+  private:
+    std::vector<UnitInfo> units_;
+    std::vector<std::uint32_t> first_;
+    std::uint32_t origin_ = 0;
+    unsigned shift_ = 0;
+};
+
+UnitIndex g_units;
 std::set<std::uint32_t> g_misses;
 std::set<std::string> g_module_misses;
 
@@ -95,10 +133,25 @@ const UnitInfo *module_unit(const ModuleInfo &m, std::uint32_t offset) {
     return nullptr;
 }
 
-const UnitInfo *unit_for(std::uint32_t pc) {
-    const std::uint32_t slot = (pc - g_origin) / g_unit_size;
-    if (pc < g_origin || slot >= g_index.size()) return nullptr;
-    return g_index[slot];
+struct Target {
+    UnitFn function = nullptr;
+    std::uint16_t entry = 0;
+    const Instance *module = nullptr;
+};
+
+Target resolve(std::uint32_t pc) {
+    if (const auto *unit = g_units.find(pc)) {
+        const auto entry = unit->entries[(pc - unit->base) >> 2];
+        if (entry) return {unit->function, entry};
+    }
+    if (const auto *instance = instance_for(pc)) {
+        const auto offset = pc - instance->base;
+        if (const auto *unit = module_unit(*instance->module, offset)) {
+            const auto entry = unit->entries[(offset - unit->base) >> 2];
+            if (entry) return {unit->function, entry, instance};
+        }
+    }
+    return {};
 }
 
 void record_miss(std::uint32_t pc) {
@@ -115,48 +168,24 @@ void record_miss(std::uint32_t pc) {
 
 } // namespace
 
-void register_units(const UnitInfo *units, std::uint32_t count) {
-    g_units.assign(units, units + count);
-    if (g_units.empty()) return;
-    std::sort(g_units.begin(), g_units.end(), [](const UnitInfo &a, const UnitInfo &b) { return a.base < b.base; });
-    g_origin = g_units.front().base;
-    g_unit_size = g_units.front().size;
-    g_index.assign((g_units.back().base - g_origin) / g_unit_size + 1, nullptr);
-    for (const UnitInfo &u : g_units) g_index[(u.base - g_origin) / g_unit_size] = &u;
-}
+void register_units(const UnitInfo *units, std::uint32_t count) { g_units.reset(units, count); }
 
 void register_modules(const ModuleInfo *modules, std::uint32_t count) {
     g_modules = modules;
     g_module_count = count;
     g_instances.clear();
+    g_module_span = 0;
     for (std::uint32_t k = 0; k < count; ++k) g_module_span = std::max(g_module_span, modules[k].size);
 }
 
-bool has_code(std::uint32_t pc) {
-    const UnitInfo *u = unit_for(pc);
-    if (u && u->entries[(pc - u->base) >> 2] != 0) return true;
-    const Instance *m = instance_for(pc);
-    const UnitInfo *mu = m ? module_unit(*m->module, pc - m->base) : nullptr;
-    return mu && mu->entries[(pc - m->base - mu->base) >> 2] != 0;
-}
+bool has_code(std::uint32_t pc) { return resolve(pc).entry != 0; }
 
 void dispatch(Cpu &c, std::uint32_t, std::uint32_t depth) {
     const std::uint32_t pc = c.pc;
     if (pc & kUnwind) return;
     if (pc == kHandlerReturn || pc == kIdle) return;
-    const UnitInfo *u = unit_for(pc);
-    const std::uint16_t id = u ? u->entries[(pc - u->base) >> 2] : 0;
-    if (!id) {
-        if (const Instance *m = instance_for(pc)) {
-            const std::uint32_t base = m->base;
-            const UnitInfo *mu = module_unit(*m->module, pc - base);
-            const std::uint16_t entry = mu ? mu->entries[(pc - base - mu->base) >> 2] : 0;
-            if (entry) {
-                c.base = base;
-                mu->function(c, entry, depth);
-                return;
-            }
-        }
+    const auto target = resolve(pc);
+    if (!target.entry) {
         record_miss(pc);
         char reason[64];
         std::snprintf(reason, sizeof reason, "missing code at 0x%08X (ra 0x%08X)", pc, c.r[31].w[0]);
@@ -168,7 +197,13 @@ void dispatch(Cpu &c, std::uint32_t, std::uint32_t depth) {
         c.pc = pc | kUnwind;
         return;
     }
-    u->function(c, id, depth);
+    if (target.module) c.base = target.module->base;
+    // Generated tail jumps can re-enter dispatch indefinitely. Require the
+    // same stack guarantee here. Asyncify uses the outer trampoline instead.
+#if defined(__clang__) && (!defined(__wasm__) || defined(__wasm_tail_call__))
+    [[clang::musttail]]
+#endif
+    return target.function(c, target.entry, depth);
 }
 
 void call(Cpu &c, std::uint32_t target, std::uint32_t depth) {

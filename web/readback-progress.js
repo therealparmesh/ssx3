@@ -53,7 +53,8 @@
       ++state.pending;
       // Give larger command batches time to complete before the first
       // progress submission. Outstanding reads share the original deadline.
-      schedule(queue, state, firstPollMs);
+      if (state.timer === null)
+        schedule(queue, state, typeof firstPollMs === 'function' ? firstPollMs() : firstPollMs);
       return result.finally(() => {
         if (--state.pending || queues.get(queue) !== state) return;
         if (state.timer !== null) {

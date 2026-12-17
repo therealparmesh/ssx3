@@ -99,3 +99,55 @@ assert.equal(Module.singleCommandSubmission[0], null);
 console.log(
   'GPU submission: one-array reuse, exact ordering, cleared references, exceptions and reentrant calls passed'
 );
+
+// Replay the production Wasm command layout with non-sequential parameter
+// indices. A new pass must bind its first pipeline again after device recovery.
+{
+  const source = fs.readFileSync(path.join(__dirname, '../runtime/src/gs/gpu/gpu.cpp'), 'utf8');
+  const start = source.indexOf('EM_JS(void, ps2_webgpu_encode_pass,');
+  assert(start >= 0);
+  const body = source.slice(source.indexOf('{', start), source.indexOf('\n});', start) + 2);
+  const heap = new Uint32Array(new SharedArrayBuffer(1024));
+  const calls = [];
+  const pass = {
+    setPipeline(pipeline) {
+      calls.push(['pipeline', pipeline]);
+    },
+    setBindGroup(index, group, words, at, count) {
+      assert.equal(index, 0);
+      assert.equal(group, 'binding');
+      assert.equal(count, 1);
+      calls.push(['bind', words[at]]);
+    },
+    dispatchWorkgroups(x, y, z) {
+      calls.push(['dispatch', x, y, z]);
+    },
+  };
+  const objects = [null, pass, 'binding', 'upload', 'raster', 'replacement'];
+  const encode = vm.runInNewContext(
+    '(function(encoder,binding,pipelines,commands,count,stride,offset)' + body + ')',
+    { HEAPU32: heap, WebGPU: { getJsObject: (handle) => objects[handle] } }
+  );
+  heap.set([3, 4], 4);
+  heap.set([1, 2, 3, 7, 1, 5, 6, 0, 0, 0, 2, 1, 1, 4, 0, 2], 16);
+  const before = heap.slice(0, 32);
+  encode(1, 2, 16, 64, 0, 256, 200);
+  encode(1, 2, 16, 64, 4, 256, 200);
+  assert.deepEqual(heap.slice(0, 32), before);
+  heap[5] = 5;
+  encode(1, 2, 16, 64, 1, 256, 200);
+  assert.deepEqual(calls, [
+    ['pipeline', 'raster'],
+    ['bind', 1792],
+    ['dispatch', 2, 3, 1],
+    ['bind', 0],
+    ['dispatch', 5, 6, 1],
+    ['pipeline', 'upload'],
+    ['bind', 256],
+    ['pipeline', 'raster'],
+    ['bind', 512],
+    ['pipeline', 'replacement'],
+    ['bind', 1792],
+    ['dispatch', 2, 3, 1],
+  ]);
+}

@@ -1,4 +1,5 @@
 #include "ps2/generated.hpp"
+#include "ps2/system.hpp"
 #include "units.hpp"
 
 #include <cstdio>
@@ -15,6 +16,40 @@ void expect(bool value, const char *message) {
     if (!value) throw std::runtime_error(message);
 }
 
+void check_registration() {
+    constexpr std::uint16_t ids[] = {1, 0, 2, 3};
+    const auto run = [](ps2::Cpu &cpu, std::uint32_t entry, std::uint32_t depth) { cpu.pc = entry + depth; };
+    // Exercise gaps, adjacent units in one bucket, and an image whose
+    // address range is much larger than its translated code.
+    const ps2::UnitInfo units[] = {
+        {base + 0x1000000, 16, run, ids},
+        {base + 12, 8, run, ids + 2},
+        {base, 12, run, ids},
+    };
+    ps2::register_units(units, 3);
+    for (auto offset : {0u, 8u, 12u, 16u, 0x1000000u, 0x100000cu}) expect(ps2::has_code(base + offset), "Lost a registered entry");
+    for (auto pc : {base - 4, base + 4, base + 20, base + 0xfffffc, base + 0x1000010})
+        expect(!ps2::has_code(pc), "Lookup crossed a gap or an empty entry");
+
+    // A missing main-image entry may still be supplied by a loaded overlay.
+    const ps2::UnitInfo overlay{0, 8, run, ids + 2};
+    const ps2::ModuleInfo module{"fixture", base, 8, nullptr, 0, &overlay, 1};
+    ps2::register_modules(&module, 1);
+    ps2::Cpu cpu{};
+    cpu.base = 123;
+    cpu.pc = base;
+    ps2::dispatch(cpu, 0, 5);
+    expect(cpu.pc == 6 && cpu.base == 123, "Overlay shadowed a main-image entry");
+    cpu.pc = base + 4;
+    expect(ps2::has_code(cpu.pc), "Overlay entry missing");
+    ps2::dispatch(cpu, 0, 5);
+    expect(cpu.pc == 8 && cpu.base == base, "Overlay dispatch used the wrong entry or base");
+    ps2::register_modules(nullptr, 0);
+    expect(!ps2::has_code(base + 4), "Stale overlay after unregistering");
+    ps2::register_units(nullptr, 0);
+    expect(!ps2::has_code(base), "Stale entry after unregistering");
+}
+
 void execute(ps2::Cpu &cpu) {
     unsigned dispatches = 0;
     while (cpu.pc != done) {
@@ -27,6 +62,7 @@ void execute(ps2::Cpu &cpu) {
 
 int main() {
     try {
+        check_registration();
         ps2::warm_generated_code(); // Older generated code has no callbacks.
         register_generated_code();
         ps2::Cpu sentinel;
@@ -59,6 +95,24 @@ int main() {
         execute(cpu);
         expect(cpu.r[3].w[0] == 17 && cpu.r[18].w[0] == 7, "Cross-unit fallthrough was lost");
         expect(cpu.budget == budget - 6, "Fallthrough instruction accounting changed");
+        for (const auto start : {0x4FCu, 0x500u}) {
+            cpu = {};
+            cpu.pc = base + start;
+            cpu.budget = budget;
+            cpu.r[5].w[0] = 10000;
+            cpu.r[31].w[0] = done;
+            ps2::dispatch(cpu, 0, 0);
+            expect(cpu.pc == done, "Short loop returned to the outer dispatcher");
+            const auto extra = start == 0x500u ? 1 : 0;
+            expect(cpu.r[4].w[0] == 10000 && cpu.r[6].w[0] == 10000u + extra && cpu.r[7].w[0] == 1, "Loop delay slots changed");
+            expect(cpu.budget == budget - 30002 - 2 * extra, "Short loop instruction accounting changed");
+        }
+        cpu = {};
+        cpu.pc = base + 0x520;
+        cpu.budget = budget;
+        cpu.r[31].w[0] = done;
+        ps2::dispatch(cpu, 0, 0);
+        expect(cpu.pc == done && cpu.r[2].w[0] == 17 && cpu.budget == budget - 2, "Entry after a moved boundary was lost");
         std::puts("Generated control flow: 100000 calls, jumps and delay slots passed");
     } catch (const std::exception &error) {
         std::fprintf(stderr, "%s\n", error.what());

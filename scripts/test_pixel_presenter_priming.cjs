@@ -12,7 +12,7 @@ execFileSync('python3', [
   root + '/web/frame-presentation.js',
   temp + '/frame-clock.js',
 ]);
-async function exercise(firefox, hasScheduler = false) {
+async function exercise(firefox, hasScheduler = false, hasAsyncWait = false) {
   let raf,
     listener,
     shown = 0,
@@ -109,12 +109,22 @@ async function exercise(firefox, hasScheduler = false) {
       };
     },
   };
+  const wakes = [];
+  const atomics = Object.create(Atomics);
+  atomics.waitAsync = hasAsyncWait
+    ? (array, index, value, delay) => {
+        assert.ok(!firefox && hasScheduler, 'Only the buffered presenter should request a wake');
+        assert.equal(Atomics.load(array, index), value);
+        assert.ok(delay > 0);
+        return { async: true, value: new Promise((resolve) => wakes.push(resolve)) };
+      }
+    : undefined;
   const scope = {
     performance: { now: () => stamp },
     Uint8Array,
     Int32Array,
     SharedArrayBuffer,
-    Atomics,
+    Atomics: atomics,
     MessagePort: class {},
     navigator: {
       userAgent: firefox ? 'Firefox/158.0' : 'Chromium/156.0',
@@ -239,6 +249,15 @@ async function exercise(firefox, hasScheduler = false) {
       assert.equal(shown, 7, 'Normal refresh delivery gets priority over the backup');
     }
     stamp = delayedStamp + 3;
+    if (!firefox && hasScheduler && hasAsyncWait) {
+      const wake = wakes.pop();
+      for (const stale of wakes.splice(0)) stale('timed-out');
+      await Promise.resolve();
+      assert.equal(shown, 7, 'Expired waits cannot consume the current deadline');
+      wake('timed-out');
+      await Promise.resolve();
+      assert.equal(shown, 8, 'The independent wake can win before a delayed timer');
+    }
     prepare();
     assert.equal(shown, 8, 'One overdue refresh should use the prepared upload');
     await publish(10);
@@ -280,6 +299,11 @@ async function exercise(firefox, hasScheduler = false) {
     producer.pause(true);
     await deliver();
     assert.equal(timers.size, 0, 'Pause cancels a live backup');
+    if (!firefox && hasScheduler && hasAsyncWait) {
+      for (const wake of wakes.splice(0)) wake('timed-out');
+      await Promise.resolve();
+      assert.equal(shown, 12, 'Pause invalidates all pending wakes');
+    }
     producer.pause(false);
     await deliver();
     await publish(15);
@@ -579,6 +603,12 @@ async function exercise(firefox, hasScheduler = false) {
       await publish(start + 4);
       stamp = origin + 19.1;
       prepare();
+      if (firefox)
+        assert.equal(
+          [...timers.values()].filter((t) => t.due > stamp + 10).length,
+          1,
+          'Reserve the refill deadline before the next upload task'
+        );
       prepare();
       assert.equal(shown, start + 2);
       if (refill) await publish(start + 5);
@@ -637,6 +667,242 @@ async function exercise(firefox, hasScheduler = false) {
     assert.equal(shown, previousShown + 4, 'Do not repeat the fresh frame on a late callback');
     assert.equal(producer.free.length, 3);
   }
+  if (firefox) {
+    // A backup wins just before RAF. The next timer is already queued
+    // for the correct tick. The covered RAF must relax the refill check
+    // without putting that timer back at the end of the task queue.
+    producer.pause(true);
+    await deliver();
+    producer.pause(false);
+    await deliver();
+    const base = shown;
+    for (let i = 1; i <= 3; ++i) await publish(base + i);
+    tick();
+    const origin = stamp;
+    prepare();
+    await publish(base + 4);
+    stamp = origin + 17;
+    prepare();
+    prepare();
+    assert.equal(shown, base + 2);
+    const deadline = [...timers].find(([, task]) => task.due > stamp + 10);
+    assert.ok(deadline);
+    stamp = origin + 18;
+    raf(origin + 1000 / 60);
+    assert.ok(timers.has(deadline[0]), 'Retain the matching timer on a covered callback');
+    stamp = origin + 35;
+    prepare();
+    assert.equal(shown, base + 3, 'Two images suffice after the real callback');
+    prepare();
+    raf(origin + 2000 / 60);
+    assert.equal(shown, base + 3);
+    tick();
+    assert.equal(shown, base + 4);
+    assert.equal(producer.free.length, 3);
+  }
+  if (firefox) {
+    // Snow Jam skipped the callback after a timer drew from a two-image queue.
+    // A publication after that draw leaves a spare even without a third image.
+    producer.pause(true);
+    await deliver();
+    producer.pause(false);
+    await deliver();
+    const start = shown;
+    for (let i = 1; i <= 3; ++i) await publish(start + i);
+    tick();
+    const origin = stamp;
+    prepare();
+    stamp = origin + 18;
+    prepare();
+    prepare();
+    assert.equal(shown, start + 2);
+    await publish(start + 4);
+    stamp = origin + 36;
+    prepare();
+    prepare();
+    assert.equal(shown, start + 3, 'Cover the second tick after a proven refill with a spare');
+    await publish(start + 5);
+    stamp = origin + 54;
+    prepare();
+    assert.equal(shown, start + 3, 'No third timer draw');
+    raf(origin + 50);
+    tick();
+    assert.equal(producer.free.length, 3);
+    assert.deepEqual(
+      pixels.slice(start),
+      [1, 2, 3, 4, 5].map((i) => start + i)
+    );
+  }
+  if (firefox) {
+    // Snow Jam published a frame 10.26 ms after an emptying draw. Its
+    // notification still had not arrived when the refresh ran at 23.76 ms.
+    producer.pause(true);
+    await deliver();
+    producer.pause(false);
+    await deliver();
+    for (let i = 1; i <= 3; ++i) await publish(shown + i);
+    tick();
+    prepare();
+    tick();
+    prepare();
+    tick();
+    const start = shown;
+    const origin = stamp;
+    prepare();
+    stamp = origin + 10.26;
+    producer.publish(new Uint8Array([start + 1, 0, 0, 255]), 1, 1, false);
+    stamp = origin + 14;
+    prepare();
+    assert.equal(shown, start, 'Preparation alone cannot advance the display clock');
+    stamp = origin + 19;
+    prepare();
+    assert.equal(shown, start + 1, 'Discover a silent publication before the late refresh');
+    stamp = origin + 23.76;
+    raf(origin + 1000 / 60);
+    await deliver();
+    prepare();
+    assert.equal(shown, start + 1, 'Late message and refresh cannot repeat a shared slot');
+    assert.equal(producer.free.length, 3);
+  }
+  if (firefox || hasScheduler) {
+    // Snow Jam delivered a second empty refresh 11.35 ms after a late
+    // draw. The producer published before its message reached this worker.
+    producer.pause(true);
+    await deliver();
+    producer.pause(false);
+    await deliver();
+    const start = shown;
+    for (let i = 1; i <= 3; ++i) await publish(i);
+    for (let i = 0; i < 3; ++i) {
+      tick();
+      prepare();
+    }
+    const origin = stamp;
+    stamp = origin + 16.8;
+    raf(origin + 1000 / 60);
+    stamp = origin + 22.57;
+    await publish(4);
+    assert.equal(shown, start + 4);
+    prepare();
+    stamp = origin + 32.6;
+    prepare();
+    stamp = origin + 33.92;
+    raf(origin + 2000 / 60);
+    stamp = origin + 39.65;
+    producer.publish(new Uint8Array([5, 0, 0, 255]), 1, 1, false);
+    stamp = origin + 40.8;
+    prepare();
+    assert.equal(shown, start + 5, 'Find the new frame even if its message is delayed');
+    stamp = origin + 43.08;
+    await deliver();
+    stamp = origin + 51.62;
+    raf(origin + 50);
+    prepare();
+    assert.equal(shown, start + 5, 'The delayed message must not repeat the frame');
+    assert.deepEqual(pixels.slice(-5), [1, 2, 3, 4, 5]);
+    assert.equal(producer.free.length, 3);
+  }
+  if (firefox) {
+    // The refresh stamp came 2.04 ms before its callback. The first
+    // publication was ready 5.92 ms after the callback. The next real
+    // refresh can be too close to drain another image immediately.
+    producer.pause(true);
+    await deliver();
+    producer.pause(false);
+    await deliver();
+    for (let i = 1; i <= 2; ++i) await publish(i);
+    for (let i = 3; i <= 20; ++i) {
+      await publish(i);
+      tick();
+      prepare();
+    }
+    tick();
+    prepare();
+    tick();
+    prepare();
+    const base = shown,
+      origin = stamp;
+    stamp = origin + 16.02;
+    raf(origin + 13.98);
+    stamp = origin + 21.94;
+    await publish(21);
+    assert.equal(shown, base + 1, 'Recover the late-delivered empty refresh');
+    stamp = origin + 25;
+    await publish(22);
+    prepare();
+    stamp = origin + 30.66;
+    raf(stamp);
+    assert.equal(shown, base + 1, 'An early next refresh cannot cause a burst');
+    stamp = origin + 33;
+    await publish(23);
+    prepare();
+    stamp = origin + 36;
+    prepare();
+    assert.equal(shown, base + 2, 'Use the next eligible backup only once');
+    stamp = origin + 47;
+    raf(origin + 46.68);
+    prepare();
+    assert.equal(shown, base + 3);
+    assert.deepEqual(pixels.slice(-3), [21, 22, 23]);
+    // A previous late draw put this empty refresh only 10.6 ms after
+    // submission. The next upload still landed within one tick plus 1.2 ms.
+    const prior = stamp;
+    stamp = prior + 10.76;
+    raf(prior + 10.6);
+    stamp = prior + 17.86;
+    await publish(24);
+    assert.equal(shown, base + 4, 'Recover a short interval after a late draw');
+    stamp = prior + 27.22;
+    raf(prior + 26.54);
+    assert.equal(shown, base + 4, 'A later callback must not repeat the recovered image');
+    assert.equal(producer.free.length, 3);
+  }
+  if (firefox) {
+    // Timings from the two Snow Jam traces, relative to the last draw.
+    // The third case crosses the deadline and must wait for a real refresh.
+    for (const [empty, callback, upload, next, recover] of [
+      [11.46, 11.64, 22.72, 28.54, true],
+      [10.54, 11.24, 22.18, 27.74, true],
+      [11.46, 11.64, 23.1, 28.54, false],
+      [9.5, 9.7, 21.6, 26.17, false],
+    ]) {
+      producer.pause(true);
+      await deliver();
+      producer.pause(false);
+      await deliver();
+      for (let i = 1; i <= 3; ++i) await publish(i);
+      tick();
+      prepare();
+      tick();
+      prepare();
+      const lastStamp = stamp + 1000 / 60;
+      const origin = lastStamp + 1000 / 60 - empty;
+      stamp = origin;
+      raf(lastStamp);
+      prepare();
+      const base = shown;
+      assert.equal(producer.free.length, 3);
+      stamp = origin + callback;
+      raf(origin + empty);
+      stamp = origin + upload;
+      await publish(4);
+      assert.equal(shown, base + Number(recover), 'Respect both shortened-refresh limits');
+      if (recover) {
+        stamp += 1;
+        await publish(5);
+        prepare();
+      }
+      stamp = origin + next + 0.2;
+      raf(origin + next);
+      prepare();
+      assert.equal(shown, base + 1, 'A close callback must not draw twice');
+      tick();
+      prepare();
+      assert.equal(shown, base + (recover ? 2 : 1));
+      assert.equal(producer.free.length, 3);
+      if (recover) assert.deepEqual(pixels.slice(-2), [4, 5]);
+    }
+  }
   assert.equal(producer.replacements, 0);
   assert.deepEqual(failures, []);
   producer.close();
@@ -644,8 +910,9 @@ async function exercise(firefox, hasScheduler = false) {
 (async () => {
   await exercise(false);
   await exercise(true);
-  await exercise(true, true);
+  await exercise(true, true, true);
   await exercise(false, true);
+  await exercise(false, true, true);
   console.log(
     'PASS: full-depth startup/resume; two-frame wait; prepared-frame ownership/order; recovered slots; invalid-depth side-effect guard; Firefox, Chromium, with and without the scheduling API.'
   );

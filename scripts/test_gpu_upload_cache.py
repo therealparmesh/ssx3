@@ -36,10 +36,12 @@ fixture = (
 using ps2::gs::gpu::UploadHistory;
 using WGPUBuffer = void *;
 void *g_queue = nullptr;
+unsigned writes = 0;
 std::vector<std::uint8_t> gpu(4096 * 4, 0xCD);
 void check(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
 void wgpuQueueWriteBuffer(void *, void *, std::uint64_t offset, const void *bytes, std::uint64_t size) {
     check(offset + size <= gpu.size(), "Upload escaped cache allocation");
+    ++writes;
     std::memcpy(gpu.data() + offset, bytes, size);
 }
 """
@@ -50,7 +52,7 @@ template<class T> auto backing(T &value) {
     else return value.get();
 }
 void reset() {
-    g_cache_index.clear(); g_cache_ring.clear(); g_cache_head = 0; g_serial = 1;
+    g_cache_index.clear(); g_cache_ring.clear(); g_cache_head = g_cache_flushed = writes = 0; g_serial = 1;
 """
     + initialize
     + r"""
@@ -68,6 +70,25 @@ void verify(std::uint64_t key, const std::vector<std::uint8_t> &bytes, std::uint
 }
 int main() {
     reset();
+    // Fill the tail, retire that batch, then cross the wrap with an
+    // outstanding upload. The two regions must never share one write.
+    std::vector<std::uint8_t> large(4000, 0xAB), last(3956, 0x7D), wrapped(512, 0xDE);
+    std::uint32_t pos[5];
+    for (unsigned i=0; i<3; ++i) check(cache_insert(i, large.data(), large.size(), pos[i]), "Initial span");
+    check(writes == 0, "Adjacent uploads were issued individually");
+    flush_cache_writes();
+    flush_cache_writes();
+    check(writes == 1, "A batch must write each contiguous span once");
+    for (unsigned i=0; i<3; ++i) verify(i, large, pos[i]);
+    ++g_serial;
+    check(cache_insert(3, last.data(), last.size(), pos[3]), "Tail span");
+    check(cache_insert(4, wrapped.data(), wrapped.size(), pos[4]) && pos[4] == 0, "Wrap failed");
+    check(writes == 2, "Wrap did not publish the pending tail");
+    verify(3, last, pos[3]);
+    flush_cache_writes();
+    check(writes == 3, "Head span missing");
+    verify(4, wrapped, pos[4]);
+    reset();
     for (unsigned i = 0; i < 513; ++i) {
         ++g_serial;
         std::vector<std::uint8_t> bytes(256 + i % 513);
@@ -75,18 +96,21 @@ int main() {
         const auto key = content_key(bytes.data(), bytes.size());
         std::uint32_t offset;
         check(cache_insert(key, bytes.data(), bytes.size(), offset), "Unpinned entries did not permit ring wrap");
+        flush_cache_writes();
         verify(key, bytes, offset);
     }
     reset();
     std::vector<std::uint8_t> bytes(256, 0x77);
     std::uint32_t offset, accepted = 0;
     while (cache_insert(accepted, bytes.data(), bytes.size(), offset)) {
+        flush_cache_writes();
         verify(accepted++, bytes, offset);
         check(accepted < 100, "Cache did not stop at capacity");
     }
     check(accepted > 1, "Pinned cache did not fill");
     ++g_serial;
     check(cache_insert(999, bytes.data(), bytes.size(), offset), "Retired entries did not become evictable");
+    flush_cache_writes();
     verify(999, bytes, offset);
     std::vector<std::uint8_t> too_big(kCacheWords + 1, 0);
     check(!cache_insert(1000, too_big.data(), too_big.size(), offset), "Oversized entry was accepted");

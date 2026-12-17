@@ -922,7 +922,7 @@ fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
     }
 }
 
-const PRIM_WORDS: u32 = 28u;
+const PRIM_WORDS: u32 = 24u;
 const SETUP_WORDS: u32 = 25u;
 
 fn fat(i: u32) -> f32 {
@@ -944,7 +944,7 @@ fn vertex_tex(p: u32, n: u32) -> vec4<f32> {
 }
 
 fn z_at(p: u32, d: f32) -> u32 {
-    let z0 = data[p + 24u];
+    let z0 = data[p + 1u];
     let step = floor(d);
     if (step >= 0.0) {
         return z0 + u32(min(step, f32(0xFFFFFFFFu - z0)));
@@ -957,12 +957,15 @@ fn edge_in(w: f32, inclusive: u32) -> bool {
 }
 
 fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
-    let kind = data[p + 1u];
+    let kind = (data[p + 11u] >> 24u) & 3u;
     var at: Attr;
     switch kind {
         case 0u {
-            let vx = vec3<f32>(fat(p + 4u), fat(p + 6u), fat(p + 8u));
-            let vy = vec3<f32>(fat(p + 5u), fat(p + 7u), fat(p + 9u));
+            // All 16-bit components and their differences are exact in f32.
+            let xy = vec3u(data[p + 4u], data[p + 5u], data[p + 6u]);
+            let origin = data[p + 7u];
+            let vx = (vec3f(xy & vec3u(65535u)) - vec3f(f32(origin & 65535u))) * 0.0625;
+            let vy = (vec3f(xy >> vec3u(16u)) - vec3f(f32(origin >> 16u))) * 0.0625;
             var dx = vx - vec3<f32>(px);
             var dy = vy - vec3<f32>(py);
             var inv = fat(p + 10u);
@@ -976,7 +979,7 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
             let w0 = (dx.y * dy.z - dx.z * dy.y) * inv;
             let w1 = (dx.z * dy.x - dx.x * dy.z) * inv;
             let c2 = (dx.x * dy.y - dx.y * dy.x) * inv;
-            let inclusive = data[p + 27u];
+            let inclusive = data[p + 11u] >> 26u;
             if (!edge_in(w0, inclusive & 1u) || !edge_in(w1, inclusive & 2u) || !edge_in(c2, inclusive & 4u)) {
                 return;
             }
@@ -986,7 +989,7 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
             let last = vertex_attr(p, 2u);
             let c = constant_color(a, b, last, a * w0 + b * w1 + last * w2);
             let t = vertex_tex(p, 0u) * w0 + vertex_tex(p, 1u) * w1 + vertex_tex(p, 2u) * w2;
-            at = Attr(c.x, c.y, c.z, c.w, t.x, t.y, t.z, t.w, z_at(p, fat(p + 25u) * w1 + fat(p + 26u) * w2));
+            at = Attr(c.x, c.y, c.z, c.w, t.x, t.y, t.z, t.w, z_at(p, fat(p + 8u) * w1 + fat(p + 9u) * w2));
         }
         case 1u {
             let x0 = fat(p + 4u);
@@ -1032,14 +1035,14 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
                 ty = (uy - y0) / dy;
             }
             let c = vertex_attr(p, 1u);
-            at = Attr(c.x, c.y, c.z, c.w, a.x + (b.x - a.x) * tx, a.y + (b.y - a.y) * ty, b.z, b.w, data[p + 24u]);
+            at = Attr(c.x, c.y, c.z, c.w, a.x + (b.x - a.x) * tx, a.y + (b.y - a.y) * ty, b.z, b.w, data[p + 1u]);
         }
         case 2u {
             let x0 = fat(p + 4u);
             let y0 = fat(p + 5u);
             let x1 = fat(p + 6u);
             let y1 = fat(p + 7u);
-            let steps = i32(data[p + 8u]);
+            let steps = i32(data[p + 9u]);
             let count = max(steps, 1);
             var guess = 0;
             if (abs(x1 - x0) >= abs(y1 - y0)) {
@@ -1073,7 +1076,7 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
             let b = vertex_attr(p, 1u);
             let c = constant_color(a, b, b, a * (1.0 - t) + b * t);
             let tex = vertex_tex(p, 0u) * (1.0 - t) + vertex_tex(p, 1u) * t;
-            at = Attr(c.x, c.y, c.z, c.w, tex.x, tex.y, tex.z, tex.w, z_at(p, fat(p + 25u) * t));
+            at = Attr(c.x, c.y, c.z, c.w, tex.x, tex.y, tex.z, tex.w, z_at(p, fat(p + 8u) * t));
         }
         default {
             if (x != i32(data[p + 4u]) || y != i32(data[p + 5u])) {
@@ -1081,7 +1084,7 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
             }
             let c = vertex_attr(p, 0u);
             let t = vertex_tex(p, 0u);
-            at = Attr(c.x, c.y, c.z, c.w, t.x, t.y, t.z, t.w, data[p + 24u]);
+            at = Attr(c.x, c.y, c.z, c.w, t.x, t.y, t.z, t.w, data[p + 1u]);
         }
     }
     plot(s, x, y, k, at);
@@ -1120,20 +1123,38 @@ fn resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
 @compute @workgroup_size(16, 16)
 fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
     let index = wid.x + wid.y * 1024u;
-    if (index >= prm(3u)) {
+    let single = prm(7u) == 2u;
+    if (!single && index >= prm(3u)) {
         return;
     }
-    let tile = prm(0u) + index * 2u;
-    let origin = data[tile];
-    let sx = (origin & 0xFFFFu) * 16u + lid.x;
-    let sy = (origin >> 16u) * 16u + lid.y;
+    var first: u32;
+    var end: u32;
+    var tile_xy: vec2u;
+    if (single) {
+        tile_xy = wid.xy + vec2u(prm(0u) & 0xFFFFu, prm(0u) >> 16u);
+        first = 0u;
+        end = 1u;
+    } else if (SCALE == 1u && prm(7u) == 1u) {
+        let tile = prm(0u) + index;
+        let header = data[tile];
+        tile_xy = vec2u(header & 127u, (header >> 7u) & 127u);
+        first = header >> 14u;
+        end = data[tile + 1u] >> 14u;
+    } else {
+        let tile = prm(0u) + index * 2u;
+        let origin = data[tile];
+        tile_xy = vec2u(origin & 0xFFFFu, origin >> 16u);
+        first = data[tile + 1u];
+        end = data[tile + 3u];
+    }
+    let sx = tile_xy.x * 16u + lid.x;
+    let sy = tile_xy.y * 16u + lid.y;
     let x = i32(sx / SCALE);
     let y = i32(sy / SCALE);
     let k = (sy % SCALE) * SCALE + sx % SCALE;
     let px = f32(x) + f32(sx % SCALE) / f32(SCALE);
     let py = f32(y) + f32(sy % SCALE) / f32(SCALE);
-    let first = data[tile + 1u];
-    let count = data[tile + 3u] - first;
+    let count = end - first;
     let lists = prm(4u);
     let prims = prm(1u);
     let setups = prm(2u);
@@ -1143,16 +1164,19 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
     var s: Setup;
     for (var i = 0u; i < count; i = i + 1u) {
         let h = first + i;
-        let p = prims + ((data[lists + (h >> 1u)] >> ((h & 1u) * 16u)) & 0xFFFFu) * PRIM_WORDS;
-        let si = data[p];
-        if (si != last_setup) {
-            s = load_setup(setups + si * SETUP_WORDS);
-            last_setup = si;
+        var p = prims;
+        if (!single) {
+            p += ((data[lists + (h >> 1u)] >> ((h & 1u) * 16u)) & 0xFFFFu) * PRIM_WORDS;
         }
         let lo = data[p + 2u];
         let hi = data[p + 3u];
         if (x < i32(lo & 0xFFFFu) || y < i32(lo >> 16u) || x > i32(hi & 0xFFFFu) || y > i32(hi >> 16u)) {
             continue;
+        }
+        let si = data[p];
+        if (si != last_setup) {
+            s = load_setup(setups + si * SETUP_WORDS);
+            last_setup = si;
         }
         shade_at(p, s, x, y, k, px, py);
     }

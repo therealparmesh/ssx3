@@ -1305,6 +1305,7 @@ class Output extends AudioWorkletProcessor {
     this.samples = new Int16Array(buffer, base + 16, this.capacity * 2);
     // notify requires a signed view. The wake counter follows the PCM.
     this.pacing = new Int32Array(buffer, base, this.capacity + 5);
+    this.activated = false;
     this.left = 0;
     this.right = 0;
   }
@@ -1342,7 +1343,11 @@ class Output extends AudioWorkletProcessor {
     this.left = lastLeft;
     this.right = lastRight;
     Atomics.store(this.ring, 1, read);
-    Atomics.store(this.ring, 3, 1);
+    // Activation is a one-way transition for the lifetime of this ring.
+    if (!this.activated) {
+      Atomics.store(this.ring, 3, 1);
+      this.activated = true;
+    }
     // Unsigned distances handle wrap. Only the quantum crossing the
     // requested read position wakes the producer, never a silent tail.
     const distance = (Atomics.load(this.pacing, this.capacity + 4) - before) >>> 0;

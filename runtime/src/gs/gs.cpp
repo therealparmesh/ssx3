@@ -4,9 +4,7 @@
 #include "queue.hpp"
 #include "raster.hpp"
 #include "../hw.hpp"
-#ifdef PS2_GPU
 #include "gpu/gpu.hpp"
-#endif
 
 #include "ps2/state.hpp"
 
@@ -895,25 +893,32 @@ DisplayRegs display_regs() { return DisplayRegs{g_pmode, g_smode2, {g_dispfb[0],
 
 bool present() { return present(display_regs()); }
 
-bool present(const DisplayRegs &r) {
-#ifdef PS2_GPU
-    if (!gpu::has_surface()) return false;
+static bool display_source(const DisplayRegs &r, gpu::DisplaySource &src) {
     const int circuit = (r.pmode & 2u) ? 1 : (r.pmode & 1u) ? 0 : -1;
-    if (circuit < 0) return true;
+    if (circuit < 0) return false;
     const std::uint64_t fb = r.dispfb[circuit], disp = r.display[circuit];
     const std::uint32_t magh = (static_cast<std::uint32_t>(disp >> 23) & 0xFu) + 1,
                         magv = (static_cast<std::uint32_t>(disp >> 27) & 3u) + 1;
     const std::uint32_t width = ((static_cast<std::uint32_t>(disp >> 32) & 0xFFFu) + 1) / magh,
                         height = ((static_cast<std::uint32_t>(disp >> 44) & 0x7FFu) + 1) / magv;
-    if (!width || !height || width > 2048 || height > 2048) return true;
-    const gpu::DisplaySource src{(static_cast<std::uint32_t>(fb) & 0x1FFu) * 32,
-                                 static_cast<std::uint32_t>(fb >> 9) & 0x3Fu,
-                                 static_cast<std::uint32_t>(fb >> 15) & 0x1Fu,
-                                 static_cast<std::uint32_t>(fb >> 32) & 0x7FFu,
-                                 static_cast<std::uint32_t>(fb >> 43) & 0x7FFu,
-                                 width,
-                                 height,
-                                 (r.smode2 & 3u) == 3u};
+    if (!width || !height || width > 2048 || height > 2048) return false;
+    src = {(static_cast<std::uint32_t>(fb) & 0x1FFu) * 32,
+           static_cast<std::uint32_t>(fb >> 9) & 0x3Fu,
+           static_cast<std::uint32_t>(fb >> 15) & 0x1Fu,
+           static_cast<std::uint32_t>(fb >> 32) & 0x7FFu,
+           static_cast<std::uint32_t>(fb >> 43) & 0x7FFu,
+           width,
+           height,
+           (r.smode2 & 3u) == 3u};
+    return true;
+}
+
+bool present(const DisplayRegs &r) {
+#ifdef PS2_GPU
+    if (!gpu::has_surface()) return false;
+    gpu::DisplaySource src;
+    // A disabled circuit still counts as a handled surface refresh.
+    if (!display_source(r, src)) return true;
     return gpu::present(src);
 #else
     return false;
@@ -925,23 +930,12 @@ bool display(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32
 }
 
 bool display(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) {
-    const int circuit = (r.pmode & 2u) ? 1 : (r.pmode & 1u) ? 0 : -1;
-    if (circuit < 0) return false;
-    const std::uint64_t fb = r.dispfb[circuit], disp = r.display[circuit];
-    const std::uint32_t fbp = static_cast<std::uint32_t>(fb) & 0x1FFu, fbw = static_cast<std::uint32_t>(fb >> 9) & 0x3Fu;
-    const std::uint32_t psm = static_cast<std::uint32_t>(fb >> 15) & 0x1Fu;
-    const std::uint32_t dbx = static_cast<std::uint32_t>(fb >> 32) & 0x7FFu, dby = static_cast<std::uint32_t>(fb >> 43) & 0x7FFu;
-    const std::uint32_t magh = (static_cast<std::uint32_t>(disp >> 23) & 0xFu) + 1,
-                        magv = (static_cast<std::uint32_t>(disp >> 27) & 3u) + 1;
-    const std::uint32_t dw = (static_cast<std::uint32_t>(disp >> 32) & 0xFFFu) + 1,
-                        dh = (static_cast<std::uint32_t>(disp >> 44) & 0x7FFu) + 1;
-    width = dw / magh;
-    height = dh / magv;
-    if (!width || !height || width > 2048 || height > 2048) return false;
-    const bool halved = (r.smode2 & 3u) == 3u;
+    gpu::DisplaySource src;
+    if (!display_source(r, src)) return false;
+    width = src.width;
+    height = src.height;
 #ifdef PS2_GPU
     if (gpu_on()) {
-        const gpu::DisplaySource src{fbp * 32, fbw, psm, dbx, dby, width, height, halved};
         if (!cpu_raster()) return gpu::display(src, rgba, width, height);
         static const bool compare = std::getenv("PS2_GS_COMPARE") != nullptr;
         std::uint32_t gw = 0, gh = 0;
@@ -951,8 +945,9 @@ bool display(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uint32
     rgba.resize(static_cast<std::size_t>(width) * height);
     for (std::uint32_t y = 0; y < height; ++y)
         for (std::uint32_t x = 0; x < width; ++x) {
-            std::uint32_t c = read_pixel(psm, fbp * 32, fbw, dbx + x, dby + (halved ? y / 2 : y));
-            if (psm == PSMCT16 || psm == PSMCT16S) c = ((c & 0x1Fu) << 3) | ((c & 0x3E0u) << 6) | ((c & 0x7C00u) << 9) | 0xFF000000u;
+            std::uint32_t c = read_pixel(src.psm, src.fbp, src.fbw, src.dbx + x, src.dby + (src.halved ? y / 2 : y));
+            if (src.psm == PSMCT16 || src.psm == PSMCT16S)
+                c = ((c & 0x1Fu) << 3) | ((c & 0x3E0u) << 6) | ((c & 0x7C00u) << 9) | 0xFF000000u;
             rgba[static_cast<std::size_t>(y) * width + x] = c | 0xFF000000u;
         }
 #ifdef PS2_GPU
@@ -978,8 +973,8 @@ bool copy_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uin
     return copy_frame(display_regs(), rgba, width, height);
 }
 
-bool copy_frame(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height,
-                const std::uint32_t **borrowed) {
+static bool copy_field(const DisplayRegs *regs, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height,
+                       const std::uint32_t **borrowed) {
     static std::vector<std::uint32_t> previous;
 #ifdef __EMSCRIPTEN__
     // A published vector is read-only until its slot is released. The three
@@ -996,31 +991,25 @@ bool copy_frame(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uin
     if (share && pinned(rgba)) rgba.swap(spare());
 #endif
     bool got = false;
+    bool halved = regs && (regs->smode2 & 3u) == 3u;
+    if (!regs) {
 #ifdef PS2_GPU
-    if (gpu_on() && !cpu_raster()) {
-        const int circuit = (r.pmode & 2u) ? 1 : (r.pmode & 1u) ? 0 : -1;
-        if (circuit < 0) return false;
-        const std::uint64_t fb = r.dispfb[circuit], disp = r.display[circuit];
-        const std::uint32_t magh = (static_cast<std::uint32_t>(disp >> 23) & 0xFu) + 1,
-                            magv = (static_cast<std::uint32_t>(disp >> 27) & 3u) + 1;
-        const std::uint32_t w = ((static_cast<std::uint32_t>(disp >> 32) & 0xFFFu) + 1) / magh,
-                            h = ((static_cast<std::uint32_t>(disp >> 44) & 0x7FFu) + 1) / magv;
-        if (!w || !h || w > 2048 || h > 2048) return false;
-        const gpu::DisplaySource src{(static_cast<std::uint32_t>(fb) & 0x1FFu) * 32,
-                                     static_cast<std::uint32_t>(fb >> 9) & 0x3Fu,
-                                     static_cast<std::uint32_t>(fb >> 15) & 0x1Fu,
-                                     static_cast<std::uint32_t>(fb >> 32) & 0x7FFu,
-                                     static_cast<std::uint32_t>(fb >> 43) & 0x7FFu,
-                                     w,
-                                     h,
-                                     (r.smode2 & 3u) == 3u};
-        got = gpu::display_async(src, rgba, width, height);
-    } else
+        got = gpu::take_ready_display(rgba, width, height, halved);
 #endif
-        got = display(r, rgba, width, height);
+    } else {
+        const auto &r = *regs;
+#ifdef PS2_GPU
+        if (gpu_on() && !cpu_raster()) {
+            gpu::DisplaySource src;
+            if (!display_source(r, src)) return false;
+            got = gpu::display_async(src, rgba, width, height);
+        } else
+#endif
+            got = display(r, rgba, width, height);
+    }
     if (!got) return false;
     static const bool weave_off = std::getenv("PS2_NO_DEINTERLACE") != nullptr;
-    const bool blend = (r.smode2 & 3u) == 3u && !weave_off && previous.size() == rgba.size();
+    const bool blend = halved && !weave_off && previous.size() == rgba.size();
     if (!blend) {
         // Reuse the previous allocation for the next readback. Keep the raw
         // image as history in case the next field needs deinterlacing.
@@ -1053,8 +1042,20 @@ bool copy_frame(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uin
     return true;
 }
 
+bool copy_frame(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height,
+                const std::uint32_t **borrowed) {
+    return copy_field(&r, rgba, width, height, borrowed);
+}
+
 std::atomic<std::uint32_t> g_presented{0};
 std::atomic<std::uint32_t> g_posted_presents{0};
+
+#if defined(PS2_GPU) && defined(__EMSCRIPTEN__)
+bool take_ready_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height, const std::uint32_t **borrowed) {
+    if (!gpu_on() || cpu_raster() || g_posted_presents.load() - g_presented.load() > 3) return false;
+    return copy_field(nullptr, rgba, width, height, borrowed);
+}
+#endif
 
 void flush_and_wait() {
 #ifdef PS2_GPU

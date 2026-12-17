@@ -1,9 +1,20 @@
 [
   "gen::*",
+  "ps2::ld8*",
+  "ps2::ld16*",
+  "ps2::ld32*",
+  "ps2::ld64*",
+  "ps2::ld128*",
+  "ps2::st8*",
+  "ps2::st16*",
+  "ps2::st32*",
+  "ps2::st64*",
+  "ps2::st128*",
   "ps2::vu::*",
   "ps2::vif::*",
   "ps2::iop::*",
   "ps2::gs::vertex*",
+  "ps2::gs::gpu::draw*",
   "ps2::gs::gpu::(anonymous namespace)::emit_all*",
   "ps2::gs::gpu::(anonymous namespace)::queue_upload*"
 ]

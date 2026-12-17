@@ -18,6 +18,7 @@ with tempfile.TemporaryDirectory(prefix="ps2-gif-packed-") as directory:
         command = [
             args.emxx,
             str(root / "tests/gif_packed_run.cpp"),
+            str(root / "runtime/src/gs/queue.cpp"),
             '-DPS2_TEST_GIF_SOURCE="' + str(args.gif_source.resolve()) + '"',
             "-I" + str(root / "runtime/include"),
             "-I" + str(root / "runtime/src/gs"),

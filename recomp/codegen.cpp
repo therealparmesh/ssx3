@@ -41,18 +41,27 @@ class Layout {
     Layout(const Program &p, std::uint32_t bits) : bits_(bits) {
         origin_ = p.base & ~(size() - 1);
         count_ = ((p.end - origin_) + size() - 1) >> bits;
+        for (std::uint32_t u = 0; u <= count_; ++u) boundaries_.push_back(origin_ + (u << bits_));
     }
 
     std::uint32_t size() const { return 1u << bits_; }
-    std::uint32_t origin() const { return origin_; }
     std::uint32_t count() const { return count_; }
-    std::uint32_t unit_of(std::uint32_t a) const { return (a - origin_) >> bits_; }
-    std::uint32_t base_of(std::uint32_t u) const { return origin_ + (u << bits_); }
+    std::uint32_t unit_of(std::uint32_t a) const {
+        const auto page = (a - origin_) >> bits_;
+        return page && page < count_ && a < boundaries_[page] ? page - 1 : page;
+    }
+    // Retain original page entries for indirect jumps even if a loop now
+    // stays within one unit. Also cover edges split by a moved boundary.
+    bool crosses(std::uint32_t from, std::uint32_t to) const { return ((from ^ to) >> bits_) || unit_of(from) != unit_of(to); }
+    std::uint32_t span(std::uint32_t u) const { return boundaries_[u + 1] - boundaries_[u]; }
+    std::uint32_t base_of(std::uint32_t u) const { return boundaries_[u]; }
+    void move_boundary(std::uint32_t u, std::uint32_t address) { boundaries_[u] = address; }
 
   private:
     std::uint32_t bits_;
     std::uint32_t origin_{};
     std::uint32_t count_{};
+    std::vector<std::uint32_t> boundaries_;
 };
 
 void write_if_changed(const fs::path &path, const std::string &text) {
@@ -78,13 +87,14 @@ class Generator {
           layout_(*t.program, options.unit_bits) {}
 
     std::vector<UnitRow> run() {
+        if (!options_.tail_calls && !relocatable_ && prefix_.empty()) keep_short_loops_together();
         add_required_entries();
         assign_ids();
         std::vector<UnitRow> rows;
         for (std::uint32_t u = 0; u < layout_.count(); ++u)
             if (has_code_[u]) {
                 write_unit(u);
-                rows.push_back({layout_.base_of(u), layout_.size(), unit_name(u), table_name(u)});
+                rows.push_back({layout_.base_of(u), layout_.span(u), unit_name(u), table_name(u)});
             }
         return rows;
     }
@@ -135,11 +145,39 @@ class Generator {
             const Flow fl = flow(i.op);
             if ((fl == Flow::Branch || fl == Flow::BranchLikely || fl == Flow::Jump || i.op == Jal) && !dynamic_jump(a)) {
                 const std::uint32_t t = i.branch_target_of();
-                if (p_.is_code(t) && layout_.unit_of(t) != layout_.unit_of(a)) p_.entries.insert(t);
+                if (p_.is_code(t) && layout_.crosses(a, t)) p_.entries.insert(t);
             }
             const std::uint32_t next = a + 4;
-            if (layout_.unit_of(next) != layout_.unit_of(a) && p_.is_code(next)) p_.entries.insert(next);
-            if (has_delay_slot(i.op) && layout_.unit_of(a + 8) != layout_.unit_of(a) && p_.is_code(a + 8)) p_.entries.insert(a + 8);
+            if (layout_.crosses(a, next) && p_.is_code(next)) p_.entries.insert(next);
+            if (has_delay_slot(i.op) && layout_.crosses(a, a + 8) && p_.is_code(a + 8)) p_.entries.insert(a + 8);
+        }
+    }
+
+    void keep_short_loops_together() {
+        if (layout_.size() > 65536) return;
+        // Move a split forward to a known function entry after the loop's
+        // delay slot. Bound the change so no unit grows by more than 25%.
+        const auto limit = layout_.size() / 4;
+        for (std::uint32_t u = 1; u < layout_.count(); ++u) {
+            const auto start = layout_.base_of(u);
+            if (start >= p_.end) break;
+            auto split = start;
+            for (auto a = start; a < p_.end && a - start < limit; a += 4) {
+                if (!p_.is_code(a)) continue;
+                const Insn i = at(a);
+                const auto fl = flow(i.op);
+                if ((fl != Flow::Branch && fl != Flow::BranchLikely) || dynamic_jump(a)) continue;
+                const auto target = i.branch_target_of();
+                if (a < split || target >= split || a - target > limit || !p_.is_code(target)) continue;
+                auto next = p_.functions.lower_bound(a + 8);
+                while (next != p_.functions.end() && (*next & 15u)) ++next;
+                if (next == p_.functions.end() || *next - start > limit) {
+                    split = start;
+                    break;
+                }
+                split = *next;
+            }
+            layout_.move_boundary(u, split);
         }
     }
 
@@ -163,13 +201,14 @@ class Generator {
         return it->second;
     }
 
-    bool in_unit(std::uint32_t a) const { return a >= base_ && a < base_ + layout_.size(); }
+    bool in_unit(std::uint32_t a) const { return a >= base_ && a < base_ + span_; }
 
     void write_unit(std::uint32_t u) {
         base_ = layout_.base_of(u);
+        span_ = layout_.span(u);
         labels_.clear();
         for (const auto &[a, id] : ids_[u]) labels_.insert(a);
-        const std::uint32_t end = base_ + layout_.size();
+        const std::uint32_t end = base_ + span_;
         for (std::uint32_t a = base_; a < end; a += 4) {
             if (!p_.is_code(a)) continue;
             const Insn i = at(a);
@@ -183,8 +222,8 @@ class Generator {
 
         out_.str({});
         out_ << "#include \"units.hpp\"\n\nnamespace gen {\n\nusing namespace ps2;\n\n";
-        out_ << "const std::uint16_t " << table_name(u) << "[" << (layout_.size() / 4) << "] = {";
-        std::vector<std::uint16_t> dense(layout_.size() / 4, 0);
+        out_ << "const std::uint16_t " << table_name(u) << "[" << (span_ / 4) << "] = {";
+        std::vector<std::uint16_t> dense(span_ / 4, 0);
         for (const auto &[a, id] : ids_[u]) dense[(a - base_) >> 2] = id;
         for (std::size_t k = 0; k < dense.size(); ++k) out_ << (k % 32 ? " " : "\n    ") << dense[k] << ",";
         out_ << "\n};\n\n";
@@ -380,7 +419,7 @@ class Generator {
             } else {
                 line(std::format(
                     "{{ const std::uint32_t t = {}; {} c.pc = t; if (t - {} < {}u) {{ entry = {}[(t - {}) >> 2]; if (entry) goto dispatch_entry; }} {} }}",
-                    w(i.rs()), slot, pc(base_), layout_.size(), table_name(layout_.unit_of(base_)), pc(base_), tail_dispatch()));
+                    w(i.rs()), slot, pc(base_), span_, table_name(layout_.unit_of(base_)), pc(base_), tail_dispatch()));
             }
             break;
         case Flow::CallRegister: {
@@ -931,7 +970,7 @@ class Generator {
     Layout layout_;
     std::vector<std::map<std::uint32_t, std::uint16_t>> ids_;
     std::vector<bool> has_code_;
-    std::uint32_t base_{};
+    std::uint32_t base_{}, span_{};
     std::set<std::uint32_t> labels_;
     std::string *capture_{};
     std::uint32_t pending_{};

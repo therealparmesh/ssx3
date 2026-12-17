@@ -226,6 +226,28 @@ const read = (device, job, ...args) => device.createBuffer({ job }).mapAsync(1, 
   assert.equal(reControl.pendingTimers, 0);
   reControl.close();
 
+  const adaptive = fixture();
+  let delay = 3;
+  const policy = install(adaptive.scope, assert.fail, () => delay);
+  const adaptiveGpu = new adaptive.scope.GPUDevice();
+  const jobs = [deferred(), deferred(), deferred()];
+  const firstMap = read(adaptiveGpu, jobs[0]);
+  delay = 1;
+  const concurrent = read(adaptiveGpu, jobs[1]);
+  assert.equal(adaptive.timers.size, 1);
+  assert.equal(adaptive.timers.values().next().value.ms, 3, 'Keep the outstanding timer');
+  jobs[0].resolve();
+  jobs[1].resolve();
+  await Promise.all([firstMap, concurrent]);
+  const urgent = read(adaptiveGpu, jobs[2]);
+  assert.equal(adaptive.timers.values().next().value.ms, 1);
+  adaptive.tick();
+  assert.equal(adaptive.timers.values().next().value.ms, 4, 'Keep the retry cadence');
+  jobs[2].resolve();
+  await urgent;
+  assert.equal(policy.pendingTimers, 0);
+  policy.close();
+
   const unknown = fixture(),
     job = deferred(),
     preexisting = new unknown.scope.GPUDevice().createBuffer({ job }),

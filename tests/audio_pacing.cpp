@@ -48,7 +48,7 @@ void expect(bool condition, const char *message) {
 void test_budget(bool surface, bool split, unsigned start = 0) {
     using namespace std::chrono_literals;
     configure_audio_reserve(surface, split);
-    const unsigned target = split ? 4608 : surface ? 3072 : 1920;
+    const unsigned target = split ? 4864 : surface ? 3072 : 1920;
     expect(g_audio_target_frames == target, "Wrong presentation-path reserve");
     g_audio.write = start + target + 48;
     g_audio.read = start;
@@ -111,5 +111,5 @@ int main() {
             test_pause(true, surface, split);
         }
     std::puts(
-        "Native audio pacing: legacy-copy40ms/surface64ms/split96ms reserve boundaries, pause acknowledgement, frozen field, and post-resume budget passed.");
+        "Native audio pacing: legacy-copy40ms/surface64ms/split101.33ms reserve boundaries, pause acknowledgement, frozen field, and post-resume budget passed.");
 }

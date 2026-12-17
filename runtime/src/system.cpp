@@ -581,6 +581,15 @@ Rendered render_pending(bool surface, const std::function<void(const std::uint32
             if (copy) gs::copy_frame(regs, frame, width, height, &pixels);
         },
         budget_ms);
+#if defined(PS2_GPU) && defined(__EMSCRIPTEN__)
+    // A partial render batch can complete the previous GPU map. Refill
+    // before the last queued image drains. Only kPresent advances the
+    // emulation acknowledgement and requests a new display readback.
+    if (rendered == Rendered::busy && !surface && copy) {
+        const bool needs_frame = EM_ASM_INT({ return Module.borrowFrames && !Module.paused && Module.blitFrames.length < 2; });
+        if (needs_frame && gs::take_ready_frame(frame, width, height, &pixels)) copy(pixels, width, height);
+    }
+#endif
     if (!surface && rendered == Rendered::presented) {
         // The image is owned by this renderer. Acknowledge its GS work before
         // the display wait, so the EE worker can replenish audio independently.
@@ -719,7 +728,10 @@ EM_JS(void, ps2_browser_yield, (), {
                 Module.yieldResumeUntil = now + (recovered ? 1 : 3);
                 Module.yieldResumesLeft = 8;
                 if (!recovered) Module.yieldTaskRetryUntil = now + 250;
-            } else if (Module.pixelProducer && Module.blitFrames?.length) {
+            } else if (Module.pixelProducer && (Module.blitFrames?.length || Module.audioQueuedMs?.() < 40)) {
+                // An empty display queue normally needs frequent browser tasks.
+                // Below the audio low-water mark, avoid an extra task delay
+                // while the renderer is also holding up audio production.
                 // After yielding to the browser, pair two short GPU batches
                 // without a second Asyncify unwind. Keep a real task between
                 // pairs even on browsers with coarse performance clocks.

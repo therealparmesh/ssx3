@@ -45,7 +45,9 @@ class RateConverter {
                 latest_ = (latest_ + 1) & (kHistory - 1);
                 ahead_ += 1.0;
             }
-            history_[latest_] = sample;
+            // Mirror the ring so a complete filter window is contiguous,
+            // even when the oldest and newest samples straddle the wrap.
+            history_[latest_] = history_[latest_ + kHistory] = sample;
             while (ahead_ >= kLookahead) {
                 const auto distance = static_cast<std::size_t>(std::ceil(ahead_));
                 const double fraction = distance - ahead_;
@@ -54,12 +56,12 @@ class RateConverter {
                 const float mix = static_cast<float>(phase - index);
                 float left = 0, right = 0;
                 const auto center = (latest_ + kHistory - distance) & (kHistory - 1);
+                const auto *window = history_.data() + ((center + kHistory - (kLookahead - 1)) & (kHistory - 1));
                 for (std::size_t tap = 0; tap < kTaps; ++tap) {
-                    const auto at = (center + kHistory - (kLookahead - 1) + tap) & (kHistory - 1);
                     const float a = coefficients[index][tap];
                     const float weight = a + (coefficients[index + 1][tap] - a) * mix;
-                    left += history_[at][0] * weight;
-                    right += history_[at][1] * weight;
+                    left += window[tap][0] * weight;
+                    right += window[tap][1] * weight;
                 }
                 emit(left, right);
                 ahead_ -= step;
@@ -93,7 +95,7 @@ class RateConverter {
         return coefficients;
     }
 
-    std::array<std::array<float, 2>, kHistory> history_{};
+    std::array<std::array<float, 2>, 2 * kHistory> history_{};
     std::size_t latest_ = 0;
     double ahead_ = 0;
     bool started_ = false;

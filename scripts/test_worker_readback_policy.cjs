@@ -88,7 +88,7 @@ async function exercise(
       create(options) {
         producerUrl = String(options.url);
         if (failProducer) throw new Error('Controlled presenter failure');
-        return { close() {}, pause() {} };
+        return { frames: [], close() {}, pause() {} };
       },
     },
     PThread: {
@@ -127,7 +127,12 @@ async function exercise(
     },
   });
   assert.equal(installs, expected, `Incorrect polling setup for ${userAgent}`);
-  if (expected) assert.equal(firstPoll, firefoxPresenter ? 3 : 1, 'Unexpected GPU polling delay');
+  if (expected)
+    assert.equal(
+      firefoxPresenter ? firstPoll() : firstPoll,
+      firefoxPresenter ? 3 : 1,
+      'Unexpected GPU polling delay'
+    );
   if (failProducer) {
     assert.equal(scope.Module.failed, true);
     assert.equal(fatals, 1);
@@ -150,7 +155,8 @@ async function exercise(
       'Only Firefox split presentation should use larger command batches'
     );
     assert.equal(fatals, 0);
-    assert.equal(scope.ENV.PS2_NO_VU_THREAD, firefoxPresenter ? '1' : undefined);
+    assert.equal(scope.Module.inlineVU, splitPresenter);
+    assert.equal(scope.ENV.PS2_NO_VU_THREAD, splitPresenter ? '1' : undefined);
     assert.equal(scope.PThread.unusedWorkers.length, threadPorts?.length ?? 0);
     if (threadPorts) {
       assert.deepEqual(scope.PThread.unusedWorkers, threadPorts);
@@ -219,6 +225,20 @@ async function exercise(
       ])
         scope.Module['_ps2web_' + name] = () => 0;
       await scope.Module.onRuntimeInitialized();
+      if (firefoxPresenter) {
+        const frames = scope.Module.blitFrames;
+        scope.Module._ps2web_audio_queued_ms = () => 40;
+        assert.equal(firstPoll(), 3);
+        scope.Module._ps2web_audio_queued_ms = () => 39;
+        assert.equal(firstPoll(), 1);
+        frames.push(1, 2);
+        assert.equal(firstPoll(), 3);
+        frames.pop();
+        assert.equal(firstPoll(), 1);
+        scope.Module.paused = true;
+        assert.equal(firstPoll(), 3);
+        scope.Module.paused = false;
+      }
       assert.equal(delay, splitPresenter ? 50 : 16);
       scope.Module.onPresent();
       assert.deepEqual(snapshots, splitPresenter ? [0, 1] : [0]);

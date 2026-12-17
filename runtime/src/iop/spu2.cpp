@@ -1,4 +1,5 @@
 #include "spu2.hpp"
+#include "spu2_filter.hpp"
 
 #include "hw.hpp"
 #include "iop.hpp"
@@ -271,19 +272,8 @@ std::uint32_t effect_address(const Core &k, unsigned offset) {
 // Hardware Q15 arithmetic and filter coefficients, described in psx-spx's
 // SPU reverb documentation. PS2SDK libsd defines the SPU2 register layout;
 // addresses here are halfwords, unlike the PSX's eight-byte register units.
-constexpr std::int16_t kEffectFilter[39] = {-1,   0,    2,   0,     -10,  0,     35,    0,     -103, 0,     266, 0,    -616,
-                                            0,    1332, 0,   -2960, 0,    10246, 16384, 10246, 0,    -2960, 0,   1332, 0,
-                                            -616, 0,    266, 0,     -103, 0,     35,    0,     -10,  0,     2,   0,    -1};
-
 std::int32_t effect_multiply(std::int32_t sample, std::int32_t coefficient) {
     return static_cast<std::int32_t>((static_cast<std::int64_t>(sample) * coefficient) >> 15);
-}
-
-std::int16_t effect_filter(const std::int16_t *history, unsigned at, bool upsample) {
-    std::int64_t sum = 0;
-    for (unsigned i = 0; i < 39; ++i)
-        if (kEffectFilter[i]) sum += static_cast<std::int32_t>(history[(at - i) & 63]) * kEffectFilter[i];
-    return clamp16(static_cast<std::int32_t>(sum >> (upsample ? 14 : 15)));
 }
 
 void render_effect(int core, const std::int32_t input[2], std::int16_t output[2]) {
@@ -303,8 +293,17 @@ void render_effect(int core, const std::int32_t input[2], std::int16_t output[2]
     {
         const unsigned ch = k.effect_sample & 1;
         const auto address = [&](std::int32_t offset) {
-            auto relative = (static_cast<std::int64_t>(k.effect_position) + offset) % length;
-            if (relative < 0) relative += length;
+            // Most taps stay inside the delay line or wrap just once.
+            // Preserve full wrapping for short lines and restored positions.
+            auto relative = static_cast<std::int64_t>(k.effect_position) + offset;
+            if (relative < 0)
+                relative += length;
+            else if (relative >= length)
+                relative -= length;
+            if (relative < 0 || relative >= length) {
+                relative %= length;
+                if (relative < 0) relative += length;
+            }
             return start + static_cast<std::uint32_t>(relative);
         };
         const auto load = [&](std::int32_t offset) -> std::int32_t {

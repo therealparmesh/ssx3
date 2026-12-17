@@ -17,12 +17,15 @@ with tempfile.TemporaryDirectory(prefix="ps2-sync-workers-") as directory:
         command = [
             args.emxx,
             str(root / "tests/sync_game_workers.cpp"),
+            "-I" + str(root / "runtime/include"),
+            "-std=c++20",
             "-O2",
             "-fexceptions",
             "-pthread",
             "-sASYNCIFY",
             "-sDISABLE_EXCEPTION_CATCHING=0",
             "-sPTHREAD_POOL_SIZE=1",
+            "-sINITIAL_MEMORY=40MB",
             "-sEXIT_RUNTIME=1",
             "-sENVIRONMENT=node",
             "-sEXPORTED_FUNCTIONS=_main,_inner",
@@ -30,7 +33,11 @@ with tempfile.TemporaryDirectory(prefix="ps2-sync-workers-") as directory:
             str(target),
         ]
         if fixed:
-            command += ["--js-library", str(root / "web/sync-game-workers.js")]
+            command += [
+                "--js-library",
+                str(root / "web/sync-game-workers.js"),
+                "-sASYNCIFY_REMOVE=@" + str(root / "web/sync-game-functions.json"),
+            ]
         subprocess.run(command, check=True)
         result = subprocess.run(["node", str(target)], capture_output=True, text=True, timeout=30)
         text = result.stdout + result.stderr

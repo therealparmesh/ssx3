@@ -32,6 +32,7 @@ AddressSanitizer and UndefinedBehaviorSanitizer.
 
 ```sh
 python3 scripts/test_gpu_upload_cache.py --sanitize
+python3 scripts/test_gpu_tile_headers.py --sanitize
 python3 scripts/test_disc_cache.py
 python3 scripts/test_disc_dispatch.py
 python3 tests/test_asset_pack.py
@@ -42,11 +43,11 @@ python3 scripts/test_web_workflow.py
 Run the player checks in Bash. The loop stops at the first failure.
 
 ```bash
-for test in frame_presentation frame_status queue_wait yield_tasks gpu_probe \
-  staged_uploads disc_fetch worker_readback_policy readback_progress \
-  canvas_size input_resume game_worker_client worker_shutdown \
-  worker_runtime_bridge audio_metrics audio_refill audio_source_clock; do
-  node "scripts/test_${test}.cjs" || break
+for file in scripts/test_*.cjs; do
+  case "$file" in
+    scripts/test_browser*|scripts/test_pixel_presenter_browser.cjs|scripts/test_gpu_copy_readback.cjs) continue ;;
+  esac
+  node "$file" || break
 done
 ```
 
@@ -107,10 +108,11 @@ for browser in firefox chrome; do
 done
 ```
 
-The 13 modes exercise ordered frames, staged uploads, scaling, device loss and read failures.
-Negative controls must detect incorrect shader behavior. Use `SSX3_GPU_TEST_PROFILE=1` to exercise
-the optional timestamp-query path. Allocation counts describe API objects and cannot establish
-resident GPU memory.
+The 13 modes exercise ordered frames, staged uploads, scaling, device loss and read failures. The
+ordering test also takes one completed image between display requests, checks its field mode and
+rejects a second take. Negative controls must detect incorrect shader behavior. Use
+`SSX3_GPU_TEST_PROFILE=1` to exercise the optional timestamp-query path. Allocation counts describe
+API objects and cannot establish resident GPU memory.
 
 ## Player integration
 

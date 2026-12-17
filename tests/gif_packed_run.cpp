@@ -17,6 +17,11 @@ bool allow_download = false;
 } // namespace
 namespace ps2::gs {
 State g_state{};
+std::vector<std::uint64_t> signals;
+void signal(std::uint32_t reg, std::uint64_t value) {
+    assert(reg == 0x61);
+    signals.push_back(value);
+}
 void write(std::uint32_t reg, std::uint64_t value) {
     Event event{};
     event.kind = 1;
@@ -77,6 +82,12 @@ void check(const std::vector<ps2::Reg128> &stream, const std::vector<Event> &exp
 }
 } // namespace
 int main() {
+    for (unsigned count = 1; count <= 16; ++count)
+        for (unsigned pos = 0; pos < 16; ++pos)
+            for (unsigned selector = 0; selector < 16; ++selector) {
+                const auto regs = std::uint64_t(selector) << (pos * 4);
+                assert(ps2::gif::has_address_data(regs, count) == (pos < count && selector == 14));
+            }
     unsigned cases = 0;
     for (unsigned flag = 0; flag < 4; ++flag)
         for (unsigned nreg = 1; nreg <= 16; ++nreg) {
@@ -109,6 +120,44 @@ int main() {
             assert(emitted.empty()); // A non-graphics sink must never take the GS shortcut.
             for (unsigned fragment : {1u, 2u, 3u, 7u, 16u, 1000u}) {
                 check(stream, expected, fragment);
+                ps2::gif::Path scanned{}, reference{};
+                ps2::gs::signals.clear();
+                for (unsigned start = 0; start < stream.size(); start += fragment) {
+                    const auto count = std::min<unsigned>(fragment, stream.size() - start);
+                    const auto *src = reinterpret_cast<const std::uint8_t *>(stream.data() + start);
+                    ps2::gif::scan(scanned, src, count);
+                    ps2::gif::walk(reference, src, count, probe);
+                    assert(scanned.active == reference.active && scanned.loop == reference.loop && scanned.reg == reference.reg);
+                }
+                std::vector<std::uint64_t> signals;
+                for (const auto &event : expected)
+                    if (event.kind == 1 && event.reg == 0x61) signals.push_back(event.value.d[0]);
+                assert(ps2::gs::signals == signals);
+
+                // A deferred texture can span transfers. Leave the following
+                // packet (including its signal) untouched until the next call.
+                auto pending = stream;
+                pending.front().d[0] &= ~(1ull << 15);
+                pending.push_back(tag(0, 1, 1, 0xe));
+                ps2::Reg128 signal{};
+                signal.d[0] = 123456;
+                signal.d[1] = 0x61;
+                pending.push_back(signal);
+                ps2::gs::signals.clear();
+                ps2::gif::Path cursor{};
+                cursor.eop = true;
+                const auto *data = reinterpret_cast<const std::uint8_t *>(pending.data());
+                unsigned offset = 0;
+                do {
+                    const auto count = std::min<unsigned>(fragment, pending.size() - offset);
+                    const auto consumed = ps2::gif::scan<true>(cursor, data + offset * 16, count);
+                    assert(consumed && consumed <= count);
+                    offset += consumed;
+                } while (cursor.active || !cursor.eop);
+                assert(offset == stream.size() && ps2::gs::signals == signals);
+                assert(ps2::gif::scan<true>(cursor, data + offset * 16, 2) == 2);
+                signals.push_back(signal.d[0]);
+                assert(ps2::gs::signals == signals);
                 ++cases;
             }
         }
@@ -129,6 +178,42 @@ int main() {
         assert(!ps2::gs::runs);
         for (unsigned fragment = 1; fragment <= batch.size(); ++fragment) check(batch, expected, fragment);
         assert(bool(ps2::gs::runs) == !ps2::gif::kDiagnostics);
+    }
+    {
+        // Exercise the actual queue handoff. Resume an unfinished image,
+        // then release a zero-length tag and a signal on separate unmaskings.
+        using namespace ps2;
+        auto &queue = gs::queue::render();
+        queue.start(256);
+        std::vector<Reg128> packets{tag(2, 1, 2, 0), {}, {}, tag(0, 1, 0, 0), tag(0, 1, 1, 0xe), {}};
+        packets[5].d[0] = 42;
+        packets[5].d[1] = 0x61;
+        gs::signals.clear();
+        unsigned offset = 0;
+        const auto release = [&](unsigned expected) {
+            gif::set_path3_masked(false);
+            gs::queue::Header header{};
+            const std::uint8_t *payload = nullptr;
+            assert(queue.peek(header, payload));
+            assert(header.type == gs::queue::kGif && header.arg0 == 3 && header.arg1 == expected && header.bytes == expected * 16);
+            assert(std::memcmp(payload, packets.data() + offset, header.bytes) == 0);
+            offset += expected;
+            queue.pop(header);
+            assert(!queue.peek(header, payload));
+        };
+        gif::set_path3_masked(true);
+        gif::transfer(3, reinterpret_cast<const std::uint8_t *>(packets.data()), 2);
+        release(2);
+        gif::set_path3_masked(true);
+        gif::transfer(3, reinterpret_cast<const std::uint8_t *>(packets.data() + 2), 4);
+        release(1);
+        assert(gs::signals.empty());
+        gif::set_path3_masked(true);
+        release(1);
+        assert(gs::signals.empty());
+        gif::set_path3_masked(true);
+        release(2);
+        assert(gs::signals.size() == 1 && gs::signals.front() == 42);
     }
     allow_download = true;
     std::vector<ps2::Reg128> stream{tag(0, 3, 2, 0x5e1), {}, {}, {}, {}, {}, {}};

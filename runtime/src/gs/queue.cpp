@@ -179,6 +179,13 @@ std::uint64_t Ring::grow_for(std::uint64_t need, std::uint64_t head) {
     return next;
 }
 
+// Production segments are powers of two. Keep arbitrary aligned test and
+// custom capacities valid without a 64-bit remainder on every hot packet.
+static std::uint64_t ring_offset(std::uint64_t cursor, std::uint64_t capacity) {
+    const auto mask = capacity - 1;
+    return (capacity & mask) == 0 ? cursor & mask : cursor % capacity;
+}
+
 void Ring::post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes) {
     const std::uint64_t need = sizeof(Header) + align16(bytes);
     std::uint64_t head = head_.load(std::memory_order_relaxed);
@@ -194,7 +201,7 @@ void Ring::post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *d
 #endif
     std::uint8_t *at;
     for (;;) {
-        const std::uint64_t pos = head % capacity;
+        const std::uint64_t pos = ring_offset(head, capacity);
         const std::uint64_t pad = pos + need > capacity ? capacity - pos : 0;
         const bool split = pad && pad + need > capacity;
         const std::uint64_t reservation = pad + (split ? 0 : need);
@@ -257,13 +264,17 @@ void Ring::post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *d
 #endif
         if (bytes)
         std::memcpy(at + sizeof h, data, bytes);
-    head_.store(head + need, std::memory_order_release);
+    // Pair the sequentially consistent cursor store and waiter probe with
+    // wait_for_work's flag store and cursor recheck. If we miss its flag,
+    // it must see the packet. Only a possible sleeper needs a futex update.
+    head_.store(head + need);
 #ifdef __EMSCRIPTEN__
     // Publish each packet for an active renderer. A sleeping renderer only
     // needs one wake per 256 KiB of consecutive GIF traffic. Control packets
     // (including downloads and presents) always flush the pending wake.
     if (g_batch_render_wakes && this == &g_render && defer_render_wake(type, start, head + need)) return;
 #endif
+    if (!consumer_waiting_.load()) return;
     const auto previous = posted_.fetch_add(1);
     // Only the first publication after the observed counter needs to wake
     // this wait. A late publisher must never disarm a subsequent wait.
@@ -283,7 +294,7 @@ bool Ring::peek(Header &header, const std::uint8_t *&payload) {
             if (tail == acquired_head_) return false;
         }
         const std::uint64_t capacity = capacity_.load(std::memory_order_relaxed);
-        const std::uint64_t pos = tail % capacity;
+        const std::uint64_t pos = ring_offset(tail, capacity);
         std::memcpy(&header, reader_->bytes.get() + pos, sizeof header);
         if (header.type != kWrap) {
             payload = reader_->bytes.get() + pos + sizeof header;
@@ -301,7 +312,10 @@ bool Ring::peek(Header &header, const std::uint8_t *&payload) {
 void Ring::pop(const Header &header) { release_tail(tail_.load(std::memory_order_relaxed) + sizeof(Header) + align16(header.bytes)); }
 
 void Ring::release_tail(std::uint64_t tail) {
-    tail_.store(tail, std::memory_order_release);
+    // The producer also rechecks the cursor after registering its wait,
+    // both when reserving space and when draining the ring for growth.
+    tail_.store(tail);
+    if (!producer_waiting_.load()) return;
     const auto previous = freed_.fetch_add(1);
     if (producer_waiting_.load() == wait_token(previous)) notify(freed_);
 }

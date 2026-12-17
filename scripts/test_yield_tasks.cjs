@@ -183,6 +183,28 @@ function setup(mode) {
     assert.equal(buffered.refreshes.size, 0);
   }
   for (const mode of ['native', 'missing', 'throw']) {
+    const depleted = setup(mode);
+    depleted.Module.pixelProducer = {};
+    depleted.Module.blitFrames = [];
+    let reserve = 39;
+    depleted.Module.audioQueuedMs = () => reserve;
+    const deliver = () => (mode === 'native' ? depleted.tasks.shift().resolve() : depleted.deliver());
+    const first = depleted.yield();
+    deliver();
+    await first;
+    const paired = depleted.yield();
+    assert.equal(depleted.immediate(), 1, 'Low audio and no image should pair short render batches');
+    await paired;
+    reserve = 40;
+    for (let i = 0; i < 2; ++i) {
+      const pending = depleted.yield();
+      assert.equal(depleted.immediate(), 1, 'Resume ordinary task delivery once the reserve recovers');
+      deliver();
+      await pending;
+    }
+    assert.equal(depleted.completed(), 4);
+  }
+  for (const mode of ['native', 'missing', 'throw']) {
     const delayedWorker = setup(mode);
     delayedWorker.Module.pixelProducer = {};
     const delayed = delayedWorker.yield();

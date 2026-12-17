@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""Check direct tile grids, packed lists and fallback at the 18-bit offset boundary."""
+
+import argparse
+import subprocess
+import tempfile
+from pathlib import Path
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--cxx", default="c++")
+parser.add_argument("--sanitize", action="store_true")
+args = parser.parse_args()
+root = Path(__file__).resolve().parents[1]
+source = (root / "runtime/src/gs/gpu/gpu.cpp").read_text()
+start = source.index("    const std::uint32_t tiles =", source.index("RasterGrid build_grid("))
+end = source.index("    return {tile_offset,", start)
+grid_start = source.index("struct RasterGrid {")
+grid_end = source.index("    g_touched.clear();", grid_start)
+layout_start = source.index("constexpr std::uint32_t kPrimWords")
+layout_end = source.index("constexpr std::uint32_t kSetupWords", layout_start)
+fixture = (
+    r"""
+#include <array>
+#include <cassert>
+#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <algorithm>
+#include <vector>
+"""
+    + source[layout_start:layout_end]
+    + r"""
+namespace geometry {
+"""
+    + source[source.index("struct Arena {") : source.index("} g_arena;") + len("} g_arena;")]
+    + source[source.index("struct PrimitiveRun {") : source.index("struct Batch {")]
+    + r"""
+void check() {
+    PrimitiveRun run;
+    std::array<std::uint32_t, kPrimWords> rec{};
+    for (unsigned interrupt : {0u,1u,12345u,65536u}) {
+        g_arena.clear();
+        *g_arena.grow(1) = 77;
+        for (unsigned n = 1; n <= 65536; ++n) {
+            rec.fill(n);
+            run.append(rec.data());
+            if (interrupt && n % interrupt == 0) {
+                run.before_upload();
+                *g_arena.grow(1) = 88;
+            }
+            assert(run.data()[(n-1)*kPrimWords] == n);
+        }
+        // Pre-operations can allocate more arena space before sealing.
+        *g_arena.grow(1) = 99;
+        const unsigned offset = run.seal();
+        assert(run.data() == g_arena.data()+offset);
+        assert(g_arena[0] == 77);
+        assert(g_arena.size() == run.size()+2+(interrupt ? 65536/interrupt : 0));
+        if (interrupt) {
+            assert(offset == 2+65536/interrupt);
+            for (unsigned i=1; i+1<offset; ++i) assert(g_arena[i] == 88);
+            assert(g_arena[offset-1] == 99);
+        } else {
+            assert(offset == 1 && g_arena[1+run.size()] == 99);
+            assert(run.spill.capacity() == 0);
+        }
+        for (unsigned i=0; i<run.size(); ++i) assert(run.data()[i] == i/kPrimWords+1);
+        run.words = 0;
+    }
+}
+}
+struct Batch {
+    std::array<unsigned, kPrimWords> prims;
+    int minx, miny, maxx, maxy;
+} g_batch;
+unsigned g_scale;
+"""
+    + source[grid_start:grid_end]
+    + r"""
+    // Stand in for the general path, tested independently below.
+    return {};
+}
+
+void check_grid() {
+    for (g_scale = 1; g_scale <= 3; ++g_scale) {
+        for (int lo : {0, 1, 5, 15, 16, 511, 1023, 2047}) {
+            for (int hi : {lo, 2047}) {
+                for (unsigned kind : {0u, 1u, 2u, 3u}) {
+                    g_batch = {{0, 0xffffffffu}, lo, 2047-hi, hi, 2047-lo};
+                    g_batch.prims[11] = (kind << 24) | 0x1cabcdefu;
+                    assert(build_grid(2).mode == 0);
+                    auto grid = build_grid(1);
+                    if (kind == 0) {
+                        assert(grid.mode == 0);
+                        continue;
+                    }
+                    unsigned x = lo*g_scale/16, y = (2047-hi)*g_scale/16;
+                    unsigned last_x = (hi*g_scale + g_scale-1)/16;
+                    unsigned last_y = ((2047-lo)*g_scale + g_scale-1)/16;
+                    assert(grid.mode == 2 && grid.list == 0);
+                    assert((grid.origin & 65535) == x && (grid.origin >> 16) == y);
+                    assert(grid.width == last_x-x+1 && grid.height == last_y-y+1);
+                    assert(grid.tiles == grid.width*grid.height && grid.entries == grid.tiles);
+                }
+            }
+        }
+    }
+}
+
+struct Arena {
+    std::vector<std::uint32_t> words{1,2,3};
+    auto size() const { return words.size(); }
+    auto grow(std::size_t count) {
+        auto pos = size();
+        words.resize(pos + count, 0xdeadbeef);
+        return words.data() + pos;
+    }
+};
+
+void check(unsigned stride, unsigned total) {
+    Arena g_arena;
+    int g_tiles_per_row = stride;
+    std::vector<unsigned> g_tile_count(stride*stride), g_tile_fill(stride*stride), g_touched;
+    struct Span { unsigned first, length; std::uint16_t primitive; };
+    std::vector<Span> g_spans;
+    // Nonlinear ordering, both grid corners and an unpaired final index.
+    const unsigned ids[] = {stride*stride-1,0,stride-1,stride,1};
+    for (unsigned i = 0; i < total; ++i) {
+        unsigned id = ids[i%5];
+        if (!g_tile_count[id]++) g_touched.push_back(id);
+        g_spans.push_back({id,1,static_cast<std::uint16_t>(i/5)});
+    }
+"""
+    + source[start:end]
+    + r"""
+    bool packed = stride == 128 && total <= 262143;
+    assert(compact == packed);
+    assert(list_offset == 3 + (tiles+1)*(packed ? 1 : 2));
+    assert(g_arena.size() == list_offset + (total+1)/2);
+    unsigned offset=0;
+    for(unsigned i=0;i<tiles;i++) {
+        unsigned h=grown[i*(packed ? 1 : 2)];
+        unsigned x=packed ? h&127 : h&65535;
+        unsigned y=packed ? (h>>7)&127 : h>>16;
+        unsigned first=packed ? h>>14 : grown[2*i+1];
+        unsigned last=packed ? grown[i+1]>>14 : grown[2*i+3];
+        assert(x==ids[i]%stride && y==ids[i]/stride);
+        assert(first==offset && last==first+total/5+(i<total%5));
+        for(unsigned j=first;j<last;j++) {
+            auto word = g_arena.words[list_offset+j/2];
+            assert(((word>>((j&1)*16))&65535)==j-first);
+        }
+        assert(g_tile_count[ids[i]]==0);
+        offset=last;
+    }
+    assert(offset==total);
+    if(total&1) assert((g_arena.words.back()>>16)==0);
+}
+int main() {
+    geometry::check();
+    check_grid();
+    for(auto stride : {128,256,384})
+        for(auto total : {0,1,4,5,6,262142,262143,262144,262145}) check(stride,total);
+}
+"""
+)
+with tempfile.TemporaryDirectory() as directory:
+    path = Path(directory) / "tiles.cpp"
+    path.write_text(fixture)
+    exe = path.with_suffix("")
+    options = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"] if args.sanitize else []
+    subprocess.run([args.cxx, "-std=c++20", "-O2", *options, str(path), "-o", str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)
+print(
+    "PASS: direct grids and 27 tile list cases across three scales, including 18-bit overflow and odd list tails"
+)

@@ -152,7 +152,7 @@ void check_varying_line_color(std::uint32_t scale) {
         check(actual == expected, "Varying line red and constant green/blue remain exact");
     }
 }
-void check_triangle_coverage(std::uint32_t scale, bool fractional, bool reversed) {
+unsigned check_triangle_coverage(std::uint32_t scale, bool fractional, bool reversed, bool clip_left = false) {
     fill_color(0x80123456u);
     ps2::gs::State state{};
     state.prim = 3u | 8u;
@@ -161,14 +161,18 @@ void check_triangle_coverage(std::uint32_t scale, bool fractional, bool reversed
     state.ctx[0].zbuf = 1ull << 32;
     state.ctx[0].scissor = (31ull << 16) | (15ull << 48);
     ps2::gs::Vertex vertices[3]{};
-    // Start just before a tile boundary and above the scissor in the
-    // fractional case. A 2x or 3x grid has samples in column 7, unlike 1x.
-    const int left = fractional ? 7 * 16 + 5 : 16;
+    // Cover a fractional tile boundary at 2x and 3x. In the extra case
+    // also clip the left edge so X subtraction cannot borrow from Y.
+    const int left = clip_left ? -3 : (fractional ? 7 * 16 + 5 : 16);
     const int top = fractional ? -3 : 16;
-    state.ctx[0].xyoffset = 32ull | (32ull << 32);
+    // Cross the sign bit on Y in the clipped case. X and Y have distinct
+    // high-bit origins to catch swapped halves and signed decoding.
+    const int ox = fractional ? 0xf000 : 32;
+    const int oy = fractional ? 0x8000 : 32;
+    state.ctx[0].xyoffset = ox | (static_cast<std::uint64_t>(oy) << 32);
     for (unsigned i = 0; i < 3; ++i) {
-        vertices[i].x = 32 + left + (i == 1 ? 28 * 16 : 0);
-        vertices[i].y = 32 + top + (i == 2 ? 14 * 16 : 0);
+        vertices[i].x = ox + left + (i == 1 ? 28 * 16 : 0);
+        vertices[i].y = oy + top + (i == 2 ? 14 * 16 : 0);
         vertices[i].r = 17;
         vertices[i].g = 90;
         vertices[i].b = 165;
@@ -190,6 +194,7 @@ void check_triangle_coverage(std::uint32_t scale, bool fractional, bool reversed
             const unsigned expected = inside ? 0xa55a11u : 0x123456u;
             check((output[y * width + x] & 0xffffffu) == expected, "Exact triangle coverage and untouched pixels");
         }
+    return width * height;
 }
 void check_disjoint_setups(std::uint32_t scale) {
     fill_color(0x80123456u);
@@ -370,6 +375,16 @@ int main() {
         ps2::gs::gpu::image_begin(state);
         ps2::gs::gpu::image_data(reinterpret_cast<const std::uint8_t *>(input.data()), input.size() * 4);
         if (ps2::gs::gpu::display_async(src, output, width, height)) verify();
+        if (seed == 32) {
+            // Drain between requests, then resume the regular sequence.
+            ps2::gs::gpu::wait_idle();
+            ps2::gs::gpu::service_recovery();
+            bool halved = !src.halved;
+            check(ps2::gs::gpu::take_ready_display(output, width, height, halved), "Completed readback available between requests");
+            check(halved == src.halved, "Readback retains its field mode");
+            verify();
+            check(!ps2::gs::gpu::take_ready_display(output, width, height, halved), "Readback cannot be consumed twice");
+        }
     }
     if (ps2::gs::gpu::display_async(source(64), output, width, height)) verify();
     check(received == 64, "All requested frames returned");
@@ -396,18 +411,31 @@ int main() {
         ps2::gs::State transfer{};
         transfer.bitbltbuf = static_cast<std::uint64_t>(src.fbw) << 48;
         transfer.trxreg = src.width | (static_cast<std::uint64_t>(src.height) << 32);
-        for (unsigned i = 0; i < 28; ++i) {
+        for (unsigned i = 0; i < 36; ++i) {
             std::fill(input.begin(), input.end(), 0xff000000u | i);
             ps2::gs::gpu::image_begin(transfer);
             ps2::gs::gpu::image_data(reinterpret_cast<const std::uint8_t *>(input.data()), input.size() * 4);
             ps2::gs::gpu::display_async(src, output, width, height);
         }
-        fill_color(0x80808080u);
-        fill_color(0x80808080u); // Second upload exercises a cached source.
+        // Reuse more than one cache ring of earlier uploads and check
+        // each result on the GPU, including the first entry after wrap.
+        for (unsigned i = 0; i < 10; ++i) {
+            const auto color = 0xff000000u | i;
+            std::fill(input.begin(), input.end(), color);
+            ps2::gs::gpu::image_begin(transfer);
+            ps2::gs::gpu::image_data(reinterpret_cast<const std::uint8_t *>(input.data()), input.size() * 4);
+            check(ps2::gs::gpu::display(src, output, width, height), "Wrapped cache display");
+            check(output.front() == color && output.back() == color, "Wrapped cache pixels");
+        }
+        for (unsigned i = 0; i < 3; ++i) {
+            fill_color(0x80808080u + i);
+            fill_color(0x80808080u + i);
+        }
         ps2::gs::gpu::load_clut(0, 0);
         std::vector<std::uint32_t> before, after, palette, restored;
         std::uint32_t old_scale, new_scale;
         ps2::gs::gpu::read_state(before, old_scale, palette);
+        check(!before.empty() && before.front() == 0x80808082u, "Adjacent cache uploads preserve order");
         EM_ASM({ qaDevice.lost.then(() => { window.qaLost = true; }); qaDevice.destroy(); });
         if (!EM_ASM_INT({ return !!window.qaDelayedLoss; })) {
             for (unsigned i = 0; i < 200 && !EM_ASM_INT({ return !!window.qaLost; }); ++i) emscripten_sleep(10);
@@ -436,14 +464,16 @@ int main() {
     check_constant_alpha(scale);
     check_varying_color(scale);
     check_varying_line_color(scale);
+    unsigned coverage_pixels = 0;
     for (bool reversed : {false, true}) {
-        check_triangle_coverage(scale, false, reversed);
-        check_triangle_coverage(scale, true, reversed);
+        coverage_pixels += check_triangle_coverage(scale, false, reversed);
+        coverage_pixels += check_triangle_coverage(scale, true, reversed);
+        coverage_pixels += check_triangle_coverage(scale, true, reversed, true);
     }
     check_fade_and_modulation(scale);
     check_disjoint_setups(scale);
     check_decoded_textures(scale);
     ps2::gs::gpu::wait_idle();
-    EM_ASM({window.qaProbe.result=({passed:true,frames:$0,pixels:$1,hash:$2>>>0,scale:$3,synchronous:true,nonzeroSourceOffset:$4,modulationCases:4,fadeCases:3,constantAlphaCases:1,varyingColorCases:3,varyingLineCases:3,failedReadbackCases:$5,disjointSetupSamples:6,coveragePixels:2048*$3*$3,combinedFadeTint:true,decodedTextureCases:4});},received,pixels,hash,scale,offset,failed_readback_cases);
+    EM_ASM({window.qaProbe.result=({passed:true,frames:$0,pixels:$1,hash:$2>>>0,scale:$3,synchronous:true,nonzeroSourceOffset:$4,modulationCases:4,fadeCases:3,constantAlphaCases:1,varyingColorCases:3,varyingLineCases:3,failedReadbackCases:$5,disjointSetupSamples:6,coveragePixels:$6,combinedFadeTint:true,decodedTextureCases:4});},received,pixels,hash,scale,offset,failed_readback_cases,coverage_pixels);
     return 0;
 }

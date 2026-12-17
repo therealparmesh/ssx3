@@ -1289,18 +1289,21 @@ void run_fast(int n, std::uint32_t address) {
         ++pipe.t;
         read_q(u, pipe, r, current, hi);
         fast_upper(r, d, out);
-        view.arm(u);
-        // Only lower opcodes 0x28..0x2f can read delayed VI operands.
-        // pc is the actual next instruction, including a jump delay slot
-        // or a wrapped target. These branches never write VI, so we can
-        // leave their current snapshot intact and skip saving a new one.
-        std::uint32_t following;
-        std::memcpy(&following, u.code + pc, sizeof following);
-        view.live = (following >> 28) == 5 && (lo >> 28) != 5 && !(hi & 0x80000000u) && !branch_delay_exempt(lo);
-        if (view.live) view.snapshot(r, view.before);
         if (hi & 0x80000000u) {
             r.i = lo;
+            view.live = false;
+        } else if (lo == 0x8000033Cu) {
+            // The canonical lower NOP is MOVE with no destination lanes.
+            // It consumes any previous VI delay without creating a new one.
+            view.live = false;
         } else {
+            view.arm(u);
+            // Only conditional branches can read delayed VI operands.
+            // Use the actual next PC, including wrapped and delayed targets.
+            std::uint32_t following;
+            std::memcpy(&following, u.code + pc, sizeof following);
+            view.live = (following >> 28) == 5 && (lo >> 28) != 5 && !branch_delay_exempt(lo);
+            if (view.live) view.snapshot(r, view.before);
             bool branch = false;
             std::uint32_t target = npc;
             lower(u, lo, current, target, branch);
@@ -1310,8 +1313,12 @@ void run_fast(int n, std::uint32_t address) {
         u.branch_vi = nullptr;
         if (out.target > 0) {
             Reg128 &dst = out.target == kAcc ? r.acc : r.vf[out.target];
-            for (int i = 0; i < 4; ++i)
-                if (out.dest & (8u >> i)) dst.w[i] = out.value.w[i];
+            if (out.dest == 15) {
+                dst = out.value;
+            } else {
+                for (int i = 0; i < 4; ++i)
+                    if (out.dest & (8u >> i)) dst.w[i] = out.value.w[i];
+            }
         }
         if (out.target >= 0 && out.flags && flags) {
             set_flags(r, out.value, out.dest);

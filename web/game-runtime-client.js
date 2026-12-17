@@ -19,6 +19,7 @@ async function startWorkerPlayer(runtimeUrl) {
   Module.discSize = bytes;
   Module.gpuInfo = gpu;
   Module.presentCopy = splitPresenter;
+  Module.inlineVU = splitPresenter;
   Module.bufferedSurface = !splitPresenter;
   fitCanvas();
   const worker = new Worker(assetUrl('game-runtime-worker.js'), { name: 'ssx3-runtime' });
@@ -160,9 +161,6 @@ async function startWorkerPlayer(runtimeUrl) {
     // Start its helpers as siblings instead, before handing over the canvas.
     if (/Firefox\//.test(navigator.userAgent)) {
       threadPorts = [];
-      // With a separate presenter Firefox executes VU1 on the emulation
-      // thread. The direct renderer retains the independent VU helper.
-      Module.inlineVU = splitPresenter;
       const helperCount = splitPresenter ? 1 : 2;
       for (let i = 0; i < helperCount; ++i) {
         const thread = new Worker(assetUrl('game-runtime-worker.js'), { name: 'em-pthread' });

@@ -11,7 +11,7 @@
 int main(int argc, char **argv) {
     if (argc != 3) return 2;
     constexpr std::uint32_t base = 0x100000;
-    std::vector<std::uint8_t> bytes(0x400);
+    std::vector<std::uint8_t> bytes(0x600);
     const auto word = [&](unsigned offset, std::uint32_t value) {
         for (unsigned i = 0; i < 4; ++i) bytes[offset + i] = value >> (8 * i);
     };
@@ -33,8 +33,16 @@ int main(int argc, char **argv) {
     word(0x210, addiu(2, 0, 42));
     word(0x300, (31u << 21) | 8u); // jr ra
     word(0x304, addiu(18, 18, 4));
-    const auto image = recomp::Image::raw(base, std::move(bytes), {0, 0x400});
-    auto program = recomp::analyse(image, {base, base + 0xF8, base + 0x200, base + 0x300});
+    // A small loop with its backward branch on the next translation page.
+    word(0x4FC, addiu(4, 4, 1));
+    word(0x500, (5u << 26) | (4u << 21) | (5u << 16) | 0xFFFEu);
+    word(0x504, addiu(6, 6, 1));
+    word(0x508, (31u << 21) | 8u);
+    word(0x50C, addiu(7, 7, 1));
+    word(0x520, (31u << 21) | 8u); // next function begins after the loop
+    word(0x524, addiu(2, 0, 17));
+    const auto image = recomp::Image::raw(base, std::move(bytes), {0, 0x600});
+    auto program = recomp::analyse(image, {base, base + 0xF8, base + 0x200, base + 0x300, base + 0x4FC, base + 0x500, base + 0x520});
     recomp::CodegenOptions options;
     options.output = argv[1];
     options.unit_bits = 8;

@@ -48,9 +48,9 @@ the browser player. [How to restore a card](docs/playing.md#move-a-career).
 
 ## Release status
 
-In three 90-second Firefox tests on Linux, the player averaged 60 frames submitted per second with
-two physical cores and four hardware threads. Restricting the same machine to two threads exposed
-stalls and one audio interruption.
+The latest five unrestricted Linux tests averaged 59.997–60.000 WebGPU submissions per second. The
+longest gap was 19.46 ms. A separate two-CPU Firefox run peaked at 24.06 ms. These measurements
+cover Firefox and Chromium on one desktop.
 [See the measurements and remaining blockers](docs/release-status.md).
 
 ## How it works

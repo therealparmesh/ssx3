@@ -52,14 +52,19 @@ The wrapper forwards `--frames`, `--rounds` and repeatable `--press FRAME:BUTTON
 [the port script](../scripts/port.sh). Its defaults allow eight exploration runs of 3,600 frames
 each. The browser translation disables tail calls independently of the native translation.
 
+When changing the recompiler, rebuild the translation tools with `bash scripts/setup.sh` before
+regenerating. The browser translator can move a 16 KiB boundary to a nearby function entry to keep a
+short loop in one compiled function. It retains the original dispatch entries and limits each shift
+to 4 KiB. Rebuilding only the runtime reuses the existing layout.
+
 ## Dedicated game worker
 
-| Component           | Responsibility                                                                             |
-| ------------------- | ------------------------------------------------------------------------------------------ |
-| Browser window      | Gestures, input, audio and the player interface                                            |
-| Game worker         | WebAssembly runtime, WebGPU rendering and the memory-card filesystem                       |
-| Emulation workers   | CPU and vector execution. Firefox runs VU1 on the CPU worker in the default configuration. |
-| Presentation worker | Display timing and three shared pixel slots connected directly to the game worker          |
+| Component           | Responsibility                                                                    |
+| ------------------- | --------------------------------------------------------------------------------- |
+| Browser window      | Gestures, input, audio and the player interface                                   |
+| Game worker         | WebAssembly runtime, WebGPU rendering and the memory-card filesystem              |
+| Emulation workers   | CPU and vector execution. The default split presenter runs VU1 on the CPU worker. |
+| Presentation worker | Display timing and three shared pixel slots connected directly to the game worker |
 
 The default output is `build/web-ssx3-asyncify-worker/ps2web.html`. Keep all seven helper scripts
 listed in `ps2web-worker-assets.json` alongside the JavaScript, Wasm and data files. The build

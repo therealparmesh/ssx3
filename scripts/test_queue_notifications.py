@@ -37,6 +37,13 @@ with tempfile.TemporaryDirectory(prefix="ps2-queue-notify-") as temporary:
                 + "void futex_wait(std::atomic<std::uint32_t> &word,std::uint32_t seen,int timeout) { ::testWait(word,seen,timeout); }\nvoid futex_wake(std::atomic<std::uint32_t> &) { ::testNotify(); }\n"
                 + code[end:]
             )
+            if not early:
+                # Simulate a previous waiter still registered at publication.
+                # Delay the notification until the next wait is registered.
+                flag = "producer_waiting_" if producer else "consumer_waiting_"
+                needle = "    maximum_ = maximum;"
+                assert code.count(needle) == 1
+                code = code.replace(needle, needle + f"\n    {flag}.store(0x80000000u);")
             if producer:
                 needle = "freed_.fetch_add(1);"
                 assert code.count(needle) == 1

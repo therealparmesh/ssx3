@@ -160,6 +160,13 @@ if(PS2_GPU_TESTS)
             LINK_DEPENDS
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/gpu_probe_shell.html;${CMAKE_CURRENT_SOURCE_DIR}/web/frame-presentation.js;${CMAKE_CURRENT_SOURCE_DIR}/web/staged-uploads.js"
     )
+    if(PS2_WEB_ASYNC STREQUAL "asyncify")
+        # Exercise the same synchronous command preparation as the player.
+        target_link_options(gpu_copy_readback PRIVATE
+                            "-sASYNCIFY_REMOVE=@${CMAKE_CURRENT_SOURCE_DIR}/web/sync-game-functions.json")
+        set_property(TARGET gpu_copy_readback APPEND
+                     PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/web/sync-game-functions.json")
+    endif()
 endif()
 
 if(PS2_GENERATED)
@@ -182,10 +189,12 @@ if(PS2_GENERATED)
             # GPU/render queue waits retain Asyncify on the rendering runtime.
             # Reject asynchronous imports before entering either game worker,
             # rather than allowing an uninstrumented unwind.
+            # Guest load/store wrappers run synchronously on the game workers.
+            # Keep the slow MMIO handlers and rendering waits instrumented.
             # Vertex processing also stays synchronous: it builds renderer
             # commands and performs synchronous uploads. Its allocator/proxy
             # callbacks must not suspend. The same contract applies to the
-            # GPU emit_all/queue_upload preparation functions: CPU command
+            # GPU draw, emit_all and queue_upload functions: CPU command
             # building and synchronous cache writes only. GPU submission,
             # readback and render queue waits remain instrumented.
             target_compile_definitions(ps2web PRIVATE PS2_WEB_SYNC_GAME_WORKERS)
@@ -261,7 +270,7 @@ if(PS2_GENERATED)
             ${PS2_WEB_SUSPEND_FLAGS}
             -sALLOW_MEMORY_GROWTH=1
             -sINITIAL_MEMORY=268435456
-            "-sPTHREAD_POOL_SIZE=Module['deferPthreads']?0:2"
+            "-sPTHREAD_POOL_SIZE=Module['deferPthreads']?0:Module['inlineVU']?1:2"
             -sALLOW_TABLE_GROWTH=1
             -lidbfs.js
             -sSTACK_SIZE=16777216
@@ -382,6 +391,9 @@ if(PS2_RUNTIME_TESTS AND NOT EMSCRIPTEN)
     add_executable(ps2elf_loader_tests tests/elf_loader.cpp)
     target_link_libraries(ps2elf_loader_tests PRIVATE ps2runtime)
     add_test(NAME elf-loader COMMAND ps2elf_loader_tests)
+    add_executable(ps2recovery_log_tests tests/recovery_log.cpp)
+    target_include_directories(ps2recovery_log_tests PRIVATE runtime/src)
+    add_test(NAME recovery-log COMMAND ps2recovery_log_tests)
     add_executable(ps2raster_flat_tests tests/raster_flat.cpp)
     target_include_directories(ps2raster_flat_tests PRIVATE runtime/src)
     target_link_libraries(ps2raster_flat_tests PRIVATE ps2runtime)
@@ -412,7 +424,7 @@ if(PS2_RUNTIME_TESTS AND NOT EMSCRIPTEN)
     foreach(mode tail trampoline)
         set(fixture "${CMAKE_CURRENT_BINARY_DIR}/codegen-${mode}")
         set(fixture_sources "${fixture}/table.cpp")
-        foreach(unit 0000 0001 0002 0003)
+        foreach(unit 0000 0001 0002 0003 0004 0005)
             list(APPEND fixture_sources "${fixture}/unit_${unit}.cpp")
         endforeach()
         add_custom_command(

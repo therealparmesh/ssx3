@@ -44,7 +44,6 @@ async function exercise(usePort) {
     state,
     worker,
     stamp = 0,
-    scanReads = 0,
     publishDuringScan = null;
   const uploads = [],
     viewports = [],
@@ -155,7 +154,8 @@ async function exercise(usePort) {
   const atomics = {
     load(array, index) {
       const value = Atomics.load(array, index);
-      if (publishDuringScan && index === 0 && ++scanReads === 2) {
+      // After priming, the first scan acquires pixels directly. Publish after slot zero was sampled.
+      if (publishDuringScan && index === 0) {
         const publish = publishDuringScan;
         publishDuringScan = null;
         publish();
@@ -435,6 +435,7 @@ async function exercise(usePort) {
       publish(13);
     };
     tick();
+    assert.equal(uploads.at(-1).first, 12, 'The first acquisition must recheck earlier slots');
     tick();
     assert.deepEqual(
       uploads.slice(-2).map((x) => x.first),

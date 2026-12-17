@@ -40,9 +40,9 @@ importScripts('./frame-clock.js');
     if (prepareTimer !== null) clearTimeout(prepareTimer);
     prepareTimer = null;
   }
-  function schedulePreparation() {
+  function schedulePreparation(delay = 0) {
     if (prepareUploads && !stopped && !recovering && !paused && primed && !prepared && prepareTimer === null)
-      prepareTimer = setTimeout(prepareNext, 0);
+      prepareTimer = setTimeout(prepareNext, delay);
   }
   function prepareNext() {
     prepareTimer = null;
@@ -53,10 +53,10 @@ importScripts('./frame-clock.js');
       upload(frame);
       prepared = frame;
       ++preparedUploads;
-      // A producer can publish just after an empty refresh. Use that refresh
-      // once, leaving at least 10 ms before the next nominal display tick.
+      // Only the first empty refresh can be used, with its original
+      // display stamp. The next callback still obeys the spacing guard.
       const now = performance.now();
-      if (missedStamp && now - missedStamp <= 6) submitFrame(missedStamp);
+      if (missedStamp && now <= missedDeadline) submitFrame(missedStamp);
       else {
         // If upload completion already crossed the deadline, the timer
         // can be queued behind this task. Run its checks here exactly once.
@@ -215,7 +215,7 @@ importScripts('./frame-clock.js');
       clock.reset();
       fallbackTick = now;
     }
-    if (pending.length >= primeFrames) primed = true;
+    primed ||= pending.length >= primeFrames;
     if (primed && now - lastSubmit >= 9) {
       try {
         submitFrame(now);
@@ -371,7 +371,10 @@ importScripts('./frame-clock.js');
         ) {
           cancelPreparation();
           prepareNext();
-        } else schedulePreparation();
+        } else {
+          if (firefox && drained && !prepared) cancelPreparation();
+          schedulePreparation();
+        }
       } else if (message?.type === 'pause') {
         paused = !!message.value;
         clock?.reset();
@@ -415,17 +418,30 @@ importScripts('./frame-clock.js');
     }
   }
   // Firefox can deliver a worker refresh late even with the next texture
-  // uploaded. A second missing refresh needs a complete refill. Never
+  // uploaded. A second missing refresh needs a refill and a spare. Never
   // chain further deadlines until the display callback returns.
   const interval = 1000 / 60;
-  let drained = false,
+  function at60Hz() {
+    return Math.abs(clock.refreshInterval() - interval) <= 0.3;
+  }
+  let refillDepth = COUNT,
+    drained = false,
     extended = false;
-  let backupDeadline = 0,
+  let backupDue = 0,
+    backupDeadline = 0,
     backup = null,
     missedStamp = 0,
+    missedDeadline = 0,
     nextStamp = 0,
     lastSubmit = 0,
     coveredUntil = 0;
+  // A worker timeout can sit behind other browser tasks even with pixels ready.
+  // Race it with a nonblocking wait at the predicted refresh. The private word
+  // is never written or notified, so only the timeout can settle the wait.
+  const wake =
+    !firefox && prepareUploads && typeof Atomics.waitAsync === 'function'
+      ? new Int32Array(new SharedArrayBuffer(4))
+      : null;
   function cancelBackup() {
     if (backup !== null) clearTimeout(backup);
     backup = null;
@@ -436,9 +452,9 @@ importScripts('./frame-clock.js');
       fallbackTick ||
       !nextStamp ||
       backup !== null ||
-      (refill && (extended || !prepared)) ||
+      (refill && (extended || (!firefox && !prepared))) ||
       (!prepared && pending.length < 2) ||
-      Math.abs(clock.refreshInterval() - interval) > 0.3
+      !at60Hz()
     )
       return;
     // Firefox prepares texture writes outside display callbacks. Its
@@ -451,17 +467,19 @@ importScripts('./frame-clock.js');
     // This still targets the refresh or later without adding a second
     // half-tick of latency before the browser can submit the draw.
     backupDeadline = deadline;
-    const remaining = deadline - performance.now();
+    const now = performance.now();
+    const remaining = deadline - now;
     const delay = Math.max(0, firefox ? Math.round(remaining) : Math.ceil(remaining));
+    backupDue = now + delay;
     const cover = () => {
       backup = null;
       // When the previous draw emptied the queue, a prepared image
       // necessarily arrived after it. Keep the usual spare in all other cases.
       if (stopped || paused || (firefox && !prepared)) return;
-      // One draw leaves at most two slots occupied. A full queue proves
-      // that the producer has published again since the first backup.
-      if (refill) {
-        if (pending.length !== COUNT || performance.now() - lastSubmit > 24) return;
+      // Require evidence of a new publication since the first draw.
+      // Two old queued images alone cannot authorize a second timer.
+      if (coveredUntil) {
+        if (pending.length < refillDepth || performance.now() - lastSubmit > 24) return;
         extended = true;
       } else if (pending.length < (drained && prepared ? 1 : 2)) return;
       try {
@@ -471,10 +489,25 @@ importScripts('./frame-clock.js');
         failure(error);
       }
     };
-    // Most deadlines are met by the display callback. Cancel the timer
-    // there instead of running a redundant high-priority task every frame.
-    if (afterUpload && remaining <= 0) cover();
-    else backup = setTimeout(cover, delay);
+    if (afterUpload && remaining <= 0) {
+      cover();
+      return;
+    }
+    const timer = setTimeout(cover, delay);
+    backup = timer;
+    if (!wake) return;
+    const refresh = Math.max(nextStamp, lastSubmit + 14);
+    if (refresh > now) {
+      const wait = Atomics.waitAsync(wake, 0, 0, refresh - now);
+      if (wait.async)
+        wait.value.then(() => {
+          // A refresh, pause, device loss or the timer itself may have retired
+          // this deadline. Only the owner can run the normal refill checks.
+          if (backup !== timer) return;
+          clearTimeout(timer);
+          cover();
+        });
+    }
   }
   function submitFrame(stamp) {
     const uploaded = prepared !== null;
@@ -484,8 +517,29 @@ importScripts('./frame-clock.js');
     if (!frame) {
       // Only the first empty 60 Hz refresh can be recovered. A timer,
       // a longer stall or a different refresh rate needs a new real tick.
-      if (nextStamp && !coveredUntil && Math.abs(clock.refreshInterval() - interval) <= 0.3)
+      if (nextStamp && !coveredUntil && at60Hz()) {
         missedStamp = stamp;
+        // A late draw can shorten the interval before an empty refresh.
+        // With no spare, the producer is still on the previous draw's clock.
+        // Give it one normal period plus the upload allowance in that case.
+        // Bound the age of the real refresh and keep its original timestamp
+        // so the next callback still obeys the minimum spacing guard.
+        const elapsed = stamp - lastSubmit;
+        const shortened = firefox && drained && elapsed >= 9 && elapsed < interval - 2;
+        const start = firefox
+          ? Math.min(Math.max(performance.now(), nextStamp), stamp + 2, lastSubmit + interval)
+          : stamp;
+        missedDeadline = shortened ? Math.min(stamp + 12, lastSubmit + 23) : Math.max(stamp, start) + 6;
+        // A late draw can leave the producer less than 12 ms to produce
+        // the next image. Probe shared storage once near normal cadence
+        // in case the publication message is queued behind other tasks.
+        if (drained && stamp > lastSubmit && stamp - lastSubmit < 12) {
+          const cadence = lastSubmit + interval;
+          if (!firefox) missedDeadline = Math.min(cadence + 3, stamp + 9);
+          cancelPreparation();
+          schedulePreparation(Math.max(0, Math.round(cadence + 1 - performance.now())));
+        }
+      }
       nextStamp = 0;
       return;
     }
@@ -511,58 +565,79 @@ importScripts('./frame-clock.js');
     // Start the deadline before the upload task can be delayed. The backup
     // can still use the synchronous upload path when both tasks run late.
     if (prepareUploads) {
-      drained = pending.length === 0;
+      const remaining = pending.length;
+      drained = remaining === 0;
+      // A full pool always proves a refill. Firefox can also prove one
+      // when the pool grew from zero or one image to two after submission.
+      refillDepth = firefox && remaining < 2 ? 2 : COUNT;
       armBackup();
     }
-    schedulePreparation();
+    // An immediate scan of a just-drained queue usually finds nothing.
+    // Leave one scan before the next tick in case the publication message
+    // is delayed. An earlier message moves the scan to the next task.
+    const scan = firefox && drained && at60Hz();
+    if (scan) cancelPreparation();
+    schedulePreparation(scan ? Math.max(0, Math.floor(nextStamp - performance.now() - 3)) : 0);
+  }
+  function onRefresh(stamp) {
+    if (paused || recovering) {
+      clock.reset();
+      return;
+    }
+    primed ||= pending.length >= primeFrames;
+    if (!primed || !clock.due(stamp)) return;
+    // A late callback for an already submitted image still supplies
+    // the display timestamp. Only submit once per nominal tick.
+    const now = nextStamp ? performance.now() : 0;
+    const covered =
+      (coveredUntil && stamp < coveredUntil) ||
+      (nextStamp && now < lastSubmit + 9 && (coveredUntil || at60Hz()));
+    // A backup can land just before the next real refresh. If the
+    // display phase moved forward, follow it again on the next tick
+    // instead of letting the timer win every subsequent refresh.
+    // A shift that puts the next refresh beyond 23 ms leaves less
+    // than 2 ms for dispatch and submission. Keep the existing
+    // deadline in that case and resync on a later callback.
+    if (covered && coveredUntil && stamp > lastSubmit && stamp + interval <= lastSubmit + 23)
+      nextStamp = Math.min(stamp, lastSubmit + (firefox ? 6 : 5)) + interval;
+    // A delayed callback can arrive just before the next deadline.
+    // Use the prepared image only if a spare remains, within the
+    // same 4 ms allowance as submitFrame and only once per backup.
+    const catchUp =
+      firefox &&
+      coveredUntil &&
+      covered &&
+      prepared &&
+      !extended &&
+      now - stamp >= 10 &&
+      now - lastSubmit >= 12 &&
+      now - lastSubmit <= 24 &&
+      now >= nextStamp - 4 &&
+      at60Hz() &&
+      pending.length >= 2;
+    // A covered callback can turn a second-chance timer back into a
+    // normal backup. Keep its place in the task queue when it still
+    // targets the same Firefox refresh, within the usual rounding.
+    const reuse =
+      firefox &&
+      covered &&
+      !catchUp &&
+      backup !== null &&
+      at60Hz() &&
+      backupDue >= nextStamp &&
+      backupDue <= nextStamp + 1;
+    if (!reuse && (coveredUntil || !covered)) cancelBackup();
+    extended = !!catchUp;
+    coveredUntil = catchUp ? nextStamp + interval / 2 : 0;
+    if (catchUp) submitFrame(nextStamp);
+    else if (covered) armBackup();
+    else submitFrame(stamp);
   }
   function present(stamp) {
     if (stopped) return;
     if (retried) watchRefresh();
     try {
-      if (paused || recovering) clock.reset();
-      else {
-        if (pending.length >= primeFrames) primed = true;
-        if (primed && clock.due(stamp)) {
-          // A late callback for an already submitted image still supplies
-          // the display timestamp. Only submit once per nominal tick.
-          const now = nextStamp ? performance.now() : 0;
-          const covered =
-            (coveredUntil && stamp < coveredUntil) ||
-            (nextStamp &&
-              now < lastSubmit + 9 &&
-              (coveredUntil || Math.abs(clock.refreshInterval() - interval) <= 0.3));
-          // A backup can land just before the next real refresh. If the
-          // display phase moved forward, follow it again on the next tick
-          // instead of letting the timer win every subsequent refresh.
-          // A shift that puts the next refresh beyond 23 ms leaves less
-          // than 2 ms for dispatch and submission. Keep the existing
-          // deadline in that case and resync on a later callback.
-          if (covered && coveredUntil && stamp > lastSubmit && stamp + interval <= lastSubmit + 23)
-            nextStamp = Math.min(stamp, lastSubmit + (firefox ? 6 : 5)) + interval;
-          // A delayed callback can arrive just before the next deadline.
-          // Use the prepared image only if a spare remains, within the
-          // same 4 ms allowance as submitFrame and only once per backup.
-          const catchUp =
-            firefox &&
-            coveredUntil &&
-            covered &&
-            prepared &&
-            !extended &&
-            now - stamp >= 10 &&
-            now - lastSubmit >= 12 &&
-            now - lastSubmit <= 24 &&
-            now >= nextStamp - 4 &&
-            Math.abs(clock.refreshInterval() - interval) <= 0.3 &&
-            pending.length >= 2;
-          if (coveredUntil || !covered) cancelBackup();
-          extended = !!catchUp;
-          coveredUntil = catchUp ? nextStamp + interval / 2 : 0;
-          if (catchUp) submitFrame(nextStamp);
-          else if (covered) armBackup();
-          else submitFrame(stamp);
-        }
-      }
+      onRefresh(stamp);
     } catch (error) {
       failure(error);
     }

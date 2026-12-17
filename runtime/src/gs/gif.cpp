@@ -119,9 +119,23 @@ struct ProbeSink {
     void image(const std::uint8_t *, std::uint32_t) {}
 };
 
-void scan(Path &p, const std::uint8_t *data, std::uint32_t qwc) {
+// A packed tag has up to 16 four-bit register selectors. Reduce each
+// selector's difference from A+D into its low bit, ignoring unused slots.
+constexpr bool has_address_data(std::uint64_t regs, unsigned nreg) {
+    auto different = regs ^ 0xeeeeeeeeeeeeeeeeull;
+    different |= different >> 2;
+    different |= different >> 1;
+    const auto used = 0x1111111111111111ull >> (4 * (16 - nreg));
+    return (~different & used) != 0;
+}
+
+template <bool StopAtEop = false> std::uint32_t scan(Path &p, const std::uint8_t *data, std::uint32_t qwc) {
     std::uint32_t i = 0;
     while (i < qwc) {
+        // A prior transfer may already have ended at EOP. Consume at least
+        // one word of this transfer before checking for its boundary.
+        if constexpr (StopAtEop)
+            if (i && !p.active && p.eop) return i;
         Reg128 q;
         if (!p.active) {
             std::memcpy(&q, data + static_cast<std::size_t>(i) * 16, 16);
@@ -133,9 +147,7 @@ void scan(Path &p, const std::uint8_t *data, std::uint32_t qwc) {
             p.regs = q.d[1];
             p.loop = 0;
             p.reg = 0;
-            p.address_data = false;
-            if (p.flg == 0)
-                for (std::uint32_t r = 0; r < p.nreg; ++r) p.address_data = p.address_data || ((p.regs >> (r * 4)) & 0xFu) == 0xEu;
+            p.address_data = p.flg == 0 && has_address_data(p.regs, p.nreg);
             p.active = p.nloop != 0;
             ++i;
             continue;
@@ -143,10 +155,10 @@ void scan(Path &p, const std::uint8_t *data, std::uint32_t qwc) {
         if (p.flg == 0 && p.address_data) {
             for (; i < qwc && p.active; ++i) {
                 const std::uint8_t *at = data + static_cast<std::size_t>(i) * 16;
-                if (((p.regs >> (p.reg * 4)) & 0xFu) == 0xEu && at[8] >= 0x60 && at[8] <= 0x62) {
+                if (at[8] >= 0x60 && at[8] <= 0x62 && ((p.regs >> (p.reg * 4)) & 0xFu) == 0xEu) {
                     std::uint64_t value;
                     std::memcpy(&value, at, 8);
-                    if (at[8] >= 0x60) gs::signal(at[8], value);
+                    gs::signal(at[8], value);
                 }
                 if (++p.reg >= p.nreg) {
                     p.reg = 0;
@@ -155,26 +167,29 @@ void scan(Path &p, const std::uint8_t *data, std::uint32_t qwc) {
             }
             continue;
         }
-        const std::uint64_t done = static_cast<std::uint64_t>(p.loop) * p.nreg + p.reg;
-        const std::uint64_t left = static_cast<std::uint64_t>(p.nloop) * p.nreg - done;
-        std::uint64_t take, used;
-        if (p.flg == 0) {
-            take = used = std::min<std::uint64_t>(left, qwc - i);
-        } else if (p.flg == 1) {
-            take = std::min<std::uint64_t>((left + 1) / 2, qwc - i);
-            used = std::min<std::uint64_t>(take * 2, left);
-        } else {
-            take = std::min<std::uint64_t>(p.nloop - p.loop, qwc - i);
-            p.loop += static_cast<std::uint32_t>(take);
-            if (p.loop >= p.nloop) p.active = false;
-            i += static_cast<std::uint32_t>(take);
+        // NLOOP is 15 bits and NREG is at most 16. Complete packets
+        // need no division. Only a split register list needs a cursor.
+        const auto loops = p.nloop - p.loop;
+        const auto left = p.flg >= 2 ? loops : loops * p.nreg - p.reg;
+        const auto words = p.flg == 1 ? (left + 1) / 2 : left;
+        if (words <= qwc - i) {
+            i += words;
+            p.loop = p.nloop;
+            p.reg = 0;
+            p.active = false;
             continue;
         }
-        p.loop = static_cast<std::uint32_t>((done + used) / p.nreg);
-        p.reg = static_cast<std::uint32_t>((done + used) % p.nreg);
-        if (used == left) p.active = false;
-        i += static_cast<std::uint32_t>(take);
+        const auto remaining = qwc - i;
+        if (p.flg >= 2) {
+            p.loop += remaining;
+        } else {
+            const auto cursor = p.reg + (p.flg == 1 ? remaining * 2 : remaining);
+            p.loop += cursor / p.nreg;
+            p.reg = cursor % p.nreg;
+        }
+        return qwc;
     }
+    return i;
 }
 
 Path g_scan[4];
@@ -252,24 +267,26 @@ void set_path3_masked(bool masked) {
         // VIF can mask PATH3 again between texture packets. Releasing the
         // entire DMA chain here overwrites a streamed texture before PATH1
         // has used it. Advance through one EOP boundary at a time.
-        Path probe = gs::queue::active() ? g_scan[3] : g_paths[3];
-        ProbeSink sink;
         const std::uint8_t *pending = g_masked_path3.data() + g_masked_path3_begin;
-        const std::size_t available = g_masked_path3.size() - g_masked_path3_begin;
-        std::size_t bytes = 0;
-        do {
-            walk(probe, pending + bytes, 1, sink);
-            bytes += 16;
-        } while (bytes < available && (probe.active || !probe.eop));
-        if (!gs::queue::active())
-            render(3, pending, static_cast<std::uint32_t>(bytes / 16));
-        else {
-            scan(g_scan[3], pending, static_cast<std::uint32_t>(bytes / 16));
+        const auto available = static_cast<std::uint32_t>((g_masked_path3.size() - g_masked_path3_begin) / 16);
+        std::uint32_t words = 0;
+        if (!gs::queue::active()) {
+            Path probe = g_paths[3];
+            ProbeSink sink;
+            do {
+                walk(probe, pending + static_cast<std::size_t>(words) * 16, 1, sink);
+                ++words;
+            } while (words < available && (probe.active || !probe.eop));
+            render(3, pending, words);
+        } else {
+            // The signal scan already knows each tag's length. Stop it at
+            // the first complete packet instead of probing every image word.
+            words = scan<true>(g_scan[3], pending, available);
             // post copies the payload before returning; the backing storage
             // remains valid throughout delivery, including a queue wait.
-            gs::queue::post(gs::queue::kGif, 3, static_cast<std::uint32_t>(bytes / 16), pending, static_cast<std::uint32_t>(bytes));
+            gs::queue::post(gs::queue::kGif, 3, words, pending, words * 16);
         }
-        g_masked_path3_begin += bytes;
+        g_masked_path3_begin += static_cast<std::size_t>(words) * 16;
         if (g_masked_path3_begin == g_masked_path3.size()) {
             g_masked_path3.clear();
             g_masked_path3_begin = 0;

@@ -541,8 +541,10 @@ void configure_audio_reserve(bool surface, bool split_presenter) {
     // packet margin. The split presenter can also hold up the producer for
     // two further refreshes while its three queued images drain. Keep the
     // smaller legacy budget when neither presentation path is active.
+    // Two additional 128-frame output quanta cover a one-quantum
+    // scheduling shortfall and keep one complete quantum in reserve.
     g_split_presenter = split_presenter;
-    g_audio_target_frames = split_presenter ? 4608.0 : surface ? 3072.0 : 1920.0;
+    g_audio_target_frames = split_presenter ? 4864.0 : surface ? 3072.0 : 1920.0;
 }
 
 void push_audio(const std::int16_t *samples, std::size_t frames) {

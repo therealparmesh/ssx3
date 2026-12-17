@@ -169,8 +169,14 @@ if (self.name !== 'em-pthread')
         importScripts('./pixel-producer.js', './readback-progress.js');
         // Chromium progresses READ mappings without extra empty submissions.
         // Keep the polling workaround for engines that need it, including Firefox.
-        if (!chromium)
-          readbackProgress = ps2ReadbackProgress.install(self, failure, firefoxPresenter ? 3 : 1);
+        if (!chromium) {
+          // Keep the normal 3 ms head start for Firefox compute work. When
+          // both queues run low, use the short first poll to unblock the
+          // render thread before another field of audio is consumed.
+          const firstPoll = () =>
+            ready && !Module.paused && producer.frames.length < 2 && Module.audioQueuedMs() < 40 ? 1 : 3;
+          readbackProgress = ps2ReadbackProgress.install(self, failure, firefoxPresenter ? firstPoll : 1);
+        }
         producer = ps2PixelProducer.create({
           canvas: config.canvas,
           port: config.presenterPort,
@@ -196,6 +202,7 @@ if (self.name !== 'em-pthread')
       noInitialRun: true,
       mainScriptUrlOrBlob: config.runtimeUrl,
       deferPthreads: !!config.threadPorts,
+      inlineVU: !!producer,
       locateFile: assetUrl,
       arguments: config.arguments,
       discUrl: config.discUrl,
@@ -248,7 +255,7 @@ if (self.name !== 'em-pthread')
           if (firefoxPresenter) ENV.PS2_GPU_SUBMIT_COMMANDS = '64';
           // Match the pool supplied by the client. A single helper owns both
           // EE and VU1, avoiding a second DMA stream and a separate 16 MiB ring.
-          if (config.threadPorts?.length === 1) ENV.PS2_NO_VU_THREAD = '1';
+          if (producer) ENV.PS2_NO_VU_THREAD = '1';
           ENV.PS2_SCALE = config.scale;
           ENV.PS2_GPU_TIMESTAMPS = config.debug ? '1' : '0';
           if (config.lowPower) ENV.PS2_GPU_LOW_POWER = '1';

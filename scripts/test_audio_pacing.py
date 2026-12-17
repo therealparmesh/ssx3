@@ -33,7 +33,7 @@ variants = [
     ("current", source, None),
     (
         "missing-split-reserve",
-        source.replace("split_presenter ? 4608.0 : ", ""),
+        source.replace("split_presenter ? 4864.0 : ", ""),
         "Wrong presentation-path reserve",
     ),
     (

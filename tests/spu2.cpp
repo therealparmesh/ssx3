@@ -1,6 +1,7 @@
 #include "iop/iop.hpp"
 #include "iop/kernel.hpp"
 #include "iop/spu2.hpp"
+#include "iop/spu2_filter.hpp"
 #include "ps2/state.hpp"
 
 #include <algorithm>
@@ -14,6 +15,24 @@ namespace {
 std::vector<std::int16_t> output;
 void expect(bool ok, const char *why) {
     if (!ok) throw std::runtime_error(why);
+}
+void check_filter() {
+    using namespace ps2::iop::spu2;
+    std::uint32_t seed = 1;
+    std::int16_t history[64];
+    for (unsigned n = 0; n < 512; ++n) {
+        for (auto &sample : history) {
+            seed = seed * 1664525u + 1013904223u;
+            sample = n == 0 ? -32768 : n == 1 ? 32767 : static_cast<int>(seed >> 16) - 32768;
+        }
+        for (unsigned at = 0; at < 64; ++at) {
+            std::int64_t sum = 0;
+            for (unsigned i = 0; i < 39; ++i) sum += history[(at - i) & 63] * kEffectFilter[i];
+            for (bool upsample : {false, true})
+                expect(effect_filter(history, at, upsample) == std::clamp<std::int64_t>(sum >> (upsample ? 14 : 15), -32768, 32767),
+                       "SPU2 reverb filter changed PCM");
+        }
+    }
 }
 void reg(unsigned core, unsigned offset, unsigned value) { ps2::iop::spu2::write(0x1F900000 + core * 0x400 + offset, value, 2); }
 void master(unsigned core, unsigned offset, unsigned value) { ps2::iop::spu2::write(0x1F900760 + core * 0x28 + offset, value, 2); }
@@ -266,6 +285,7 @@ void event_order() {
 } // namespace
 int main() {
     try {
+        check_filter();
         routing();
         reverb();
         state_roundtrip();

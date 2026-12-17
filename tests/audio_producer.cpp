@@ -123,10 +123,13 @@ int main() {
     assert(g_audio_rate_stats[2].load() <= ps2::audio::RateConverter::kMaximumRatio);
     reset();
     configure_audio_reserve(false, true);
-    g_audio.write = 4608;
+    // A loading stall drained 36 quanta and starved the next callback.
+    // A complete callback must remain after consuming those 37 quanta.
+    assert(g_audio_target_frames - 37 * 128 >= 128);
+    g_audio.write = 4864;
     push_audio(input, 32);
     assert(g_audio_rate_stats[2].load() == 1);
-    // A 72 ms interruption leaves 24 ms of the split presenter's reserve.
+    // A 72 ms interruption leaves 29.33 ms of the split presenter's reserve.
     // Resume normal 48 kHz delivery, consuming one worklet quantum per
     // four producer packets. A second 40 ms delay should fit after 5 s.
     g_audio.read = 72 * 48;
@@ -137,7 +140,7 @@ int main() {
     }
     const auto recovered = g_audio.write.load() - g_audio.read.load();
     std::printf("Recovered audio reserve: %.2f ms\n", recovered / 48.0);
-    assert(recovered >= 40 * 48 + 128 && recovered <= 4608);
+    assert(recovered >= 40 * 48 + 128 && recovered <= 4864);
     assert(g_audio_peak_deviation <= 0.005 && g_audio_clipped_frames == 0);
     reset();
     std::int16_t larger[128];
