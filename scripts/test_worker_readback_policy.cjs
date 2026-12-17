@@ -1,18 +1,11 @@
-// Boot the actual worker initialization up to Wasm setup. Polling is required
-// by Firefox; Chromium's native completion path must remain untouched.
+// Boot the actual worker initialization up to Wasm setup and check the
+// readback progress policy for each browser and presentation mode.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../web/game-runtime-worker.js'), 'utf8');
-async function exercise(
-  userAgent,
-  splitPresenter,
-  expected,
-  failProducer = false,
-  assetUrls,
-  failDownload = false
-) {
+async function exercise(userAgent, splitPresenter, failProducer = false, assetUrls, failDownload = false) {
   let initialize,
     methods,
     producerUrl,
@@ -27,7 +20,10 @@ async function exercise(
   const snapshots = [];
   const firefoxPresenter = splitPresenter && /Firefox\//.test(userAgent);
   const iphone = splitPresenter && /iPhone/.test(userAgent);
-  const adaptive = firefoxPresenter || iphone;
+  const chromium = /(?:Chrom(?:e|ium)|Edg)\//.test(userAgent);
+  const shareDisplay = splitPresenter && (iphone || chromium);
+  const adaptive = firefoxPresenter || shareDisplay;
+  const expected = Number(splitPresenter);
   const scope = {
     navigator: userAgent === undefined ? undefined : { userAgent },
     ENV: {},
@@ -79,8 +75,11 @@ async function exercise(
       install(worker, failure, delay) {
         firstPoll = delay;
         ++installs;
+        let closed = false;
         return {
           close() {
+            if (closed) return;
+            closed = true;
             ++closes;
           },
         };
@@ -88,7 +87,7 @@ async function exercise(
     },
     ps2PixelProducer: {
       create(options) {
-        assert.equal(options.prepareTexture, iphone);
+        assert.equal(options.prepareTexture, shareDisplay);
         producerUrl = String(options.url);
         if (failProducer) throw new Error('Controlled presenter failure');
         return { frames: [], close() {}, pause() {} };
@@ -158,7 +157,7 @@ async function exercise(
     );
     assert.equal(fatals, 0);
     assert.equal(scope.Module.inlineVU, splitPresenter);
-    assert.equal(scope.Module.shareDisplay, iphone);
+    assert.equal(scope.Module.shareDisplay, shareDisplay);
     assert.equal(scope.ENV.PS2_NO_VU_THREAD, splitPresenter ? '1' : undefined);
     assert.equal(scope.PThread.unusedWorkers.length, threadPorts?.length ?? 0);
     if (threadPorts) {
@@ -237,7 +236,7 @@ async function exercise(
         frames.push(1, 2);
         assert.equal(firstPoll(), 3, 'Low audio must not defer polling behind queued images');
         scope.Module._ps2web_audio_queued_ms = () => 40;
-        assert.equal(firstPoll(), iphone ? 12 : 3);
+        assert.equal(firstPoll(), shareDisplay ? 12 : 3);
         scope.Module._ps2web_audio_queued_ms = () => 39;
         frames.pop();
         assert.equal(firstPoll(), 1);
@@ -294,31 +293,31 @@ async function exercise(
   assert.deepEqual(sent, ['ready']);
 
   const cases = [
-    ['Mozilla/5.0 Firefox/159.0', 1],
-    ['Mozilla/5.0 Chrome/156.0 Safari/537.36', 0],
-    ['Mozilla/5.0 Chromium/156.0', 0],
-    ['Mozilla/5.0 Chrome/156.0 Edg/156.0', 0],
-    ['Mozilla/5.0 (Linux; Android 16) Chrome/156.0 Mobile Safari/537.36', 0],
-    ['Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 CriOS/156.0 Mobile/15E148 Safari/604.1', 1],
-    ['Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 FxiOS/156.0 Mobile/15E148 Safari/605.1', 1],
-    ['Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 Version/26.0 Mobile/15E148 Safari/605.1', 1],
-    ['Mozilla/5.0 Version/26.0 Safari/605.1', 1],
-    ['', 1],
-    [undefined, 1],
+    'Mozilla/5.0 Firefox/159.0',
+    'Mozilla/5.0 Chrome/156.0 Safari/537.36',
+    'Mozilla/5.0 Chromium/156.0',
+    'Mozilla/5.0 Chrome/156.0 Edg/156.0',
+    'Mozilla/5.0 (Linux; Android 16) Chrome/156.0 Mobile Safari/537.36',
+    'Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 CriOS/156.0 Mobile/15E148 Safari/604.1',
+    'Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 FxiOS/156.0 Mobile/15E148 Safari/605.1',
+    'Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 Version/26.0 Mobile/15E148 Safari/605.1',
+    'Mozilla/5.0 Version/26.0 Safari/605.1',
+    '',
+    undefined,
   ];
-  for (const [agent, expected] of cases) {
-    await exercise(agent, true, expected);
-    await exercise(agent, false, 0);
+  for (const agent of cases) {
+    await exercise(agent, true);
+    await exercise(agent, false);
   }
-  await exercise('Chrome/156.0', true, 0, false, undefined, true);
-  await exercise('Chrome/156.0', true, 0, true);
-  await exercise('Firefox/159.0', true, 1, true);
+  await exercise('Chrome/156.0', true, false, undefined, true);
+  await exercise('Chrome/156.0', true, true);
+  await exercise('Firefox/159.0', true, true);
   const mapped = {
     'ps2web.wasm': '/release/hash.wasm',
     'pixel-presenter-worker.js': '/releases/presentation/pixel-presenter-worker.js',
   };
-  await exercise('Chrome/156.0', true, 0, false, mapped);
-  await exercise('Firefox/159.0', true, 1, false, mapped);
+  await exercise('Chrome/156.0', true, false, mapped);
+  await exercise('Firefox/159.0', true, false, mapped);
   console.log(
     'PASS: 27 worker cases including status polling and pause acknowledgement; mapped/legacy presenter URLs, Chromium uncached Wasm streaming, MIME fallback and HTTP failures, Firefox/WebKit preservation, direct path and partial-startup cleanup'
   );

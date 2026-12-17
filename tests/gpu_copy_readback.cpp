@@ -371,7 +371,8 @@ void check_decoded_textures(std::uint32_t scale) {
         state.trxreg = across | (std::uint64_t(down) << 32);
         ps2::gs::gpu::image_begin(state);
         ps2::gs::gpu::image_data(reinterpret_cast<const std::uint8_t *>(input.data()), input.size() * 4);
-        state.prim = 6u | 0x110u;
+        const bool perspective = test == 2;
+        state.prim = 6u | 0x10u | (perspective ? 0u : 0x100u);
         state.prmodecont = state.colclamp = 1;
         auto &context = state.ctx[0];
         context.frame = std::uint64_t(bw) << 16;
@@ -384,10 +385,12 @@ void check_decoded_textures(std::uint32_t scale) {
         ps2::gs::Vertex vertices[2]{};
         for (auto &vertex : vertices) {
             vertex.r = vertex.g = vertex.b = vertex.a = 128;
-            vertex.q = 1;
+            vertex.q = perspective ? 2 : 1;
         }
         vertices[1].x = vertices[1].u = across * 16;
         vertices[1].y = vertices[1].v = down * 16;
+        // A non-unit Q must recover the same gradient as fixed UV.
+        vertices[1].s = vertices[1].t = 2;
         for (unsigned primitive = 0; primitive < 65; ++primitive) ps2::gs::gpu::draw(state, vertices, 2);
         std::vector<std::uint32_t> output;
         std::uint32_t width = 0, height = 0;
@@ -545,7 +548,20 @@ int main() {
         ps2::gs::State transfer{};
         transfer.bitbltbuf = static_cast<std::uint64_t>(src.fbw) << 48;
         transfer.trxreg = src.width | (static_cast<std::uint64_t>(src.height) << 32);
-        for (unsigned i = 0; i < 36; ++i) {
+        const auto write_marker = [](unsigned page, std::uint32_t color) {
+            ps2::gs::State marker{};
+            marker.bitbltbuf = (static_cast<std::uint64_t>(page) << 32) | (1ull << 48);
+            marker.trxreg = 1 | (1ull << 32);
+            ps2::gs::gpu::image_begin(marker);
+            ps2::gs::gpu::image_data(reinterpret_cast<const std::uint8_t *>(&color), sizeof color);
+        };
+        write_marker(0x2800, 0x12345678u);
+        for (unsigned i = 0; i < 80; ++i) {
+            if (i == 36) {
+                // This range crosses the VRAM address wrap. Later checkpoints
+                // must preserve it and the earlier, untouched marker.
+                write_marker(0x3FF0, 0xFEDCBA98u);
+            }
             std::fill(input.begin(), input.end(), 0xff000000u | i);
             ps2::gs::gpu::image_begin(transfer);
             ps2::gs::gpu::image_data(reinterpret_cast<const std::uint8_t *>(input.data()), input.size() * 4);
@@ -570,6 +586,8 @@ int main() {
         std::uint32_t old_scale, new_scale;
         ps2::gs::gpu::read_state(before, old_scale, palette);
         check(!before.empty() && before.front() == 0x80808082u, "Adjacent cache uploads preserve order");
+        check(before[(0x2800 * 256) / 4] == 0x12345678u, "Untouched marker in checkpoint");
+        check(before[(0x3FF0 * 256) / 4] == 0xFEDCBA98u, "Marker near VRAM wrap in partial checkpoint");
         EM_ASM({ qaDevice.lost.then(() => { window.qaLost = true; }); qaDevice.destroy(); });
         if (!EM_ASM_INT({ return !!window.qaDelayedLoss; })) {
             for (unsigned i = 0; i < 200 && !EM_ASM_INT({ return !!window.qaLost; }); ++i) emscripten_sleep(10);

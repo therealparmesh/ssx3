@@ -110,15 +110,17 @@ async function exercise(firefox, hasScheduler = false, hasAsyncWait = false, mob
     },
   };
   const wakes = [];
+  let wakeAt;
   const atomics = Object.create(Atomics);
   atomics.waitAsync = hasAsyncWait
     ? (array, index, value, delay) => {
         assert.ok(
-          !firefox && (hasScheduler || mobile),
+          firefox || hasScheduler || mobile,
           'Only a presenter with prepared uploads can request a wake'
         );
         assert.equal(Atomics.load(array, index), value);
         assert.ok(delay > 0);
+        wakeAt = stamp + delay;
         return { async: true, value: new Promise((resolve) => wakes.push(resolve)) };
       }
     : undefined;
@@ -751,7 +753,122 @@ async function exercise(firefox, hasScheduler = false, hasAsyncWait = false, mob
       [1, 2, 3, 4, 5].map((i) => start + i)
     );
   }
+  if (!firefox && (mobile || hasScheduler)) {
+    // Replenishment after an empty refresh still has time to use that
+    // refresh when the upload finishes within 24 ms of the last draw.
+    for (const [refresh, callback, upload, nextRefresh, nextCallback, recovered, silent] of [
+      [15.69, 16.18, 23.55, 32.35, 32.9, true],
+      [14.07, 14.66, 20.92, 30.74, 31.49, true],
+      [15.69, 16.18, 24.01, 32.35, 32.9, false],
+      [15.69, 16.18, 20.49, 32.35, 32.9, true, true],
+      [11.46, 11.64, 22.72, 28.54, 28.7, true],
+      [11.46, 11.64, 24.01, 28.54, 28.7, false],
+    ]) {
+      for (let i = 0; i < 3; i++) {
+        tick();
+        prepare();
+      }
+      producer.pause(true);
+      await deliver();
+      producer.pause(false);
+      await deliver();
+      for (let i = 1; i <= 3; i++) await publish(i);
+      for (let i = 0; i < 3; i++) {
+        tick();
+        prepare();
+      }
+      const origin = stamp;
+      const before = shown;
+      stamp = origin + callback;
+      raf(origin + refresh);
+      stamp = origin + upload;
+      if (silent) {
+        producer.publish(new Uint8Array([4, 0, 0, 255]), 1, 1, false);
+        stamp = origin + 21.25;
+        prepare();
+        assert.equal(shown, before + 1, 'Discover the published image before its message arrives');
+        stamp = origin + 24.25;
+        await deliver();
+      } else await publish(4);
+      assert.equal(shown, before + Number(recovered), 'Use only the remaining budget of the empty refresh');
+      if (recovered) await publish(5);
+      stamp = origin + nextCallback;
+      raf(origin + nextRefresh);
+      prepare();
+      if (recovered && nextCallback - upload < 9) {
+        assert.equal(shown, before + 1, 'A short interval cannot release a second frame immediately');
+        stamp = origin + nextCallback + 1000 / 60;
+        raf(origin + nextRefresh + 1000 / 60);
+        prepare();
+      }
+      assert.equal(shown, before + (recovered ? 2 : 1), 'The next refresh keeps FIFO frame order');
+      assert.deepEqual(pixels.slice(recovered ? -2 : -1), recovered ? [4, 5] : [4]);
+      assert.equal(producer.free.length, 3);
+    }
+  }
   if (mobile) {
+    // The first backup ran 28 ms after the last submission. One image
+    // remained ready while Chromium held the next refresh callback.
+    for (let i = 0; i < 3; i++) {
+      tick();
+      prepare();
+    }
+    producer.pause(true);
+    await deliver();
+    producer.pause(false);
+    await deliver();
+    for (let i = 1; i <= 2; i++) await publish(i);
+    for (let i = 3; i <= 21; i++) {
+      await publish(i);
+      tick();
+      prepare();
+    }
+    const opening = shown;
+    const origin = stamp;
+    stamp = origin + 27.97;
+    prepare();
+    prepare();
+    assert.equal(shown, opening + 1, 'Use the first late backup');
+    stamp = origin + 43;
+    prepare();
+    assert.equal(shown, opening + 1, 'Keep a normal interval before draining the last prepared image');
+    stamp = origin + 45;
+    prepare();
+    assert.equal(shown, opening + 2, 'Cover one more refresh with the sole prepared image');
+    await publish(22);
+    await publish(23);
+    prepare();
+    stamp = origin + 70;
+    prepare();
+    assert.equal(shown, opening + 2, 'Wait for a real refresh before extending the backup again');
+    raf(stamp);
+    assert.equal(shown, opening + 3, 'Resume FIFO presentation on a real refresh');
+    assert.deepEqual(pixels.slice(-3), [20, 21, 22]);
+    tick();
+    prepare();
+    assert.equal(producer.free.length, 3);
+
+    if (hasAsyncWait) {
+      for (let i = 31; i <= 33; ++i) await publish(i);
+      tick();
+      prepare();
+      const first = stamp;
+      const start = shown;
+      const refresh = first + 1000 / 60;
+      assert.ok(wakeAt >= first + 14 && wakeAt < refresh, 'Target the refresh with enough spacing');
+      stamp = wakeAt;
+      wakes.pop()('timed-out');
+      await Promise.resolve();
+      assert.equal(shown, start + 1, 'Submit the prepared image before the refresh while a spare remains');
+      stamp = refresh;
+      raf(stamp);
+      assert.equal(shown, start + 1, 'The real callback cannot submit the same refresh twice');
+      tick();
+      prepare();
+      assert.deepEqual(pixels.slice(-3), [31, 32, 33]);
+      assert.equal(producer.free.length, 3);
+    }
+
     producer.pause(true);
     await deliver();
     producer.pause(false);
@@ -921,6 +1038,46 @@ async function exercise(firefox, hasScheduler = false, hasAsyncWait = false, mob
     assert.equal(producer.free.length, 3);
   }
   if (firefox) {
+    for (const [wake, recover] of [
+      [17, true],
+      [24.1, false],
+    ]) {
+      // A late draw leaves one uploaded image and a shortened backup.
+      // The next real refresh is late and the spare is published at 21 ms.
+      for (let i = 0; i < 3; ++i) {
+        tick();
+        prepare();
+      }
+      const base = shown;
+      await publish(1);
+      await publish(2);
+      const lastRefresh = stamp + 1000 / 60;
+      const origin = lastRefresh + 7.56;
+      stamp = origin;
+      raf(lastRefresh);
+      assert.equal(shown, base + 1);
+      stamp = origin + 0.72;
+      prepare();
+      stamp = origin + 8.92;
+      raf(origin + 8.82);
+      stamp = origin + 12.82;
+      prepare();
+      assert.equal(shown, base + 1, 'Preserve a full interval with a single uploaded frame');
+      stamp = origin + wake;
+      prepare();
+      assert.equal(shown, base + 1 + Number(recover), 'Cover a late Firefox callback within the budget');
+      stamp = origin + Math.max(wake + 0.05, 21.2);
+      await publish(3);
+      stamp = origin + 29.4;
+      raf(origin + 25.76);
+      prepare();
+      assert.equal(shown, base + 2 + Number(recover));
+      assert.deepEqual(pixels.slice(-3), [1, 2, 3]);
+      tick();
+      prepare();
+      assert.equal(shown, base + 3);
+      assert.equal(producer.free.length, 3);
+    }
     // Timings from the two Snow Jam traces, relative to the last draw.
     // The third case crosses the deadline and must wait for a real refresh.
     for (const [empty, callback, upload, next, recover] of [
@@ -965,6 +1122,45 @@ async function exercise(firefox, hasScheduler = false, hasAsyncWait = false, mob
       assert.equal(producer.free.length, 3);
       if (recover) assert.deepEqual(pixels.slice(-2), [4, 5]);
     }
+  }
+  if (firefox && hasAsyncWait) {
+    // Recalibrate the refresh clock after the uneven intervals above.
+    producer.pause(true);
+    await deliver();
+    producer.pause(false);
+    await deliver();
+    for (let i = 1; i <= 3; ++i) await publish(i);
+    for (let i = 0; i < 18; ++i) {
+      tick();
+      prepare();
+      await publish(99);
+    }
+    for (let i = 0; i < 3; ++i) {
+      tick();
+      prepare();
+    }
+    const wakesBefore = wakes.length;
+    const base = shown;
+    for (let i = 1; i <= 3; ++i) await publish(i);
+    tick();
+    prepare();
+    const origin = stamp;
+    const refresh = origin + 1000 / 60;
+    assert.equal(wakes.length, wakesBefore + 1, 'Arm a Firefox wake when the queue has a spare');
+    assert.equal(shown, base + 1);
+    assert.ok(wakeAt >= origin + 14 && wakeAt < refresh);
+    stamp = wakeAt;
+    wakes.pop()('timed-out');
+    await Promise.resolve();
+    assert.equal(shown, base + 2, 'Use the independent wake before the late timer');
+    stamp = origin + 16.75;
+    raf(refresh);
+    prepare();
+    assert.equal(shown, base + 2, 'Consume the early refresh once');
+    tick();
+    prepare();
+    assert.equal(shown, base + 3);
+    assert.deepEqual(pixels.slice(-3), [1, 2, 3]);
   }
   assert.equal(producer.replacements, 0);
   assert.deepEqual(failures, []);

@@ -22,6 +22,7 @@ void kick(int unit, std::uint32_t address);
 std::uint32_t top();
 std::uint32_t itop();
 void interpret(int unit, std::uint32_t pc);
+void resume_vu0(std::uint32_t pc, unsigned executed);
 
 using ProgramFn = void (*)(Vu0Regs &r, std::uint8_t *mem);
 
@@ -35,7 +36,7 @@ void register_programs(const Program *programs, std::uint32_t count);
 // Generated game code overrides the default interpreter fallback. Its VU1
 // registration table must anchor the VU0 object when linking static archives.
 // The generated hook verifies the complete image before executing any code.
-bool try_generated_vu0(Vu0Regs &, std::uint8_t *, const std::uint8_t *, std::uint32_t);
+ProgramFn match_generated_vu0(const std::uint8_t *, std::uint32_t);
 
 inline bool vu0_code_matches(const std::uint8_t *code, const std::uint8_t *expected) {
 #if defined(__wasm_simd128__)
@@ -587,7 +588,10 @@ struct FlagPipe {
     }
 };
 
-PS2_VU_INLINE std::uint8_t *qword(std::uint8_t *mem, std::uint32_t index) { return mem + (index & 1023u) * 16u; }
+template <unsigned Qwords = 1024> PS2_VU_INLINE std::uint8_t *qword(std::uint8_t *mem, std::uint32_t index) {
+    static_assert(Qwords == 256 || Qwords == 1024);
+    return mem + (index & (Qwords - 1)) * 16u;
+}
 PS2_VU_INLINE void set_vi(Vu0Regs &r, unsigned i, std::uint32_t v) {
     if (i) r.vi[i] = static_cast<std::uint16_t>(v);
 }

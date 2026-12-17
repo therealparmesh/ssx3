@@ -33,8 +33,6 @@ std::uint32_t word(const std::vector<std::uint8_t> &code, std::uint32_t at) {
 
 std::string label(std::uint32_t pc) { return std::format("L_{:04X}", pc); }
 
-const char *const kLane = "xyzw";
-
 bool lane(unsigned dest, int i) { return dest & (8u >> i); }
 
 struct Upper {
@@ -197,22 +195,12 @@ Upper upper(std::uint32_t hi, bool flags_live) {
     unsigned d = dest;
     if (kind == Opmula || kind == Opmsub) d = 0xE;
     if (d == 0 || (target == 0 && !(flags && flags_live))) return u;
-    const auto b = [&](int i) -> std::string {
-        switch (src) {
-        case Vec: return vf(ft, i);
-        case Bc: return vf(ft, static_cast<int>(bc));
-        case Q: return "r.q";
-        default: return "r.i";
-        }
-    };
     const std::string dst = target == kAcc ? "r.acc" : std::format("r.vf[{}]", target);
-    const bool vector = kind == Add || kind == Sub || kind == Mul || kind == Madd || kind == Msub || kind == Max || kind == Min ||
-                        kind == Abs || kind == Ftoi || kind == Itof;
-    const bool arithmetic = kind == Add || kind == Sub || kind == Mul || kind == Madd || kind == Msub;
+    const bool arithmetic = kind == Add || kind == Sub || kind == Mul || kind == Madd || kind == Msub || kind == Opmula || kind == Opmsub;
     if (target != 0) {
         u.target = target;
         u.mask = d;
-        u.normalized = vector && arithmetic;
+        u.normalized = arithmetic;
     }
     if (arithmetic) {
         const auto operand = [&](unsigned reg) -> std::string {
@@ -231,16 +219,32 @@ Upper upper(std::uint32_t hi, bool flags_live) {
         default: nb = "vfix(vsplat(r.i))"; break;
         }
         const std::string ns = operand(fs);
-        if (kind == Madd || kind == Msub) u.shadow_reads.push_back(kAcc);
+        if (kind == Madd || kind == Msub || kind == Opmsub) u.shadow_reads.push_back(kAcc);
+        // VF00.w is +1. The shadow operand is already normalized, so
+        // multiplying it by +1 preserves every bit, including negative zero.
+        // Keep the usual delayed write, lane mask and flag updates below.
+        const bool times_one = src == Bc && ft == 0 && bc == 3;
+        std::string result;
         switch (kind) {
-        case Add: u.pre += std::format("const v4u uv = vaddn({}, {}); ", ns, nb); break;
-        case Sub: u.pre += std::format("const v4u uv = vsubn({}, {}); ", ns, nb); break;
-        case Mul: u.pre += std::format("const v4u uv = vmuln({}, {}); ", ns, nb); break;
-        case Madd: u.pre += std::format("const v4u uv = vmaddn(nacc, {}, {}); ", ns, nb); break;
-        default: u.pre += std::format("const v4u uv = vmsubn(nacc, {}, {}); ", ns, nb); break;
+        case Add: result = std::format("vaddn({}, {})", ns, nb); break;
+        case Sub: result = std::format("vsubn({}, {})", ns, nb); break;
+        case Mul: result = times_one ? ns : std::format("vmuln({}, {})", ns, nb); break;
+        case Madd: result = times_one ? std::format("vaddn(nacc, {})", ns) : std::format("vmaddn(nacc, {}, {})", ns, nb); break;
+        case Msub: result = times_one ? std::format("vsubn(nacc, {})", ns) : std::format("vmsubn(nacc, {}, {})", ns, nb); break;
+        // The outer product uses YZX and ZXY, respectively. Rotate the
+        // normalized snapshots before the paired lower instruction runs.
+        // The XYZ mask below preserves W and excludes it from MAC flags.
+        case Opmula:
+        case Opmsub: {
+            const auto a = std::format("__builtin_shufflevector({0}, {0}, 1, 2, 0, 3)", ns);
+            const auto b = std::format("__builtin_shufflevector({0}, {0}, 2, 0, 1, 3)", nb);
+            result = kind == Opmula ? std::format("vmuln({}, {})", a, b) : std::format("vmsubn(nacc, {}, {})", a, b);
+            break;
         }
-    }
-    if (vector) {
+        default: std::abort();
+        }
+        u.pre += std::format("const v4u uv = {}; ", result);
+    } else {
         std::string vb;
         switch (src) {
         case Vec: vb = vreg(ft); break;
@@ -258,58 +262,17 @@ Upper upper(std::uint32_t hi, bool flags_live) {
         case Itof: e = std::format("vitof({}, {})", vs, frac); break;
         default: break;
         }
-        if (!e.empty()) u.pre += std::format("const v4u uv = {}; ", e);
-        if (target == 0) {
-            u.post = std::format("{{ Reg128 uf; vstore(uf, uv); flags(r, uf, {}u); fl.set_mac(r.mac, r.status); }} ", d);
-            u.sets_flags = true;
-            return u;
-        }
-        if (d == 0xF)
-            u.post += std::format("vstore({}, uv); ", dst);
-        else
-            u.post += std::format("vstore({0}, vsel(vload({0}), uv, {1})); ", dst, lane_mask(d));
-        u.sets_flags = flags;
-        if (flags && flags_live) u.post += std::format("flags(r, {}, {}u); fl.set_mac(r.mac, r.status); ", dst, d);
-        return u;
-    }
-    for (int i = 0; i < 4; ++i) {
-        if (!lane(d, i)) continue;
-        std::string e;
-        switch (kind) {
-        case Add: e = std::format("add({}, {})", vf(fs, i), b(i)); break;
-        case Sub: e = std::format("sub({}, {})", vf(fs, i), b(i)); break;
-        case Mul: e = std::format("mul({}, {})", vf(fs, i), b(i)); break;
-        case Madd: e = std::format("madd(r.acc.w[{}], {}, {})", i, vf(fs, i), b(i)); break;
-        case Msub: e = std::format("msub(r.acc.w[{}], {}, {})", i, vf(fs, i), b(i)); break;
-        case Max: e = std::format("max({}, {})", vf(fs, i), b(i)); break;
-        case Min: e = std::format("min({}, {})", vf(fs, i), b(i)); break;
-        case Abs: e = std::format("({} & 0x7FFFFFFFu)", vf(fs, i)); break;
-        case Ftoi: e = std::format("fp::to_fixed({}, {})", vf(fs, i), frac); break;
-        case Itof: e = std::format("fp::from_fixed(r.vf[{}].sw[{}], {})", fs, i, frac); break;
-        case Opmula: {
-            static const int a[3] = {1, 2, 0}, c[3] = {2, 0, 1};
-            e = std::format("mul({}, {})", vf(fs, a[i]), vf(ft, c[i]));
-            break;
-        }
-        case Opmsub: {
-            static const int a[3] = {1, 2, 0}, c[3] = {2, 0, 1};
-            e = std::format("msub(r.acc.w[{}], {}, {})", i, vf(fs, a[i]), vf(ft, c[i]));
-            break;
-        }
-        default: break;
-        }
-        u.pre += std::format("const std::uint32_t u{} = {}; ", kLane[i], e);
+        u.pre = std::format("const v4u uv = {}; ", e);
     }
     if (target == 0) {
-        u.post = "{ Reg128 uf{}; ";
-        for (int i = 0; i < 4; ++i)
-            if (lane(d, i)) u.post += std::format("uf.w[{}] = u{}; ", i, kLane[i]);
-        u.post += std::format("flags(r, uf, {}u); fl.set_mac(r.mac, r.status); }} ", d);
+        u.post = std::format("{{ Reg128 uf; vstore(uf, uv); flags(r, uf, {}u); fl.set_mac(r.mac, r.status); }} ", d);
         u.sets_flags = true;
         return u;
     }
-    for (int i = 0; i < 4; ++i)
-        if (lane(d, i)) u.post += std::format("{}.w[{}] = u{}; ", dst, i, kLane[i]);
+    if (d == 0xF)
+        u.post += std::format("vstore({}, uv); ", dst);
+    else
+        u.post += std::format("vstore({0}, vsel(vload({0}), uv, {1})); ", dst, lane_mask(d));
     u.sets_flags = flags;
     if (flags && flags_live) u.post += std::format("flags(r, {}, {}u); fl.set_mac(r.mac, r.status); ", dst, d);
     return u;
@@ -623,6 +586,7 @@ std::string local_vi(std::string o) {
     o.insert(body, declare);
     if (!sync.empty()) {
         replace_all(o, "vu::interpret(", sync + "vu::interpret(");
+        replace_all(o, "vu::resume_vu0(", sync + "vu::resume_vu0(");
         replace_all(o, "r.tpc = ", sync + "r.tpc = ");
     }
     return o;
@@ -635,7 +599,7 @@ int vi_written(const std::string &code) {
     return std::atoi(code.c_str() + at + 10);
 }
 
-std::string generate(const Program &p, std::string &name, bool vu0 = false) {
+std::string generate(const Program &p, std::string &name, bool vu0 = false, std::vector<std::uint32_t> pcs = {}) {
     const std::uint32_t mask = vu0 ? 4095u : kMask;
     bool image_flags = false;
     if (vu0)
@@ -653,7 +617,8 @@ std::string generate(const Program &p, std::string &name, bool vu0 = false) {
             default: break;
             }
         }
-    const std::vector<std::uint32_t> pcs = ps2::vu::reachable(p.code.data(), mask, p.entry);
+    const bool leaf = vu0 && !pcs.empty();
+    if (pcs.empty()) pcs = ps2::vu::reachable(p.code.data(), mask, p.entry);
     std::set<std::uint32_t> in(pcs.begin(), pcs.end());
     std::map<std::uint32_t, Lower> lowers;
     bool any_status = false, any_flags = false, any_q = false;
@@ -812,44 +777,146 @@ std::string generate(const Program &p, std::string &name, bool vu0 = false) {
         const std::uint32_t next = (pc + 8u) & mask;
         if (!in.count(next)) o += std::format("    vu::interpret({}, {}u);\n    return;\n", vu0 ? 0 : 1, next);
     }
-    o += std::format("dispatch:\n    vu::interpret({}, jpc);\n    return;\n}}\n\n", vu0 ? 0 : 1);
+    if (leaf)
+        o += std::format("dispatch:\n    vu::resume_vu0(jpc, {}u);\n    return;\n}}\n\n", pcs.size());
+    else
+        o += std::format("dispatch:\n    vu::interpret({}, jpc);\n    return;\n}}\n\n", vu0 ? 0 : 1);
     if (any_q) {
         replace_all(o, "vu::interpret(", "fl.flush_q(r); vu::interpret(");
         replace_all(o, "r.tpc = ", "fl.flush_q(r); r.tpc = ");
     }
+    if (vu0) replace_all(o, "qword(mem, ", "qword<256>(mem, ");
     return local_vi(o);
 }
 
-// Branches, Q operations, memory and hardware callbacks stay in the existing
-// interpreter. This subset can finish without escaping or resetting pipelines.
-bool vu0_straightline(const Program &p) {
+// Accept one IBGTZ loop only when its trip count is fixed by the program.
+// The counter is initialized before the loop and decremented exactly once,
+// outside the VI delay window. Include the branch delay slot in the proof.
+bool counted_loop(const Program &p, unsigned pc, unsigned target, unsigned counter) {
+    if (!counter || target <= p.entry || target >= pc || pc + 8 >= 4096) return false;
+    bool initialized = false, decremented = false;
+    for (unsigned at = p.entry; at <= pc + 8; at += 8) {
+        if (word(p.code, at + 4) & 0x80000000u) continue;
+        const unsigned lo = word(p.code, at);
+        if (vi_written(lower(lo, at).code) != static_cast<int>(counter)) continue;
+        const unsigned imm = ((lo >> 10) & 0x7800u) | (lo & 0x7FFu);
+        const unsigned source = (lo >> 11) & 15u;
+        if (at < target) {
+            // Even a full 512-instruction image stays below the interpreter limit.
+            initialized = (lo >> 25) == 0x08 && source == 0 && imm && imm <= 1024;
+        } else {
+            if (decremented || at + 8 >= pc || (lo >> 25) != 0x09 || source != counter || imm != 1) return false;
+            decremented = true;
+        }
+    }
+    return initialized && decremented;
+}
+
+// A forward comparison can return a constant through an E pair. Check both
+// instructions independently of the fall-through path, including the slot.
+bool constant_exit(const Program &p, unsigned pc) {
+    if (pc > 4096 - 16) return false;
+    for (unsigned i = 0; i < 2; ++i) {
+        const unsigned lo = word(p.code, pc + 8 * i);
+        if (word(p.code, pc + 8 * i + 4) != (i ? 0x2FFu : 0x400002FFu)) return false;
+        if (lo != 0x8000033Cu && ((lo >> 25) != 8 || ((lo >> 11) & 15u))) return false;
+    }
+    return true;
+}
+
+bool vu0_upper_supported(unsigned hi) {
+    const unsigned f = hi & 63u;
+    if (ps2::vu::reads_q(hi)) return false;
+    if (f < 0x3C) {
+        if (f > 0x2F) return false;
+    } else {
+        const unsigned op = ((hi >> 6) & 31u) * 4u + (f & 3u);
+        if (op > 0x2F || op == 0x2B) return false;
+        if (op == 0x2F && (hi & 0x7FFu) != 0x2FFu) return false;
+    }
+    return true;
+}
+
+// Keep dynamic control flow, Q operations and hardware callbacks interpreted.
+bool vu0_bounded(const Program &p) {
     if (p.entry >= 4096 || (p.entry & 7u)) return false;
     bool ending = false;
+    unsigned delay_slot = 0, first_exit = 4096;
     for (std::uint32_t pc = p.entry; pc < 4096; pc += 8) {
         const auto lo = word(p.code, pc), hi = word(p.code, pc + 4);
-        const unsigned f = hi & 63u;
-        if (ps2::vu::reads_q(hi)) return false;
-        if (f < 0x3C) {
-            if (f > 0x2F) return false;
-        } else {
-            const unsigned op = ((hi >> 6) & 31u) * 4u + (f & 3u);
-            if (op > 0x2F || op == 0x2B) return false;
-            if (op == 0x2F && (hi & 0x7FFu) != 0x2FFu) return false;
-        }
+        if (!vu0_upper_supported(hi)) return false;
         if (!(hi & 0x80000000u)) {
             const unsigned major = lo >> 25, lf = lo & 63u;
             const unsigned op = ((lo >> 6) & 31u) * 4u + (lf & 3u);
             const bool integer = major == 0x40 && lf < 0x3C && (lf == 0x30 || lf == 0x31 || lf == 0x32 || lf == 0x34 || lf == 0x35);
             const bool move = major == 0x40 && lf >= 0x3C && (op == 0x30 || op == 0x31);
-            if (!(integer || move || major == 0x08 || major == 0x09 || major == 0x1C)) return false;
+            const bool memory = major == 0 || (major == 0x40 && lf >= 0x3C && (op == 0x34 || op == 0x35));
+            if (!(integer || move || memory || major == 0x08 || major == 0x09 || major == 0x1C || major == 0x1A || major == 0x28 ||
+                  major == 0x2D))
+                return false;
             const auto l = lower(lo, pc);
-            if (!l.supported || l.branch || l.jump) return false;
+            if (!l.supported || l.jump) return false;
+            if (l.branch) {
+                if (ending || (delay_slot && pc <= delay_slot)) return false;
+                if (major == 0x28) {
+                    if ((delay_slot && first_exit == 4096) || l.target <= pc + 8 || !constant_exit(p, l.target)) return false;
+                    first_exit = std::min(first_exit, l.target);
+                } else if (delay_slot || !counted_loop(p, pc, l.target, (lo >> 11) & 15u)) {
+                    return false;
+                }
+                delay_slot = pc + 8;
+            }
         }
-        // Very short calls do not justify a complete-image verification.
-        if (ending) return pc - p.entry + 8 >= 16 * 8;
+        if (delay_slot && pc <= delay_slot && (hi & 0x40000000u)) return false;
+        // Leave tiny programs in the interpreter.
+        if (ending) return pc < first_exit && pc - p.entry + 8 >= 16 * 8;
         ending = hi & 0x40000000u;
     }
     return false;
+}
+
+// Compile a straight-line caller and one leaf up to its return. A clean
+// pipeline boundary lets the ordinary interpreter resume at the link address.
+std::vector<unsigned> vu0_leaf(const Program &p) {
+    if (p.entry >= 4096 || (p.entry & 7u)) return {};
+    std::vector<unsigned> pcs;
+    unsigned link = 0, start = 0;
+    for (unsigned pc = p.entry; pc < 4096;) {
+        const auto lo = word(p.code, pc), hi = word(p.code, pc + 4);
+        const unsigned major = lo >> 25;
+        if (hi & 0xC0000000u) return {};
+        pcs.push_back(pc);
+        if (major == 0x21 && !link) {
+            link = (lo >> 16) & 15u;
+            start = lower(lo, pc).target;
+            if (!link || start >= p.entry || pc + 16 >= 4096 || hi != 0x2FFu || word(p.code, pc + 8) != 0x8000033Cu ||
+                word(p.code, pc + 12) != 0x2FFu)
+                return {};
+            pcs.push_back(pc + 8);
+            pc = start;
+            continue;
+        }
+        if (link && pc + 8 >= p.entry) return {};
+        if (link && major == 0x24) {
+            if (((lo >> 11) & 15u) != link || pc < start + 24 || pcs.size() < 16 || hi != 0x2FFu || word(p.code, pc + 8) != 0x8000033Cu ||
+                word(p.code, pc + 12) != 0x2FFu)
+                return {};
+            // No outstanding delayed flags, VI write or pending Q at return.
+            for (unsigned j = 1; j <= 3; ++j)
+                if (word(p.code, pc + 4 - j * 8) != 0x2FFu) return {};
+            pcs.push_back(pc + 8);
+            std::sort(pcs.begin(), pcs.end());
+            return pcs;
+        }
+        const unsigned op = ((lo >> 6) & 31u) * 4u + (lo & 3u);
+        const bool integer = major == 0x40 && ((lo & 63u) == 0x34 || (lo & 63u) == 0x35);
+        const bool move = major == 0x40 && (lo & 63u) >= 0x3Cu && op == 0x30;
+        if (!(move || integer || major == 0 || major == 8 || major == 0x1C)) return {};
+        if (link && vi_written(lower(lo, pc).code) == static_cast<int>(link)) return {};
+        if (!vu0_upper_supported(hi)) return {};
+        pc += 8;
+    }
+    return {};
 }
 
 void generate_vu0(const fs::path &input, const fs::path &output) {
@@ -865,7 +932,7 @@ void generate_vu0(const fs::path &input, const fs::path &output) {
         if (f.gcount() != 4096 || f.peek() != std::char_traits<char>::eof()) continue;
         if (entry >= 4096 || (entry & 7u)) continue;
         const auto pcs = ps2::vu::reachable(p.code.data(), 4095u, entry);
-        if (ps2::vu::program_key(p.code.data(), pcs, entry) != key || !vu0_straightline(p)) continue;
+        if (ps2::vu::program_key(p.code.data(), pcs, entry) != key || (!vu0_bounded(p) && vu0_leaf(p).empty())) continue;
         programs.push_back(std::move(p));
     }
     std::sort(programs.begin(), programs.end(), [](const Program &a, const Program &b) { return a.key < b.key; });
@@ -874,28 +941,21 @@ void generate_vu0(const fs::path &input, const fs::path &output) {
     std::vector<std::string> names;
     for (std::size_t i = 0; i < programs.size(); ++i) {
         std::string name;
-        text += generate(programs[i], name, true);
+        text += generate(programs[i], name, true, vu0_leaf(programs[i]));
         names.push_back(name);
         text += std::format("alignas(16) const std::uint8_t vu0_image_{}[4096] = {{", i);
         for (auto byte : programs[i].code) text += std::format("{},", byte);
         text += "};\n";
     }
-    text +=
-        "}\nnamespace ps2::vu {\nbool try_generated_vu0(Vu0Regs &r,std::uint8_t *mem,const std::uint8_t *code,std::uint32_t address){\n";
-    if (!programs.empty()) {
-        text += "if(";
-        for (std::size_t i = 0; i < programs.size(); ++i) text += std::format("{}address!={}u", i ? "&&" : "", programs[i].entry);
-        text += ")return false;\n";
-    }
-    text += "if(r.vi[0]||r.vf[0].d[0]||r.vf[0].w[2]||r.vf[0].w[3]!=fp::kOne)return false;\n";
+    text += "}\nnamespace ps2::vu {\nProgramFn match_generated_vu0(const std::uint8_t *code,std::uint32_t address){\n";
     for (std::size_t i = 0; i < programs.size(); ++i)
-        text += std::format("if(address=={}u && vu0_code_matches(code,gen::vu0_image_{})){{gen::{}(r,mem);return true;}}\n",
-                            programs[i].entry, i, names[i]);
-    text += "return false;\n}\n}\nnamespace gen {\nvoid warm_vu0(){ps2::Vu0Regs r{};\n";
+        text +=
+            std::format("if(address=={}u && vu0_code_matches(code,gen::vu0_image_{}))return gen::{};\n", programs[i].entry, i, names[i]);
+    text += "return nullptr;\n}\n}\nnamespace gen {\nvoid warm_vu0(){ps2::Vu0Regs r{};\n";
     for (const auto &name : names) text += std::format("{}(r,nullptr);\n", name);
     text += "}\n}\nvoid register_generated_vu0(){ps2::register_code_warmup(gen::warm_vu0); }\n";
     std::ofstream(output / "vu0_table.cpp") << text;
-    std::printf("%zu straight-line VU0 programs\n", programs.size());
+    std::printf("%zu bounded VU0 programs\n", programs.size());
 }
 
 } // namespace

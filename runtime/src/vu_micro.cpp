@@ -1006,7 +1006,13 @@ ProgramFn jit_program(std::uint64_t key, std::uint32_t address) {
 }
 EntryCache g_entries[2048];
 
+// VU0 runs on the EE thread. Its flag policy scans the whole 4 KiB image,
+// so any code write invalidates every entry, including cached misses.
+ProgramFn g_vu0_entries[512]{};
+bool g_vu0_checked[512]{};
+
 void code_changed(int unit) {
+    if (!(unit & 1)) std::memset(g_vu0_checked, 0, sizeof g_vu0_checked);
     g_scan[unit & 1] = true;
     ++g_generation[unit & 1];
 }
@@ -1018,7 +1024,22 @@ void register_programs(const Program *programs, std::uint32_t count) {
 
 // The explicit generated registration anchor pulls a strong implementation
 // from the game archive. Keep the default out of line so it can be overridden.
-__attribute__((weak, noinline)) bool try_generated_vu0(Vu0Regs &, std::uint8_t *, const std::uint8_t *, std::uint32_t) { return false; }
+__attribute__((weak, noinline)) ProgramFn match_generated_vu0(const std::uint8_t *, std::uint32_t) { return nullptr; }
+
+bool try_vu0(Vu0Regs &r, std::uint32_t address) {
+    if (address >= sizeof g_vu0_code || (address & 7u)) return false;
+    // Architectural constants are live state, independent of the image.
+    if (r.vi[0] || r.vf[0].d[0] || r.vf[0].w[2] || r.vf[0].w[3] != fp::kOne) return false;
+    const auto index = address >> 3;
+    if (!g_vu0_checked[index]) {
+        g_vu0_entries[index] = match_generated_vu0(g_vu0_code, address);
+        g_vu0_checked[index] = true;
+    }
+    const auto fn = g_vu0_entries[index];
+    if (!fn) return false;
+    fn(r, g_vu0_mem);
+    return true;
+}
 
 void kick(int unit, std::uint32_t address) {
     if constexpr (kDiagnostics) {
@@ -1249,7 +1270,7 @@ ProgramFn lookup(std::uint32_t address) {
     return e.function;
 }
 
-void run_fast(int n, std::uint32_t address) {
+static void run_decoded(int n, std::uint32_t address, unsigned executed) {
     Unit u = unit_of(n);
     Vu0Regs &r = *u.regs;
     if (g_scan[n]) scan_flags(n, u.code, u.code_mask + 1);
@@ -1274,7 +1295,7 @@ void run_fast(int n, std::uint32_t address) {
                          (unsigned long long)total.load(std::memory_order_relaxed));
     }
     BranchView view;
-    for (std::uint32_t steps = 0; steps < 1'000'000; ++steps) {
+    for (std::uint32_t steps = executed; steps < 1'000'000; ++steps) {
         std::uint32_t lo, hi;
         std::memcpy(&lo, u.code + pc, 4);
         std::memcpy(&hi, u.code + pc + 4, 4);
@@ -1343,13 +1364,19 @@ void run_fast(int n, std::uint32_t address) {
     std::fprintf(stderr, "[vu%d] program at 0x%04X did not end\n", n, address);
 }
 
+void run_fast(int n, std::uint32_t address) { run_decoded(n, address, 0); }
+
+// A verified leaf leaves no pending pipeline effects. Stay in the same
+// microprogram budget and bypass entry lookup on the interpreter tail.
+void resume_vu0(std::uint32_t pc, unsigned executed) { run_decoded(0, pc, executed); }
+
 void run(int n, std::uint32_t address) {
     static const bool exact = kDiagnostics && std::getenv("PS2_VU_EXACT") != nullptr;
     if (!exact) {
         if (n == 1) interpret(n, address);
         // VU0 also benefits from the decoded SIMD interpreter. Keep the
         // scalar implementation available for differential checks.
-        else if (n != 0 || !try_generated_vu0(g_cpu.vu0, g_vu0_mem, g_vu0_code, address))
+        else if (n != 0 || !try_vu0(g_cpu.vu0, address))
             run_fast(n, address);
         return;
     }

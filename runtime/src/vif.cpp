@@ -12,6 +12,10 @@
 #include <cstring>
 #include <vector>
 
+#if defined(__wasm_simd128__)
+#include <wasm_simd128.h>
+#endif
+
 namespace ps2::vif {
 
 namespace {
@@ -181,6 +185,25 @@ template <unsigned Components, class Element>
 void unpack_row_tail(std::uint8_t *mem, std::uint32_t wrap, std::uint32_t addr, std::uint32_t stride, const std::uint32_t *row,
                      const std::uint32_t *data, std::uint32_t num) {
     const auto *src = reinterpret_cast<const std::uint8_t *>(data);
+#if defined(__wasm_simd128__)
+    const auto fill = wasm_v128_load(row);
+    for (std::uint32_t n = 0; n < num; ++n, addr += stride, src += Components * sizeof(Element)) {
+        v128_t value;
+        if constexpr (sizeof(Element) == 2) {
+            value = wasm_v128_load32_zero(src);
+            if constexpr (Components == 3) value = wasm_v128_load16_lane(src + 4, value, 2);
+            value = wasm_i32x4_extend_low_i16x8(value);
+        } else {
+            value = wasm_v128_load64_zero(src);
+            if constexpr (Components == 3) value = wasm_v128_load32_lane(src + 8, value, 2);
+        }
+        if constexpr (Components == 2)
+            value = wasm_i32x4_shuffle(value, fill, 0, 1, 6, 7);
+        else
+            value = wasm_i32x4_shuffle(value, fill, 0, 1, 2, 7);
+        wasm_v128_store(mem + (addr & (wrap - 1)) * 16, value);
+    }
+#else
     for (std::uint32_t n = 0; n < num; ++n, addr += stride) {
         Element input[Components];
         std::memcpy(input, src + n * sizeof input, sizeof input);
@@ -188,6 +211,7 @@ void unpack_row_tail(std::uint8_t *mem, std::uint32_t wrap, std::uint32_t addr, 
         for (unsigned j = 0; j < Components; ++j) value[j] = static_cast<std::uint32_t>(input[j]);
         std::memcpy(mem + (addr & (wrap - 1)) * 16, value, sizeof value);
     }
+#endif
 }
 
 void unpack(int unit, std::uint32_t cmd, const std::uint32_t *data) {

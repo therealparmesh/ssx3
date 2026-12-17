@@ -177,6 +177,25 @@ CPU affinity, profile state and course before each run.
 The [release criteria](release-status.md#release-criteria) apply to every measured window. A toolbar
 average cannot reveal an isolated late frame.
 
+### Finish line and results
+
+Keep the same tab open for the entire sequence. A 90-second run can end before the first finish.
+
+1. Choose **Single Event → Peak 1 → Race → Snow Jam**. Record the final approach, the crossing and
+   at least 20 seconds of results. Release steering at the line so the results selection stays
+   still. Mark the crossing and the first interactive frame separately.
+2. Open **Replay**, change the camera, pause, resume and exit. Open **Records**, then return to
+   results. Check that each selection responds once and the background keeps moving.
+3. Choose **Next Event → Peak 1 → Freestyle → Crow’s Nest**. Finish, restart from results, open
+   Audio and Options from the pause menu, resume, finish again and quit to the title.
+4. Compare one-second intervals before and after each crossing with the same timing and audio
+   limits. Include the transition itself. Keep captures outside timed windows unless recording
+   externally. Report the browser, device and input method alongside the measurements.
+
+For an iPhone report, repeat the sequence on the affected phone with touch controls. Selecting the
+mobile scheduling path on a desktop exercises the policy only. It cannot validate WebKit, thermal
+behavior or physical display timing.
+
 ## Private host checks
 
 - Confirm that anonymous requests fail for the HTML, helpers, runtime objects, map and game-data

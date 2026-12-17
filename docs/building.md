@@ -97,9 +97,12 @@ again.
 
 Optional 4 KiB VU0 recordings live in `games/<game>/vu0` and use
 `<reachable-program-key>_<hex-entry>.bin`. Compile them with
-`vurecomp <vu1-dir> <output-dir> --vu0-straightline <vu0-dir>`. Only bounded, register-only programs
-qualify. Each call checks the full code image and falls back to interpretation if needed. Keep
-recordings and generated code private.
+`vurecomp <vu1-dir> <output-dir> --vu0-straightline <vu0-dir>`. The compiler accepts
+straight-line code, comparisons with constant exits, and a single loop with a proven bound. It can
+also compile a fixed call to a branch-free subroutine and resume interpretation after the return
+when no pipeline updates are pending. Quadword transfers wrap within VU0’s 4 KiB of data memory.
+The first call at each entry checks the full image. Code writes and state restores invalidate all
+cached matches and misses. Keep recordings and generated code private.
 
 ## Compact game assets
 

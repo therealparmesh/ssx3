@@ -1,5 +1,5 @@
-// Firefox can leave compute-only GPU map completion waiting for its coarse
-// device poll. Empty submissions progress only pending READ maps, once per
+// Compute-only GPU map completion can wait for the browser's device poll.
+// Empty submissions progress only pending READ maps, once per
 // owning queue. Buffers created before installation keep their native path.
 (function (root) {
   'use strict';

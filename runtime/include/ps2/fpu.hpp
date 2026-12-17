@@ -22,19 +22,21 @@ inline std::uint32_t pack(std::uint32_t sign, int e, std::uint32_t m) {
 }
 
 inline std::uint32_t add(std::uint32_t a, std::uint32_t b) {
-    a = flush(a);
-    b = flush(b);
+    // Subnormals act as signed zero. Only two zero operands need
+    // their signs combined, and only two negative zeros give -0.
     std::uint32_t aa = a & kAbs, ba = b & kAbs;
-    if (!ba) return aa ? a : (a & b);
-    if (!aa) return b;
+    if (ba < 0x800000u) return aa < 0x800000u ? (a & b & kSign) : a;
+    if (aa < 0x800000u) return b;
     if (ba > aa) {
         std::swap(a, b);
         std::swap(aa, ba);
     }
     int e = static_cast<int>(aa >> 23);
     const int diff = e - static_cast<int>(ba >> 23);
+    // The smaller operand has 24 significant bits and one guard bit.
+    if (diff >= 25) return a;
     std::uint32_t ma = mantissa(aa) << 1;
-    const std::uint32_t mb = diff > 25 ? 0u : (mantissa(ba) << 1) >> diff;
+    const std::uint32_t mb = (mantissa(ba) << 1) >> diff;
     if ((a ^ b) & kSign) {
         ma -= mb;
         if (!ma) return 0;
@@ -57,15 +59,9 @@ inline std::uint32_t mul(std::uint32_t a, std::uint32_t b) {
     const std::uint32_t sign = (a ^ b) & kSign;
     const int ea = static_cast<int>(exponent(a)), eb = static_cast<int>(exponent(b));
     if (!ea || !eb) return sign;
-    std::uint64_t m = static_cast<std::uint64_t>(mantissa(a)) * mantissa(b);
-    int e = ea + eb - 127;
-    if (m >> 47) {
-        m >>= 24;
-        ++e;
-    } else {
-        m >>= 23;
-    }
-    return pack(sign, e, static_cast<std::uint32_t>(m));
+    const std::uint64_t m = static_cast<std::uint64_t>(mantissa(a)) * mantissa(b);
+    const int carry = static_cast<int>(m >> 47);
+    return pack(sign, ea + eb - 127 + carry, static_cast<std::uint32_t>(m >> (23 + carry)));
 }
 
 inline double to_double(std::uint32_t x) {

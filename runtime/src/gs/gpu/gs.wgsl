@@ -790,15 +790,15 @@ fn plot(s: Setup, y: i32, k: u32, at: Attr, fl: Loc, zl: Loc) {
     }
 }
 
-const PRIM_WORDS: u32 = 24u;
+const PRIM_WORDS: u32 = 13u;
 const SETUP_WORDS: u32 = 25u;
 
 fn fat(i: u32) -> f32 {
     return bitcast<f32>(data[i]);
 }
 
-fn vertex_attr(p: u32, n: u32) -> vec4<f32> {
-    let c = data[p + 12u + n];
+fn vertex_attr(vertex: u32) -> vec4<f32> {
+    let c = data[vertex];
     return vec4<f32>(f32(c & 0xFFu), f32((c >> 8u) & 0xFFu), f32((c >> 16u) & 0xFFu), f32(c >> 24u));
 }
 
@@ -807,8 +807,15 @@ fn constant_color(a: vec4<f32>, b: vec4<f32>, c: vec4<f32>, value: vec4<f32>) ->
     return select(value, a, (a == b) & (a == c));
 }
 
-fn vertex_tex(p: u32, n: u32) -> vec4<f32> {
-    return vec4<f32>(fat(p + 15u + n * 3u), fat(p + 16u + n * 3u), fat(p + 17u + n * 3u), f32((data[p + 11u] >> (n * 8u)) & 0xFFu));
+fn vertex_tex(vertex: u32, fog: u32, format: u32) -> vec4<f32> {
+    if (format == 0u) {
+        return vec4f(0.0, 0.0, 1.0, f32(fog & 255u));
+    }
+    if (format == 1u) {
+        let uv = data[vertex + 1u];
+        return vec4f(f32(uv & 65535u), f32(uv >> 16u), 1.0, f32(fog & 255u));
+    }
+    return vec4f(fat(vertex + 1u), fat(vertex + 2u), fat(vertex + 3u), f32(fog & 255u));
 }
 
 fn z_at(p: u32, d: f32) -> u32 {
@@ -846,18 +853,20 @@ fn triangle_weights(p: u32, x: i32, y: i32, k: u32, px: f32, py: f32) -> vec3f {
     return vec3f(w0, w1, c2);
 }
 
-fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32, kind: u32, weights: vec3f, fl: Loc, zl: Loc) {
+fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32, kind: u32, weights: vec3f, fl: Loc, zl: Loc,
+            vertices: vec3u, fog: u32) {
+    let format = select(0u, select(2u, 1u, has(s, F_FST)), has(s, F_TME));
     var at: Attr;
     switch kind {
         case 0u {
             let w0 = weights.x;
             let w1 = weights.y;
             let w2 = 1.0 - w0 - w1;
-            let a = vertex_attr(p, 0u);
-            let b = vertex_attr(p, 1u);
-            let last = vertex_attr(p, 2u);
+            let a = vertex_attr(vertices.x);
+            let b = vertex_attr(vertices.y);
+            let last = vertex_attr(vertices.z);
             let c = constant_color(a, b, last, a * w0 + b * w1 + last * w2);
-            let t = vertex_tex(p, 0u) * w0 + vertex_tex(p, 1u) * w1 + vertex_tex(p, 2u) * w2;
+            let t = vertex_tex(vertices.x, fog, format) * w0 + vertex_tex(vertices.y, fog >> 8u, format) * w1 + vertex_tex(vertices.z, fog >> 16u, format) * w2;
             at = Attr(c.x, c.y, c.z, c.w, t.x, t.y, t.z, t.w, z_at(p, fat(p + 8u) * w1 + fat(p + 9u) * w2));
         }
         case 1u {
@@ -865,8 +874,8 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32, kind: u3
             let y0 = fat(p + 5u);
             let dx = fat(p + 6u);
             let dy = fat(p + 7u);
-            let a = vertex_tex(p, 0u);
-            let b = vertex_tex(p, 1u);
+            let a = vertex_tex(vertices.x, fog, format);
+            let b = vertex_tex(vertices.y, fog >> 8u, format);
             var du = b.x - a.x;
             var dv = b.y - a.y;
             if (has(s, F_FST)) {
@@ -903,7 +912,7 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32, kind: u3
             if (dy != 0.0) {
                 ty = (uy - y0) / dy;
             }
-            let c = vertex_attr(p, 1u);
+            let c = vertex_attr(vertices.y);
             at = Attr(c.x, c.y, c.z, c.w, a.x + (b.x - a.x) * tx, a.y + (b.y - a.y) * ty, b.z, b.w, data[p + 1u]);
         }
         case 2u {
@@ -941,18 +950,18 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32, kind: u3
             if (steps != 0) {
                 t = f32(hit) / f32(steps);
             }
-            let a = vertex_attr(p, 0u);
-            let b = vertex_attr(p, 1u);
+            let a = vertex_attr(vertices.x);
+            let b = vertex_attr(vertices.y);
             let c = constant_color(a, b, b, a * (1.0 - t) + b * t);
-            let tex = vertex_tex(p, 0u) * (1.0 - t) + vertex_tex(p, 1u) * t;
+            let tex = vertex_tex(vertices.x, fog, format) * (1.0 - t) + vertex_tex(vertices.y, fog >> 8u, format) * t;
             at = Attr(c.x, c.y, c.z, c.w, tex.x, tex.y, tex.z, tex.w, z_at(p, fat(p + 8u) * t));
         }
         default {
             if (x != i32(data[p + 4u]) || y != i32(data[p + 5u])) {
                 return;
             }
-            let c = vertex_attr(p, 0u);
-            let t = vertex_tex(p, 0u);
+            let c = vertex_attr(vertices.x);
+            let t = vertex_tex(vertices.x, fog, format);
             at = Attr(c.x, c.y, c.z, c.w, t.x, t.y, t.z, t.w, data[p + 1u]);
         }
     }
@@ -992,17 +1001,18 @@ fn resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
 @compute @workgroup_size(16, 16)
 fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
     let index = wid.x + wid.y * 1024u;
-    let single = prm(7u) == 2u;
-    if (!single && index >= prm(3u)) {
+    let direct = prm(7u) == 2u;
+    if (!direct && index >= prm(3u)) {
         return;
     }
     var first: u32;
     var end: u32;
     var tile_xy: vec2u;
-    if (single) {
+    if (direct) {
         tile_xy = wid.xy + vec2u(prm(0u) & 0xFFFFu, prm(0u) >> 16u);
         first = 0u;
-        end = 1u;
+        // Direct grids carry the primitive count instead of a list offset.
+        end = prm(4u);
     } else if (SCALE == 1u && prm(7u) == 1u) {
         let tile = prm(0u) + index;
         let header = data[tile];
@@ -1027,6 +1037,7 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
     let lists = prm(4u);
     let prims = prm(1u);
     let setups = prm(2u);
+    let attributes = prm(8u);
     // The CPU clips inclusive bounds to the scissor and the 11-bit GS grid.
     // Each difference fits in a signed half-word. A borrow from x can
     // change y only when x is already outside and its sign bit rejects it.
@@ -1043,7 +1054,9 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
     for (var i = 0u; i < count; i = i + 1u) {
         let h = first + i;
         var p = prims;
-        if (!single) {
+        if (direct) {
+            p += h * PRIM_WORDS;
+        } else {
             p += ((data[lists + (h >> 1u)] >> ((h & 1u) * 16u)) & 0xFFFFu) * PRIM_WORDS;
         }
         let lo = data[p + 2u];
@@ -1065,8 +1078,10 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
                 continue;
             }
         }
-        let si = data[p];
-        let s = load_setup(setups + si * SETUP_WORDS);
-        shade_at(p, s, x, y, k, px, py, kind, weights, fl, zl);
+        let packed = data[p];
+        let s = load_setup(setups + (packed & 65535u) * SETUP_WORDS);
+        let pair = data[p + 12u];
+        let vertices = vec3u(attributes) + vec3u(pair & 65535u, pair >> 16u, packed >> 16u);
+        shade_at(p, s, x, y, k, px, py, kind, weights, fl, zl, vertices, flags);
     }
 }

@@ -167,32 +167,28 @@ if (self.name !== 'em-pthread')
     const firefoxPresenter = config.splitPresenter && /Firefox\//.test(agent);
     // FxiOS and CriOS use the mobile WebKit path, independently of branding.
     const mobileWebKit = config.splitPresenter && !chromium && /AppleWebKit\/.*\bMobile\//.test(agent);
+    const shareDisplay = config.splitPresenter && (chromium || mobileWebKit);
     if (config.splitPresenter) {
       try {
         importScripts('./pixel-producer.js', './readback-progress.js');
-        // Chromium progresses READ mappings without extra empty submissions.
-        // Keep the polling workaround for engines that need it, including Firefox.
-        if (!chromium) {
-          // Poll promptly under audio pressure. With two images in hand
-          // WebKit can spend most of a refresh completing the map natively.
-          // A map that resolves early cancels the timer immediately.
-          const firstPoll = () => {
-            if (!ready || Module.paused) return 3;
-            if (producer.frames.length >= 2) return mobileWebKit && Module.audioQueuedMs() >= 40 ? 12 : 3;
-            return Module.audioQueuedMs() < 40 ? 1 : 3;
-          };
-          readbackProgress = ps2ReadbackProgress.install(
-            self,
-            failure,
-            firefoxPresenter || mobileWebKit ? firstPoll : 1
-          );
-        }
+        // Progress readbacks promptly under audio pressure. With two images
+        // in hand, give the browser time to finish the map without polling.
+        const firstPoll = () => {
+          if (!ready || Module.paused) return 3;
+          if (producer.frames.length >= 2) return shareDisplay && Module.audioQueuedMs() >= 40 ? 12 : 3;
+          return Module.audioQueuedMs() < 40 ? 1 : 3;
+        };
+        readbackProgress = ps2ReadbackProgress.install(
+          self,
+          failure,
+          firefoxPresenter || shareDisplay ? firstPoll : 1
+        );
         producer = ps2PixelProducer.create({
           canvas: config.canvas,
           port: config.presenterPort,
           primeFrames: 3,
           slotBytes: 4,
-          prepareTexture: mobileWebKit,
+          prepareTexture: shareDisplay,
           url: assetUrl('pixel-presenter-worker.js'),
           lowPower: config.lowPower,
           onFailure: failure,
@@ -214,7 +210,7 @@ if (self.name !== 'em-pthread')
       mainScriptUrlOrBlob: config.runtimeUrl,
       deferPthreads: !!config.threadPorts,
       inlineVU: !!producer,
-      shareDisplay: mobileWebKit,
+      shareDisplay,
       locateFile: assetUrl,
       arguments: config.arguments,
       discUrl: config.discUrl,
@@ -229,7 +225,7 @@ if (self.name !== 'em-pthread')
       prepareCopyFrames: !!producer,
       // Coalesce graphics packet wakes. Present, download and other
       // synchronization commands still wake the consumer immediately.
-      batchRenderWakes: (chromium || mobileWebKit) && !!producer,
+      batchRenderWakes: shareDisplay,
       yieldForBufferedFrames: true,
       stagedUploads: config.stagedUploads,
       print: (text) => host.event('log', text),

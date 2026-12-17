@@ -321,7 +321,7 @@ importScripts('./frame-clock.js');
           throw new Error('Invalid presenter priming depth.');
         directTexture = firefox || message.prepareTexture === true;
         prepareUploads = directTexture || !!scope.scheduler?.postTask;
-        if (!firefox && prepareUploads && typeof Atomics.waitAsync === 'function')
+        if (prepareUploads && typeof Atomics.waitAsync === 'function')
           wake = new Int32Array(new SharedArrayBuffer(4));
         canvas = message.canvas;
         state = new Int32Array(message.slotState);
@@ -457,9 +457,11 @@ importScripts('./frame-clock.js');
     // Firefox prepares texture writes outside display callbacks. Its
     // refresh usually arrives within half a millisecond of the timestamp.
     // Allow more delivery time on the buffered upload path.
+    const lateRefill = refill && directTexture && !firefox && lastSubmit - (coveredUntil - interval / 2) >= 6;
     const deadline = firefox
       ? Math.max(nextStamp + 0.5, lastSubmit + 12)
-      : Math.max(nextStamp + 1.5, lastSubmit + 14);
+      : Math.max(nextStamp + 1.5, lastSubmit + (lateRefill ? interval : 14));
+    const shortFirefoxBackup = firefox && !refill && deadline < lastSubmit + interval - 2;
     // Round Firefox's half-millisecond grace to the nearest timer tick.
     // This still targets the refresh or later without adding a second
     // half-tick of latency before the browser can submit the draw.
@@ -473,17 +475,20 @@ importScripts('./frame-clock.js');
       // Keep the fallback timer until the early wake can actually draw.
       if (!early) backup = null;
       if (stopped || paused || (firefox && !prepared)) return;
-      // Preserve a spare unless the upload followed an empty queue. A second
-      // consecutive backup always needs a proven refill and a spare.
-      const needed = coveredUntil ? refillDepth : drained && prepared ? 1 : 2;
+      // After a late backup, an uploaded image can cover one more refresh
+      // after a full interval. Other consecutive backups need a refill.
+      const canDrain = lateRefill && prepared && performance.now() >= lastSubmit + interval;
+      const needed = canDrain ? 1 : coveredUntil ? refillDepth : drained && prepared ? 1 : 2;
       if (pending.length < needed) {
-        if (early || !prepared || !directTexture || firefox) return;
-        // A pinned upload suppresses the producer's next notification. Give
-        // a spare until 22 ms to arrive, then use the prepared frame once if
-        // the display callback is still missing. Never extend the 24 ms limit.
+        if (early || !prepared || !directTexture || (firefox && !shortFirefoxBackup)) return;
+        // A pinned upload can suppress the producer's next notification.
+        // Give a spare until 22 ms on Chromium or one full refresh after a
+        // shortened Firefox deadline, then use the uploaded image once.
         if (!retry) {
-          const delay = Math.ceil(lastSubmit + 22 - performance.now());
+          const now = performance.now();
+          const delay = Math.ceil(lastSubmit + (firefox ? interval : 22) - now);
           if (delay > 0) {
+            backupDue = now + delay;
             backup = setTimeout(() => cover(false, true), delay);
             return;
           }
@@ -510,8 +515,11 @@ importScripts('./frame-clock.js');
     // A worker timeout can sit behind other browser tasks even with pixels ready.
     // Race it with a nonblocking wait at the predicted refresh. The private word
     // is never written or notified, so only the timeout can settle the wait.
-    if (!wake) return;
-    const refresh = Math.max(nextStamp, lastSubmit + 14);
+    // Firefox needs a spare on this path and checks for a completed upload
+    // again when the wait settles.
+    if (!wake || (firefox && (refill || pending.length < 2))) return;
+    const lead = firefox ? 0.75 : directTexture && !refill ? 2.5 : 0;
+    const refresh = Math.max(nextStamp - lead, lastSubmit + 14);
     if (refresh > now) {
       const wait = Atomics.waitAsync(wake, 0, 0, refresh - now);
       if (wait.async)
@@ -519,6 +527,10 @@ importScripts('./frame-clock.js');
           // A refresh, pause, device loss or the timer itself may have retired
           // this deadline. Only the owner can run the normal refill checks.
           if (backup !== timer) return;
+          if (firefox && (!prepared || pending.length < 2)) return;
+          // A prepared texture and a spare can reach the compositor
+          // just before the predicted refresh, without a synchronous upload.
+          if (performance.now() < nextStamp && (!directTexture || !prepared || pending.length < 2)) return;
           cover(true);
         });
     }
@@ -544,14 +556,26 @@ importScripts('./frame-clock.js');
           ? Math.min(Math.max(performance.now(), nextStamp), stamp + 2, lastSubmit + interval)
           : stamp;
         missedDeadline = shortened ? Math.min(stamp + 12, lastSubmit + 23) : Math.max(stamp, start) + 6;
-        // A late draw can leave the producer less than 12 ms to produce
-        // the next image. Probe shared storage once near normal cadence
-        // in case the publication message is queued behind other tasks.
-        if (drained && stamp > lastSubmit && stamp - lastSubmit < 12) {
-          const cadence = lastSubmit + interval;
-          if (!firefox) missedDeadline = Math.min(cadence + 3, stamp + 9);
+        // An early refresh timestamp can expire the six-millisecond
+        // window while there is still time to submit the queued frame.
+        const probeEarly = elapsed > 0 && elapsed < 12;
+        if (!firefox && drained) {
+          missedDeadline = Math.max(missedDeadline, lastSubmit + 24);
+          const now = performance.now();
+          if (now < missedDeadline) {
+            // The pixels may arrive before the publication message.
+            cancelPreparation();
+            const delay =
+              !directTexture && probeEarly
+                ? Math.round(lastSubmit + interval + 1 - now)
+                : Math.ceil(lastSubmit + 21 - now);
+            schedulePreparation(Math.max(0, delay));
+          }
+        } else if (drained && probeEarly) {
+          // A late draw can leave the producer less than 12 ms to produce
+          // the next image. Probe once near the normal submission cadence.
           cancelPreparation();
-          schedulePreparation(Math.max(0, Math.round(cadence + 1 - performance.now())));
+          schedulePreparation(Math.max(0, Math.round(lastSubmit + interval + 1 - performance.now())));
         }
       }
       nextStamp = 0;

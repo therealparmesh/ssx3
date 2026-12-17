@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cassert>
 #include <cmath>
 #include <cstddef>
@@ -61,6 +62,25 @@ EM_JS(int, ps2_webgpu_stage_uploads, (WGPUDevice device, WGPUCommandEncoder enco
 });
 EM_JS(void, ps2_webgpu_uploads_submitted, (int token), {
     if (token) Module.uploadBuffers.submitted(token);
+});
+// A single mapped view supplies the packed runs. Acquire it before writing
+// any snapshot bytes, so a rejected read leaves the last checkpoint intact.
+EM_JS(bool, ps2_webgpu_read_checkpoint,
+      (WGPUBuffer buffer, void *destination, const unsigned *runs, unsigned count, unsigned bytes), {
+    let source;
+    try {
+        source = new Uint8Array(WebGPU.getJsObject(buffer).getMappedRange(0, bytes));
+    } catch (_) {
+        return false;
+    }
+    const heap = HEAPU8, words = HEAPU32;
+    let at = runs >>> 2, cursor = 0;
+    for (let i = 0; i < count; ++i, at += 2) {
+        const end = cursor + words[at + 1];
+        heap.set(source.subarray(cursor, end), destination + words[at]);
+        cursor = end;
+    }
+    return true;
 });
 EM_JS(void, ps2_webgpu_manage_futures, (), {
     const state = WebGPU.Internals;
@@ -212,11 +232,14 @@ using Params = std::array<std::uint32_t, kParamWords>;
 static_assert(sizeof(Params) <= kParamStride);
 constexpr std::uint32_t kClutSlots = 2048;
 constexpr std::uint32_t kClutEntries = 512;
-// Primitive words shared with gs.wgsl: setup, base Z, two bounds,
-// geometry [4..10], three fog bytes plus kind and edge bits [11],
-// three colors [12..14] and three STQ triples [15..23].
-constexpr std::uint32_t kPrimWords = 24;
+// Geometry stays in draw order. The high half of word 0 and both
+// halves of word 12 point into a batch-local vertex attribute table.
+constexpr std::uint32_t kPrimWords = 13;
 constexpr unsigned primitive_kind(const std::uint32_t *rec) { return (rec[11] >> 24) & 3u; }
+constexpr unsigned setup_index_of(const std::uint32_t *rec) { return rec[0] & 0xFFFFu; }
+constexpr unsigned attribute_index(const std::uint32_t *rec, unsigned vertex) {
+    return vertex == 2 ? rec[0] >> 16 : (rec[12] >> (16 * vertex)) & 0xFFFFu;
+}
 constexpr std::uint32_t kSetupWords = 25;
 constexpr std::uint32_t kDecodedWords = 4u << 20;
 constexpr std::uint32_t kDecodePrims = 64;
@@ -306,6 +329,31 @@ struct Arena {
 std::uint32_t g_clut_slot = 0, g_clut_loads = 0, g_texflushes = 0;
 
 #ifdef __EMSCRIPTEN__
+// A 64-bit mask covers native VRAM in 64 KiB chunks, including guest
+// ranges whose addresses wrap at the end of VRAM. Scaled samples for one
+// native chunk remain contiguous in the WebGPU buffer.
+struct DirtyVram {
+    static constexpr unsigned chunk = kMemorySize / 64;
+    std::uint64_t bits = 0;
+
+    void add(std::uint64_t lo, std::uint64_t hi) {
+        if (hi <= lo) return;
+        const auto count = (hi - 1) / chunk - lo / chunk + 1;
+        bits |= count >= 64 ? ~0ull : std::rotl((1ull << count) - 1, static_cast<int>((lo / chunk) % 64));
+    }
+
+    template <class Fn> void visit(Fn fn) const {
+        auto pending = bits;
+        while (pending) {
+            const auto first = std::countr_zero(pending);
+            const auto count = std::countr_one(pending >> first);
+            fn(first * chunk, count * chunk);
+            if (first + count == 64) break;
+            pending &= ~0ull << (first + count);
+        }
+    }
+};
+
 // A device loss invalidates even buffers that were mapped successfully.
 // Keep a CPU checkpoint and a bounded, ordered log of writes since it.
 // Only the split presenter uses this path. No readback waits in normal play.
@@ -319,6 +367,8 @@ struct Recovery {
     static constexpr unsigned capacity = threshold + (3u << 20);
     RecoveryLog<capacity> log;
     std::unique_ptr<std::uint32_t[]> snapshot;
+    DirtyVram dirty{~0ull}, captured;
+    unsigned capture_bytes = 0;
     std::vector<Record> records;
     WGPUBuffer staging = nullptr;
     WGPUFuture future{};
@@ -421,8 +471,52 @@ struct PrimitiveRun {
     }
 };
 
+using VertexAttributes = std::array<std::uint32_t, 4>;
+
+struct AttributeTable {
+    static constexpr std::size_t capacity = 1u << 16;
+    std::vector<std::uint32_t> words;
+    std::array<std::uint32_t, 3> previous{};
+    unsigned previous_count = 0, previous_width = 0;
+
+    template <unsigned Width> std::array<std::uint32_t, 3> append(const VertexAttributes *vertices, unsigned count) {
+        std::array<std::uint32_t, 3> indices{};
+        const unsigned available = previous_width == Width ? previous_count : 0;
+        for (unsigned v = 0; v < count; ++v) {
+            const auto matches = [&](std::uint32_t offset) {
+                return std::memcmp(words.data() + offset, vertices[v].data(), Width * sizeof(std::uint32_t)) == 0;
+            };
+            unsigned i = 0;
+            while (i < available && !matches(previous[i])) ++i;
+            if (i < available) {
+                indices[v] = previous[i];
+                continue;
+            }
+            i = 0;
+            while (i < v && !matches(indices[i])) ++i;
+            if (i < v) {
+                indices[v] = indices[i];
+            } else {
+                assert(words.size() + Width <= capacity);
+                indices[v] = static_cast<std::uint32_t>(words.size());
+                words.insert(words.end(), vertices[v].begin(), vertices[v].begin() + Width);
+            }
+        }
+        previous = indices;
+        previous_count = count;
+        previous_width = Width;
+        return indices;
+    }
+
+    void clear() {
+        words.clear();
+        previous_count = 0;
+    }
+};
+
 struct Batch {
     PrimitiveRun prims;
+    AttributeTable attributes;
     std::vector<std::uint32_t> setups;
     std::uint64_t key = ~0ull, setup_version = 0;
     int minx = 1 << 30, miny = 1 << 30, maxx = -1, maxy = -1;
@@ -750,10 +844,12 @@ unsigned add_spans(const std::uint32_t *rec, std::uint16_t primitive) {
 bool reads_own_word(const std::uint32_t *rec, const std::uint32_t *setup) {
     const std::uint32_t fpsm = setup[3], tpsm = setup[14];
     if (primitive_kind(rec) != 1 || (setup[0] & (16u | 16384u)) != 16u || setup[12] != setup[1] || setup[13] != setup[2]) return false;
-    float f[6], uv[6];
+    float f[6];
     std::memcpy(f, rec + 4, sizeof f);
-    std::memcpy(uv, rec + 15, sizeof uv);
-    const float du = (uv[3] - uv[0]) / 16.0f, dv = (uv[4] - uv[1]) / 16.0f;
+    const auto uv0 = g_batch.attributes.words[attribute_index(rec, 0) + 1];
+    const auto uv1 = g_batch.attributes.words[attribute_index(rec, 1) + 1];
+    const float u0 = uv0 & 0xFFFFu, v0 = uv0 >> 16, u1 = uv1 & 0xFFFFu, v1 = uv1 >> 16;
+    const float du = (u1 - u0) / 16.0f, dv = (v1 - v0) / 16.0f;
     if (f[2] == 0.0f || f[3] == 0.0f || std::fabs(du - f[2]) > 0.0005f * std::fabs(f[2]) ||
         std::fabs(dv - f[3]) > 0.0005f * std::fabs(f[3]))
         return false;
@@ -763,9 +859,9 @@ bool reads_own_word(const std::uint32_t *rec, const std::uint32_t *setup) {
         return static_cast<int>(std::floor((a + (b - a) * ((static_cast<float>(p) - origin) / span)) / 16.0f));
     };
     for (const int y : {y0, y1})
-        if (texel(uv[1], uv[4], f[1], f[3], y) != y) return false;
-    const int ox = texel(uv[0], uv[3], f[0], f[2], x0) - x0;
-    if (texel(uv[0], uv[3], f[0], f[2], x1) - x1 != ox) return false;
+        if (texel(v0, v1, f[1], f[3], y) != y) return false;
+    const int ox = texel(u0, u1, f[0], f[2], x0) - x0;
+    if (texel(u0, u1, f[0], f[2], x1) - x1 != ox) return false;
     const auto wide = [](std::uint32_t psm) {
         return psm == PSMCT32 || psm == PSMCT24 || psm == PSMT8H || psm == PSMT4HL || psm == PSMT4HH;
     };
@@ -776,12 +872,11 @@ bool reads_own_word(const std::uint32_t *rec, const std::uint32_t *setup) {
 
 Range read_range(const std::uint32_t *rec, const std::uint32_t *setup, const Range &whole) {
     if (primitive_kind(rec) != 1 || !(setup[0] & 16u)) return whole;
-    float uv[6];
-    std::memcpy(uv, rec + 15, sizeof uv);
-    const int u0 = static_cast<int>(std::floor(std::min(uv[0], uv[3]) / 16.0f)) - 1,
-              u1 = static_cast<int>(std::ceil(std::max(uv[0], uv[3]) / 16.0f)) + 1;
-    const int v0 = static_cast<int>(std::floor(std::min(uv[1], uv[4]) / 16.0f)) - 1,
-              v1 = static_cast<int>(std::ceil(std::max(uv[1], uv[4]) / 16.0f)) + 1;
+    const auto uv0 = g_batch.attributes.words[attribute_index(rec, 0) + 1];
+    const auto uv1 = g_batch.attributes.words[attribute_index(rec, 1) + 1];
+    const unsigned a = uv0 & 0xFFFFu, b = uv0 >> 16, c = uv1 & 0xFFFFu, d = uv1 >> 16;
+    const int u0 = static_cast<int>(std::min(a, c) >> 4) - 1, u1 = static_cast<int>((std::max(a, c) + 15) >> 4) + 1;
+    const int v0 = static_cast<int>(std::min(b, d) >> 4) - 1, v1 = static_cast<int>((std::max(b, d) + 15) >> 4) + 1;
     const int tw = std::max(1 << (setup[15] & 0xFFu), static_cast<int>(setup[18] >> 16) + 1),
               th = std::max(1 << (setup[15] >> 8), static_cast<int>(setup[19] >> 16) + 1);
     if (u0 < 0 || v0 < 0 || u1 >= tw || v1 >= th) return whole;
@@ -863,7 +958,7 @@ std::uint32_t snapshot_batch(std::uint32_t prims, const Range &fb, const Range &
     Range shared;
     for (std::uint32_t i = 0; i < prims; ++i) {
         const std::uint32_t *rec = b.prims.data() + i * kPrimWords;
-        const std::uint32_t *setup = b.setups.data() + rec[0] * kSetupWords;
+        const std::uint32_t *setup = b.setups.data() + setup_index_of(rec) * kSetupWords;
         if (!(setup[0] & 2u) || reads_own_word(rec, setup)) continue;
         const int tw = std::max(1 << (setup[15] & 0xFFu), static_cast<int>(setup[18] >> 16) + 1),
                   th = std::max(1 << (setup[15] >> 8), static_cast<int>(setup[19] >> 16) + 1);
@@ -886,7 +981,8 @@ void note_raster(std::uint32_t prims, std::uint32_t tiles, std::uint32_t entries
     const Batch &b = g_batch;
     const std::uint32_t *first = b.setups.data();
     std::uint32_t textured = 0;
-    for (std::uint32_t i = 0; i < prims; ++i) textured += (b.setups[b.prims.data()[i * kPrimWords] * kSetupWords] & 2u) ? 1u : 0u;
+    for (std::uint32_t i = 0; i < prims; ++i)
+        textured += (b.setups[setup_index_of(b.prims.data() + i * kPrimWords) * kSetupWords] & 2u) ? 1u : 0u;
     g_command_info.push_back({g_commands.size(),
                               {prims, tiles, entries, snapshot, primitive_kind(b.prims.data()),
                                first[3] | (first[14] << 8) | (first[6] << 16), first[0], textured}});
@@ -898,14 +994,15 @@ struct RasterGrid {
 
 RasterGrid build_grid(std::uint32_t prims) {
     const auto &b = g_batch;
-    // A single non-triangle has rectangular tile coverage. Dispatch the
-    // rectangle directly. No tile headers or repeated zero indices are
-    // needed in the upload or the device-loss replay journal.
-    if (prims == 1 && primitive_kind(b.prims.data()) != 0) {
+    // add_spans covers the whole box for non-triangles and for triangles
+    // at most two tiles wide. A batch confined to one tile also visits
+    // every primitive exactly once in input order, without an index list.
+    if (prims == 1 || (b.maxx - b.minx < 16 && b.maxy - b.miny < 16)) {
         const unsigned x = b.minx * g_scale / 16, y = b.miny * g_scale / 16;
         const unsigned w = ((b.maxx + 1) * g_scale + 15) / 16 - x;
         const unsigned h = ((b.maxy + 1) * g_scale + 15) / 16 - y;
-        return {x | (y << 16), 0, 2, w, h, w * h, w * h};
+        if ((w == 1 && h == 1) || (prims == 1 && (w <= 2 || primitive_kind(b.prims.data()) != 0)))
+            return {x | (y << 16), prims, 2, w, h, w * h, w * h * prims};
     }
     g_touched.clear();
     g_spans.clear();
@@ -968,18 +1065,26 @@ void flush_batch() {
     const std::uint32_t setup_offset = arena_append(b.setups.data(), b.setups.size() * 4);
     for (const Decode &d : g_decodes)
         dispatch_linear(kDecode, d.words, push_params({setup_offset + d.setup * kSetupWords, d.offset, d.words}));
+    const auto attribute_offset = arena_append(b.attributes.words.data(), b.attributes.words.size() * sizeof(std::uint32_t));
     const auto grid = build_grid(prims);
     const Range fb = pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy);
     const Range z = b.zwrite ? pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy) : Range{};
     std::uint32_t snapshot_lo, snapshot_hi;
     const std::uint32_t snapshot = snapshot_batch(prims, fb, z, snapshot_lo, snapshot_hi);
     const std::uint32_t param =
-        push_params({grid.origin, prim_offset, setup_offset, grid.tiles, grid.list, snapshot_lo, snapshot_hi, grid.mode});
+        push_params({grid.origin, prim_offset, setup_offset, grid.tiles, grid.list, snapshot_lo, snapshot_hi, grid.mode, attribute_offset});
     note_raster(prims, grid.tiles, grid.entries, snapshot);
     g_commands.push_back({decoded ? kDecodedRaster : kRaster, grid.width, grid.height, param});
     mark_rendered(fb);
     if (b.zwrite) mark_rendered(z);
+#ifdef __EMSCRIPTEN__
+    if (recovery.enabled) {
+        recovery.dirty.add(fb.lo, fb.hi);
+        recovery.dirty.add(z.lo, z.hi);
+    }
+#endif
     b.prims.words = 0;
+    b.attributes.clear();
     b.setups.clear();
     g_batch_reads.clear();
     b.key = ~0ull;
@@ -1048,7 +1153,12 @@ void emit_all() {
 }
 
 void queue_pre(const PreOp &op) {
-    if (!op.clut) g_readback_cache.invalidate(op.range.lo, op.range.hi);
+    if (!op.clut) {
+        g_readback_cache.invalidate(op.range.lo, op.range.hi);
+#ifdef __EMSCRIPTEN__
+        if (recovery.enabled) recovery.dirty.add(op.range.lo, op.range.hi);
+#endif
+    }
     if (batch_conflict(op.range, op.clut)) emit_all();
     g_pre.push_back(op);
 }
@@ -1284,12 +1394,26 @@ void finish_checkpoint() {
     auto &r = recovery;
     if (!r.pending || !r.complete) return;
     r.pending = false;
-    if (!r.mapped) return;
-    const unsigned words = g_copy_words + kClutEntries;
-    if (!r.snapshot) r.snapshot = std::make_unique_for_overwrite<std::uint32_t[]>(words);
-    const bool ok = wgpuBufferReadMappedRange(r.staging, 0, r.snapshot.get(), words * 4) == WGPUStatus_Success;
+    if (!r.mapped) {
+        r.dirty.bits |= r.captured.bits;
+        return;
+    }
+    if (!r.snapshot) r.snapshot = std::make_unique_for_overwrite<std::uint32_t[]>(g_copy_words + kClutEntries);
+    // At most 32 disjoint VRAM runs, followed by the active palette.
+    unsigned runs[2 * 33], count = 0;
+    const unsigned samples = g_scale * g_scale;
+    r.captured.visit([&](unsigned first, unsigned bytes) {
+        runs[count++] = first * samples;
+        runs[count++] = bytes * samples;
+    });
+    runs[count++] = g_copy_words * 4;
+    runs[count++] = kClutEntries * 4;
+    const bool ok = ps2_webgpu_read_checkpoint(r.staging, r.snapshot.get(), runs, count / 2, r.capture_bytes);
     wgpuBufferUnmap(r.staging);
-    if (!ok) return;
+    if (!ok) {
+        r.dirty.bits |= r.captured.bits;
+        return;
+    }
     r.have_snapshot = r.valid = true;
     r.slot = r.pending_slot;
     const unsigned first = r.cut == r.records.size() ? r.used : r.records[r.cut].start;
@@ -1311,8 +1435,15 @@ bool checkpoint(WGPUCommandEncoder encoder) {
     }
     const unsigned bytes = g_copy_words * 4, palette = kClutEntries * 4;
     if (!r.staging) r.staging = make_buffer(bytes + palette, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
-    wgpuCommandEncoderCopyBufferToBuffer(encoder, g_vram, 0, r.staging, 0, bytes);
-    wgpuCommandEncoderCopyBufferToBuffer(encoder, g_clut, g_clut_slot * palette, r.staging, bytes, palette);
+    r.captured = r.dirty;
+    r.dirty = {};
+    unsigned cursor = 0, samples = g_scale * g_scale;
+    r.captured.visit([&](unsigned first, unsigned length) {
+        wgpuCommandEncoderCopyBufferToBuffer(encoder, g_vram, first * samples, r.staging, cursor, length * samples);
+        cursor += length * samples;
+    });
+    wgpuCommandEncoderCopyBufferToBuffer(encoder, g_clut, g_clut_slot * palette, r.staging, cursor, palette);
+    r.capture_bytes = cursor + palette;
     r.pending_slot = g_clut_slot;
     r.cut = r.records.size();
     return true;
@@ -1328,7 +1459,7 @@ void map_checkpoint() {
         recovery.mapped = status == WGPUMapAsyncStatus_Success;
         recovery.complete = true;
     };
-    r.future = wgpuBufferMapAsync(r.staging, WGPUMapMode_Read, 0, (g_copy_words + kClutEntries) * 4, cb);
+    r.future = wgpuBufferMapAsync(r.staging, WGPUMapMode_Read, 0, r.capture_bytes, cb);
 }
 #endif
 
@@ -1651,13 +1782,19 @@ bool drawn_under(const Batch &b, const int rect[4]) {
     return false;
 }
 
-void attrs(std::uint32_t *rec, int n, const Vertex &v, bool fst, const Vertex *color) {
+void attributes(std::uint32_t *rec, VertexAttributes &out, int n, const Vertex &v, bool textured, bool fst, const Vertex *color) {
     const Vertex &c = color ? *color : v;
-    rec[12 + n] =
+    out[0] =
         c.r | (static_cast<std::uint32_t>(c.g) << 8) | (static_cast<std::uint32_t>(c.b) << 16) | (static_cast<std::uint32_t>(c.a) << 24);
-    rec[15 + n * 3] = f2u(fst ? static_cast<float>(v.u) : v.s);
-    rec[16 + n * 3] = f2u(fst ? static_cast<float>(v.v) : v.t);
-    rec[17 + n * 3] = f2u(fst ? 1.0f : v.q);
+    if (textured) {
+        if (fst) {
+            out[1] = v.u | (v.v << 16);
+        } else {
+            out[1] = f2u(v.s);
+            out[2] = f2u(v.t);
+            out[3] = f2u(v.q);
+        }
+    }
     rec[11] |= static_cast<std::uint32_t>(v.f) << (8 * n);
 }
 
@@ -1890,13 +2027,15 @@ void draw(const State &st, const Vertex *v, int count) {
     }
     const std::uint32_t *setup = cache.setup;
     const std::uint32_t flags = cache.flags;
-    const bool fst = flags & 16u, iip = flags & 1u;
+    const bool fst = flags & 16u, iip = flags & 1u, textured = flags & 2u;
     const int ofx = static_cast<int>(c.xyoffset & 0xFFFFu), ofy = static_cast<int>((c.xyoffset >> 32) & 0xFFFFu);
     const int scax0 = static_cast<int>(setup[10] & 0xFFFFu), scax1 = static_cast<int>(setup[10] >> 16);
     const int scay0 = static_cast<int>(setup[11] & 0xFFFFu), scay1 = static_cast<int>(setup[11] >> 16);
     const auto sx = [&](const Vertex &p) { return (static_cast<float>(p.x) - static_cast<float>(ofx)) / 16.0f; };
     const auto sy = [&](const Vertex &p) { return (static_cast<float>(p.y) - static_cast<float>(ofy)) / 16.0f; };
     std::uint32_t rec[kPrimWords] = {};
+    VertexAttributes vertex_attributes[3];
+    unsigned attribute_count;
     int minx, miny, maxx, maxy;
     switch (prim) {
     case 3:
@@ -1933,7 +2072,8 @@ void draw(const State &st, const Vertex *v, int count) {
         const auto a = edge_key(v[0]), b = edge_key(v[1]), c = edge_key(v[2]);
         const unsigned edges = (b > c ? 1u : 0u) | (c > a ? 2u : 0u) | (a > b ? 4u : 0u);
         rec[11] = (area > 0.0f ? edges : edges ^ 7u) << 26;
-        for (int i = 0; i < 3; ++i) attrs(rec, i, v[i], fst, iip ? nullptr : &v[2]);
+        attribute_count = 3;
+        for (int i = 0; i < 3; ++i) attributes(rec, vertex_attributes[i], i, v[i], textured, fst, iip ? nullptr : &v[2]);
         rec[1] = v[0].z;
         rec[8] = f2u(static_cast<float>(static_cast<std::int64_t>(v[1].z) - static_cast<std::int64_t>(v[0].z)));
         rec[9] = f2u(static_cast<float>(static_cast<std::int64_t>(v[2].z) - static_cast<std::int64_t>(v[0].z)));
@@ -1950,8 +2090,9 @@ void draw(const State &st, const Vertex *v, int count) {
         rec[5] = f2u(y0);
         rec[6] = f2u(x1 - x0);
         rec[7] = f2u(y1 - y0);
-        attrs(rec, 0, v[0], fst, nullptr);
-        attrs(rec, 1, v[1], fst, nullptr);
+        attribute_count = 2;
+        attributes(rec, vertex_attributes[0], 0, v[0], textured, fst, nullptr);
+        attributes(rec, vertex_attributes[1], 1, v[1], textured, fst, nullptr);
         rec[1] = v[1].z;
         break;
     }
@@ -1969,8 +2110,9 @@ void draw(const State &st, const Vertex *v, int count) {
         rec[6] = f2u(x1);
         rec[7] = f2u(y1);
         rec[9] = static_cast<std::uint32_t>(steps);
-        attrs(rec, 0, v[0], fst, iip ? nullptr : &v[1]);
-        attrs(rec, 1, v[1], fst, nullptr);
+        attribute_count = 2;
+        attributes(rec, vertex_attributes[0], 0, v[0], textured, fst, iip ? nullptr : &v[1]);
+        attributes(rec, vertex_attributes[1], 1, v[1], textured, fst, nullptr);
         rec[1] = v[0].z;
         rec[8] = f2u(static_cast<float>(static_cast<std::int64_t>(v[1].z) - static_cast<std::int64_t>(v[0].z)));
         break;
@@ -1983,7 +2125,8 @@ void draw(const State &st, const Vertex *v, int count) {
         rec[11] = 3u << 24;
         rec[4] = static_cast<std::uint32_t>(x);
         rec[5] = static_cast<std::uint32_t>(y);
-        attrs(rec, 0, v[0], fst, nullptr);
+        attribute_count = 1;
+        attributes(rec, vertex_attributes[0], 0, v[0], textured, fst, nullptr);
         rec[1] = v[0].z;
         break;
     }
@@ -1998,7 +2141,9 @@ void draw(const State &st, const Vertex *v, int count) {
     Batch &b = g_batch;
     const bool zte = flags & 512u;
     const std::uint64_t key = cache.key;
-    if (b.key != ~0ull && b.key != key) emit_all();
+    const unsigned attribute_width = textured ? (fst ? 2 : 4) : 1;
+    if ((b.key != ~0ull && b.key != key) || b.attributes.words.size() + attribute_width * attribute_count > AttributeTable::capacity)
+        emit_all();
     const Range &tex = cache.tex;
     if (flags & 2u) {
         if (!b.prims.empty()) {
@@ -2052,7 +2197,11 @@ void draw(const State &st, const Vertex *v, int count) {
             if (!known) g_batch_reads.push_back(tex);
         }
     }
-    rec[0] = setup_index;
+    const auto indices = attribute_width == 1   ? b.attributes.append<1>(vertex_attributes, attribute_count)
+                         : attribute_width == 2 ? b.attributes.append<2>(vertex_attributes, attribute_count)
+                                                : b.attributes.append<4>(vertex_attributes, attribute_count);
+    rec[0] = setup_index | (indices[2] << 16);
+    rec[12] = indices[0] | (indices[1] << 16);
     rec[2] = static_cast<std::uint32_t>(minx) | (static_cast<std::uint32_t>(miny) << 16);
     rec[3] = static_cast<std::uint32_t>(maxx) | (static_cast<std::uint32_t>(maxy) << 16);
     b.prims.append(rec);
@@ -2103,6 +2252,14 @@ void local_copy(const State &s) {
                         static_cast<std::uint32_t>(buf >> 56) & 0x3Fu, static_cast<int>(pos >> 32) & 0x7FF,
                         static_cast<int>(pos >> 48) & 0x7FF, (static_cast<int>(pos >> 32) & 0x7FF) + static_cast<int>(w) - 1,
                         (static_cast<int>(pos >> 48) & 0x7FF) + static_cast<int>(h) - 1));
+#ifdef __EMSCRIPTEN__
+    if (recovery.enabled) {
+        const auto dst = region(static_cast<std::uint32_t>(buf >> 32) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 48) & 0x3Fu,
+                                static_cast<std::uint32_t>(buf >> 56) & 0x3Fu, (static_cast<int>(pos >> 32) & 0x7FF) + w - 1,
+                                (static_cast<int>(pos >> 48) & 0x7FF) + h - 1);
+        recovery.dirty.add(dst.lo, dst.hi);
+    }
+#endif
     const std::uint32_t read = push_params({static_cast<std::uint32_t>(buf) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 16) & 0x3Fu,
                                             static_cast<std::uint32_t>(buf >> 24) & 0x3Fu, static_cast<std::uint32_t>(pos) & 0x7FFu,
                                             static_cast<std::uint32_t>(pos >> 16) & 0x7FFu, w, h});
@@ -2198,6 +2355,9 @@ void read_state(std::vector<std::uint32_t> &vram, std::uint32_t &scale, std::vec
 
 void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, const std::vector<std::uint32_t> &clut) {
     wait_idle();
+#ifdef __EMSCRIPTEN__
+    if (recovery.enabled) recovery.dirty.bits = ~0ull;
+#endif
     g_readback_cache.clear();
     const std::size_t words = kMemorySize / 4;
     const std::uint32_t from = scale * scale, to = g_scale * g_scale;

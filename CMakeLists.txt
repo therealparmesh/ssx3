@@ -311,6 +311,9 @@ endif()
 
 if(PS2_RUNTIME_TESTS AND NOT EMSCRIPTEN)
     enable_testing()
+    add_executable(ps2fpu_tests tests/fpu.cpp)
+    target_include_directories(ps2fpu_tests PRIVATE runtime/include)
+    add_test(NAME fpu-arithmetic COMMAND ps2fpu_tests)
     add_executable(ps2binary_file_tests tests/binary_file.cpp)
     target_include_directories(ps2binary_file_tests PRIVATE runtime/src)
     add_test(NAME binary-file-io COMMAND ps2binary_file_tests)
@@ -441,13 +444,14 @@ if(PS2_RUNTIME_TESTS AND NOT EMSCRIPTEN)
     target_include_directories(ps2vu_fixture PRIVATE runtime/include)
     set(vu_fixture "${CMAKE_CURRENT_BINARY_DIR}/codegen-vu")
     add_custom_command(
-        OUTPUT "${vu_fixture}/vu1_000.cpp" "${vu_fixture}/vu1_table.cpp"
+        OUTPUT "${vu_fixture}/vu1_000.cpp" "${vu_fixture}/vu1_table.cpp" "${vu_fixture}/vu0_table.cpp"
+        COMMAND ${CMAKE_COMMAND} -E rm -rf "${vu_fixture}/recorded"
         COMMAND ps2vu_fixture "${vu_fixture}/recorded"
-        COMMAND vurecomp "${vu_fixture}/recorded" "${vu_fixture}"
+        COMMAND vurecomp "${vu_fixture}/recorded" "${vu_fixture}" --vu0-straightline "${vu_fixture}/recorded/vu0"
         COMMENT "Generate VU fixtures"
         DEPENDS ps2vu_fixture vurecomp)
     add_executable(ps2vu_codegen_tests tests/vu_codegen_run.cpp runtime/src/warmup.cpp "${vu_fixture}/vu1_000.cpp"
-                                       "${vu_fixture}/vu1_table.cpp")
+                                       "${vu_fixture}/vu1_table.cpp" "${vu_fixture}/vu0_table.cpp")
     target_include_directories(ps2vu_codegen_tests PRIVATE runtime/include)
     add_test(NAME codegen-vu-warmup COMMAND ps2vu_codegen_tests)
     add_executable(ps2vu0_codegen_tests tests/vu0_codegen.cpp)

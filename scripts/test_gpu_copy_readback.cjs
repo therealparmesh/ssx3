@@ -117,6 +117,7 @@ let browser;
       window.qaDelayedLoss = fault === 'delayed-loss';
       window.qaDevices = 0;
       window.qaBuffers = [];
+      window.qaCheckpointReadFailures = 0;
       const buffers = new WeakMap(),
         createBuffer = GPUDevice.prototype.createBuffer;
       const destroyBuffer = GPUBuffer.prototype.destroy,
@@ -131,7 +132,13 @@ let browser;
           ++qaConstantFaults;
         }
         const buffer = createBuffer.call(this, descriptor);
-        const record = { size: descriptor.size, usage: descriptor.usage, maxRead: 0, destroyed: false };
+        const record = {
+          size: descriptor.size,
+          usage: descriptor.usage,
+          maxRead: 0,
+          minRead: 0,
+          destroyed: false,
+        };
         qaBuffers.push(record);
         buffers.set(buffer, record);
         return buffer;
@@ -143,7 +150,10 @@ let browser;
       };
       GPUBuffer.prototype.mapAsync = function (mode, offset = 0, size = this.size - offset) {
         const record = buffers.get(this);
-        if (record && mode & GPUMapMode.READ) record.maxRead = Math.max(record.maxRead, size);
+        if (record && mode & GPUMapMode.READ) {
+          record.maxRead = Math.max(record.maxRead, size);
+          record.minRead = Math.min(record.minRead || size, size);
+        }
         return mapBuffer.call(this, mode, offset, size);
       };
       window.qaConstantFaults = 0;
@@ -156,6 +166,16 @@ let browser;
           ++qaExpectedReadFailures;
           throw new Error('Controlled mapped read failure');
         }
+        const fullCheckpoint = 4194304 + 2048;
+        if (
+          fault === 'delayed-loss' &&
+          !qaCheckpointReadFailures &&
+          buffers.get(this)?.maxRead === fullCheckpoint &&
+          args[1] < fullCheckpoint
+        ) {
+          ++qaCheckpointReadFailures;
+          throw new Error('Controlled partial checkpoint read failure');
+        }
         return getRange.apply(this, args);
       };
       if (fault?.startsWith('negative-') && fault !== 'negative-decode-capacity') {
@@ -167,7 +187,7 @@ let browser;
               : fault === 'negative-coverage'
                 ? 'return select(w > 0.0, w >= 0.0, inclusive != 0u);'
                 : fault === 'negative-setup'
-                  ? 'let s = load_setup(setups + si * SETUP_WORDS);'
+                  ? 'let s = load_setup(setups + (packed & 65535u) * SETUP_WORDS);'
                   : fault === 'negative-decode'
                     ? 'decoded[prm(1u) + i] = convert(s, load_at(addr(s.tf, x, y), 0u));'
                     : 'return select(value, a, (a == b) & (a == c));';
@@ -177,7 +197,7 @@ let browser;
               : fault === 'negative-coverage'
                 ? 'return w > 0.0;'
                 : fault === 'negative-setup'
-                  ? 'let s = load_setup(setups + si * SETUP_WORDS); if (s.fbmsk == 0x00ff00ffu) { continue; }'
+                  ? 'let s = load_setup(setups + (packed & 65535u) * SETUP_WORDS); if (s.fbmsk == 0x00ff00ffu) { continue; }'
                   : fault === 'negative-decode'
                     ? 'decoded[prm(1u) + i] = 0u;'
                     : fault === 'negative-varying'
@@ -234,6 +254,7 @@ let browser;
       gpu: qaGpu,
       constantFaults: qaConstantFaults,
       expectedReadFailures: qaExpectedReadFailures,
+      checkpointReadFailures: qaCheckpointReadFailures,
       validation: await qaDevice.popErrorScope(),
       uploads: Module.uploadBuffers?.stats,
       buffers: qaBuffers,
@@ -283,9 +304,10 @@ let browser;
     assert.equal(result.devices, recovery ? 2 : 1);
     if (recovery)
       assert(
-        result.buffers.some((b) => b.maxRead === 4194304 + 2048),
-        'Exercise a real VRAM and palette checkpoint'
+        result.buffers.some((b) => b.maxRead === 4194304 + 2048 && b.minRead < b.maxRead),
+        'Exercise full and partial VRAM checkpoints on the same buffer'
       );
+    assert.equal(result.checkpointReadFailures, mode === 'delayed-loss' ? 1 : 0);
     assert.equal(result.native.frames, 64);
     assert.equal(result.native.scale, scale);
     assert.equal(result.native.synchronous, true);

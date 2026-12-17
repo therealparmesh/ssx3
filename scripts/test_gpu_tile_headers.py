@@ -84,20 +84,29 @@ unsigned g_scale;
 void check_grid() {
     for (g_scale = 1; g_scale <= 3; ++g_scale) {
         for (int lo : {0, 1, 5, 15, 16, 511, 1023, 2047}) {
-            for (int hi : {lo, 2047}) {
+            for (int hi : {lo, std::min(lo+15, 2047), std::min(lo+16, 2047), std::min(lo+32, 2047), 2047}) {
                 for (unsigned kind : {0u, 1u, 2u, 3u}) {
                     g_batch = {{0, 0xffffffffu}, lo, 2047-hi, hi, 2047-lo};
                     g_batch.prims[11] = (kind << 24) | 0x1cabcdefu;
-                    assert(build_grid(2).mode == 0);
-                    auto grid = build_grid(1);
-                    if (kind == 0) {
-                        assert(grid.mode == 0);
-                        continue;
-                    }
                     unsigned x = lo*g_scale/16, y = (2047-hi)*g_scale/16;
                     unsigned last_x = (hi*g_scale + g_scale-1)/16;
                     unsigned last_y = ((2047-lo)*g_scale + g_scale-1)/16;
-                    assert(grid.mode == 2 && grid.list == 0);
+                    for (unsigned n : {2u, 65536u}) {
+                        auto batch = build_grid(n);
+                        if (last_x == x && last_y == y) {
+                            assert(batch.mode == 2 && batch.list == n);
+                            assert(batch.tiles == 1 && batch.entries == n);
+                            assert(batch.origin == (x | (y << 16)));
+                        } else {
+                            assert(batch.mode == 0);
+                        }
+                    }
+                    auto grid = build_grid(1);
+                    if (kind == 0 && last_x - x >= 2) {
+                        assert(grid.mode == 0);
+                        continue;
+                    }
+                    assert(grid.mode == 2 && grid.list == 1);
                     assert((grid.origin & 65535) == x && (grid.origin >> 16) == y);
                     assert(grid.width == last_x-x+1 && grid.height == last_y-y+1);
                     assert(grid.tiles == grid.width*grid.height && grid.entries == grid.tiles);
