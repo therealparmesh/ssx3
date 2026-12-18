@@ -457,11 +457,15 @@ PS2_VU_INLINE v4u vmin(v4u a, v4u b) {
 PS2_VU_INLINE v4u vabs(v4u a) { return a & 0x7FFFFFFFu; }
 PS2_VU_INLINE v4u vftoi(v4u x, int fraction) {
     const v4f f = (v4f)vfix(x) * static_cast<float>(1u << fraction);
+#ifdef __wasm_simd128__
+    return (v4u)wasm_i32x4_trunc_sat_f32x4((v128_t)f);
+#else
     const v4i big = f >= 2147483648.0f;
     const v4i small = f < -2147483648.0f;
     const v4i out = big | small;
     const v4i t = __builtin_convertvector((v4f)((v4i)f & ~out), v4i);
     return (v4u)((t & ~out) | (big & 0x7FFFFFFF) | (small & (v4i)vsplat(0x80000000u)));
+#endif
 }
 PS2_VU_INLINE v4u vitof(v4u x, int fraction) {
     const v4i v = (v4i)x;

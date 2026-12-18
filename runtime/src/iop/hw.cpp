@@ -9,7 +9,9 @@
 
 #include <cstdio>
 #include <map>
+#if !defined(__EMSCRIPTEN__) || defined(PS2_DEVELOPER_TOOLS)
 #include <set>
+#endif
 
 namespace ps2::iop {
 
@@ -83,7 +85,9 @@ constexpr std::uint32_t kDicr = 0x1F8010F4u, kDicr2 = 0x1F801574u;
 std::uint32_t g_istat = 0, g_imask = 0, g_ictrl = 1;
 std::uint32_t g_dicr = 0, g_dicr2 = 0;
 std::map<std::uint32_t, std::uint32_t> g_regs;
+#if !defined(__EMSCRIPTEN__) || defined(PS2_DEVELOPER_TOOLS)
 std::set<std::uint32_t> g_reported;
+#endif
 
 struct Dma {
     std::uint32_t madr, bcr, chcr, tadr;
@@ -103,8 +107,10 @@ int dma_channel(std::uint32_t a, std::uint32_t &reg) {
     return -1;
 }
 
-void report(const char *what, std::uint32_t a, std::uint32_t v) {
+void report([[maybe_unused]] const char *what, [[maybe_unused]] std::uint32_t a, [[maybe_unused]] std::uint32_t v) {
+#if !defined(__EMSCRIPTEN__) || defined(PS2_DEVELOPER_TOOLS)
     if (g_reported.insert(a).second) std::fprintf(stderr, "[iop-io] %s 0x%08X = 0x%X (pc 0x%08X)\n", what, a, v, g_cpu.pc);
+#endif
 }
 
 void start_dma(unsigned ch) {
@@ -303,8 +309,6 @@ void write(std::uint32_t a, std::uint32_t v, unsigned size) {
     report("write", a, v);
     g_regs[a] = v;
 }
-
-std::uint16_t *spu2_ram() { return spu2::ram(); }
 
 } // namespace hw
 

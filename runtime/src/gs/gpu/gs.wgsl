@@ -18,15 +18,6 @@ const PSMCT32: u32 = 0x00u;
 const PSMCT24: u32 = 0x01u;
 const PSMCT16: u32 = 0x02u;
 const PSMCT16S: u32 = 0x0Au;
-const PSMT8: u32 = 0x13u;
-const PSMT4: u32 = 0x14u;
-const PSMT8H: u32 = 0x1Bu;
-const PSMT4HL: u32 = 0x24u;
-const PSMT4HH: u32 = 0x2Cu;
-const PSMZ32: u32 = 0x30u;
-const PSMZ24: u32 = 0x31u;
-const PSMZ16: u32 = 0x32u;
-const PSMZ16S: u32 = 0x3Au;
 
 const T_OFF32: u32 = 0u;
 const T_OFFZ32: u32 = 2048u;
@@ -253,9 +244,10 @@ fn upload(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let x = (data[r + 3u] + col) & 0x7FFu;
     let y = (data[r + 4u] + row) & 0x7FFu;
-    let bpp = data[r + 10u] & 0xFFu;
+    let bpp_flags = data[r + 10u];
+    let bpp = bpp_flags & 0xFFu;
     var v = 0u;
-    if ((data[r + 10u] & 0x80000000u) != 0u) {
+    if ((bpp_flags & 0x80000000u) != 0u) {
         v = cache_bits_at(data[r + 8u], data[r + 9u] + k * bpp, bpp);
     } else {
         v = bits_at(data[r + 8u], data[r + 9u] + k * bpp, bpp);
@@ -434,8 +426,9 @@ fn load_decode_setup(at: u32) -> Setup {
     s.tw = data[at + 15u] & 0xFFu;
     s.cpsm = data[at + 16u];
     s.csa = data[at + 17u];
-    s.ta0 = data[at + 20u] & 0xFFu;
-    s.ta1 = (data[at + 20u] >> 8u) & 0xFFu;
+    let ta = data[at + 20u];
+    s.ta0 = ta & 0xFFu;
+    s.ta1 = (ta >> 8u) & 0xFFu;
     s.clut = data[at + 22u];
     s.tf = fmt_of(s.tpsm, tbp, tbw);
     return s;
@@ -686,18 +679,14 @@ fn blend4(c00: u32, c10: u32, c01: u32, c11: u32, fx: f32, fy: f32) -> u32 {
     return pack4x8unorm(mix(top, bottom, fy));
 }
 
-fn read_frame(s: Setup, l: Loc, k: u32) -> u32 {
+fn read_frame(l: Loc, k: u32) -> u32 {
     let raw = load_fb_cached(l, k);
     switch batch_fpsm {
         case 0x01u {
             return raw | 0x80000000u;
         }
         case 0x02u, 0x0Au {
-            var a = 0u;
-            if ((raw & 0x8000u) != 0u) {
-                a = 0x80000000u;
-            }
-            return ((raw & 0x1Fu) << 3u) | (((raw >> 5u) & 0x1Fu) << 11u) | (((raw >> 10u) & 0x1Fu) << 19u) | a;
+            return ((raw & 0x1Fu) << 3u) | (((raw >> 5u) & 0x1Fu) << 11u) | (((raw >> 10u) & 0x1Fu) << 19u) | ((raw & 0x8000u) << 16u);
         }
         default {
             return raw;
@@ -706,14 +695,10 @@ fn read_frame(s: Setup, l: Loc, k: u32) -> u32 {
 }
 
 fn pack16(v: u32) -> u32 {
-    var a = 0u;
-    if ((v & 0x80000000u) != 0u) {
-        a = 0x8000u;
-    }
-    return ((v >> 3u) & 0x1Fu) | (((v >> 11u) & 0x1Fu) << 5u) | (((v >> 19u) & 0x1Fu) << 10u) | a;
+    return ((v >> 3u) & 0x1Fu) | (((v >> 11u) & 0x1Fu) << 5u) | (((v >> 19u) & 0x1Fu) << 10u) | ((v >> 16u) & 0x8000u);
 }
 
-fn write_frame(s: Setup, l: Loc, k: u32, c: u32, mask: u32) {
+fn write_frame(l: Loc, k: u32, c: u32, mask: u32) {
     if (fb_cache_on) {
         if (batch_fpsm == 0x01u) {
             if (!fb_loaded) {
@@ -738,10 +723,7 @@ fn write_frame(s: Setup, l: Loc, k: u32, c: u32, mask: u32) {
     switch batch_fpsm {
         case 0x02u, 0x0Au {
             let old = load_at(l, k);
-            var m16 = pack16(mask);
-            if ((mask & 0x80000000u) != 0u) {
-                m16 = m16 | 0x8000u;
-            }
+            let m16 = pack16(mask);
             store(l, k, (pack16(c) & ~m16) | (old & m16));
         }
         case 0x01u {
@@ -773,13 +755,13 @@ struct Attr {
     z: u32,
 }
 
-fn plot(s: Setup, y: i32, k: u32, at: Attr, fl: Loc, zl: Loc, z_tested: bool) {
+fn plot(s: Setup, k: u32, at: Attr, fl: Loc, zl: Loc, z_tested: bool) {
     let z = min(at.z, batch_zmax);
 
     var dst = 0u;
     var have_dst = false;
     if (has(s, F_DATE)) {
-        dst = read_frame(s, fl, k);
+        dst = read_frame(fl, k);
         have_dst = true;
         if (((dst & 0x80000000u) != 0u) != has(s, F_DATM)) {
             return;
@@ -808,8 +790,8 @@ fn plot(s: Setup, y: i32, k: u32, at: Attr, fl: Loc, zl: Loc, z_tested: bool) {
         var u: f32;
         var v: f32;
         if (has(s, F_FST)) {
-            u = at.s / 16.0;
-            v = at.t / 16.0;
+            u = at.s * 0.0625;
+            v = at.t * 0.0625;
         } else {
             var q = at.q;
             if (q == 0.0) {
@@ -860,16 +842,6 @@ fn plot(s: Setup, y: i32, k: u32, at: Attr, fl: Loc, zl: Loc, z_tested: bool) {
             }
         }
     }
-    if (has(s, F_FGE)) {
-        let f = i32(at.f);
-        let fr = i32(s.fogcol & 0xFFu);
-        let fg = i32((s.fogcol >> 8u) & 0xFFu);
-        let fb = i32((s.fogcol >> 16u) & 0xFFu);
-        r = (f * r + (255 - f) * fr) >> 8u;
-        g = (f * g + (255 - f) * fg) >> 8u;
-        b = (f * b + (255 - f) * fb) >> 8u;
-    }
-
     var write_fb = true;
     var write_z = !has(s, F_ZMSK);
     var write_alpha = true;
@@ -890,10 +862,19 @@ fn plot(s: Setup, y: i32, k: u32, at: Attr, fl: Loc, zl: Loc, z_tested: bool) {
     }
 
     if (write_fb) {
+        if (has(s, F_FGE)) {
+            let f = i32(at.f);
+            let fr = i32(s.fogcol & 0xFFu);
+            let fg = i32((s.fogcol >> 8u) & 0xFFu);
+            let fb = i32((s.fogcol >> 16u) & 0xFFu);
+            r = (f * r + (255 - f) * fr) >> 8u;
+            g = (f * g + (255 - f) * fg) >> 8u;
+            b = (f * b + (255 - f) * fb) >> 8u;
+        }
         let colclamp = has(s, F_COLCLAMP);
         if (has(s, F_ABE) && (!has(s, F_PABE) || (a & 0x80) != 0)) {
             if (!have_dst) {
-                dst = read_frame(s, fl, k);
+                dst = read_frame(fl, k);
             }
             let cd = vec3<i32>(i32(dst & 0xFFu), i32((dst >> 8u) & 0xFFu), i32((dst >> 16u) & 0xFFu));
             let cs = vec3<i32>(r, g, b);
@@ -928,7 +909,7 @@ fn plot(s: Setup, y: i32, k: u32, at: Attr, fl: Loc, zl: Loc, z_tested: bool) {
         if (!write_alpha) {
             mask = mask | 0xFF000000u;
         }
-        write_frame(s, fl, k, u32(r) | (u32(g) << 8u) | (u32(b) << 16u) | (out_a << 24u), mask);
+        write_frame(fl, k, u32(r) | (u32(g) << 8u) | (u32(b) << 16u) | (out_a << 24u), mask);
     }
     if (write_z && zte) {
         if (z_cache_on) {
@@ -1164,7 +1145,7 @@ fn shade_at(sp: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32, kind: u
             at = Attr(c.x, c.y, c.z, c.w, t.x, t.y, t.z, t.w, wg_prim[sp + 1u]);
         }
     }
-    plot(s, y, k, at, fl, zl, z_tested);
+    plot(s, k, at, fl, zl, z_tested);
 }
 
 @compute @workgroup_size(64)

@@ -20,7 +20,8 @@
     'audioQueuedMs',
     'pauseSequence',
   ]);
-  const indexes = Object.fromEntries(fields.map((name, index) => [name, index]));
+  const indexes = Object.create(null);
+  for (let i = 0; i < fields.length; ++i) indexes[fields[i]] = i;
   const statusBytes = 16 + fields.length * 8;
   let serial = 0;
   const transferTag = Symbol('worker-runtime-transfer');
@@ -49,7 +50,8 @@
   // This counter is independent of the telemetry seqlock. A pagehide handler
   // must see a finished native write even while its DOM event is still queued.
   function markCardSaved(buffer) {
-    return (Atomics.add(new Int32Array(buffer, 0, 4), 2, 1) + 1) >>> 0;
+    const header = publishers.get(buffer)?.header || new Int32Array(buffer, 0, 4);
+    return (Atomics.add(header, 2, 1) + 1) >>> 0;
   }
   function publishStatus(buffer, values) {
     if (values.length !== fields.length) throw new TypeError('Invalid runtime status');
@@ -223,8 +225,8 @@
         return true;
       },
       status(name) {
-        if (!Object.hasOwn(indexes, name)) throw new Error('Unknown runtime status: ' + name);
         const index = indexes[name];
+        if (index === undefined) throw new Error('Unknown runtime status: ' + name);
         if (!header) return 0;
         const sequence = Atomics.load(header, 1);
         if (sequence !== lastSequence && !(sequence & 1)) {
@@ -257,22 +259,23 @@
   function installHost(scope, session, handlers, options = {}) {
     let closed = false;
     const send = scope.postMessage.bind(scope);
-    const post = (value, transfer = []) => {
-      if (!closed) send({ ...value, session }, transfer);
+    const emptyTransfer = [];
+    const post = (value, transfer = emptyTransfer) => {
+      if (!closed) send(value, transfer);
     };
     const handleNotifyError = (error) => {
       if (options.onNotifyError) options.onNotifyError(error);
-      else post({ type: 'event', name: 'notify-error', value: serialized(error) });
+      else post({ type: 'event', session, name: 'notify-error', value: serialized(error) });
     };
     const replySuccess = (id, result) => {
       const transferred = result?.[transferTag];
       post(
-        { type: 'reply', id, result: transferred ? result.value : result },
-        transferred ? result.transfer : []
+        { type: 'reply', session, id, result: transferred ? result.value : result },
+        transferred ? result.transfer : emptyTransfer
       );
     };
     const replyFailure = (id, error) => {
-      post({ type: 'reply', id, error: serialized(error) });
+      post({ type: 'reply', session, id, error: serialized(error) });
     };
     const onMessage = (event) => {
       const message = event.data;
@@ -285,10 +288,11 @@
         return;
       const isRequest = message.type === 'request';
       try {
-        if (!Object.hasOwn(handlers, message.method) || typeof handlers[message.method] !== 'function')
+        const fn = Object.hasOwn(handlers, message.method) ? handlers[message.method] : null;
+        if (typeof fn !== 'function')
           throw new Error('Unknown worker runtime method: ' + message.method);
         const args = message.args;
-        const result = args ? handlers[message.method](...args) : handlers[message.method]();
+        const result = args ? fn.apply(handlers, args) : fn.call(handlers);
         if (result && typeof result.then === 'function') {
           if (isRequest) {
             const id = message.id;
@@ -309,14 +313,14 @@
     };
     scope.addEventListener('message', onMessage);
     return {
-      ready(payload, transfer = []) {
-        post({ ...payload, type: 'ready', version: VERSION }, transfer);
+      ready(payload, transfer = emptyTransfer) {
+        post({ ...payload, type: 'ready', session, version: VERSION }, transfer);
       },
       event(name, value) {
-        post({ type: 'event', name, value });
+        post({ type: 'event', session, name, value });
       },
       fatal(error) {
-        post({ type: 'fatal', error: serialized(error) });
+        post({ type: 'fatal', session, error: serialized(error) });
       },
       close() {
         closed = true;

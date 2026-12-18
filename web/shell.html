@@ -372,7 +372,6 @@
       }
       body.touch #stage {
         touch-action: none;
-        flex: 1;
         width: 100%;
       }
       body.touch .controls {
@@ -518,7 +517,6 @@
       }
       .stick {
         position: relative;
-        box-sizing: border-box;
         width: var(--stick-size);
         height: var(--stick-size);
         border-radius: 50%;
@@ -538,11 +536,6 @@
       }
       body.touch.hide-controls .controls {
         display: none;
-      }
-      body.touch.hide-controls #stage {
-        flex: 1;
-        aspect-ratio: auto;
-        max-height: none;
       }
       #exit-fullscreen {
         display: none;
@@ -583,7 +576,6 @@
       }
       @media (max-width: 720px) {
         #bar {
-          gap: 8px;
           padding: 8px max(12px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom))
             max(12px, env(safe-area-inset-left));
         }
@@ -612,9 +604,6 @@
           right: max(12px, env(safe-area-inset-right));
           bottom: calc(var(--toolbar-height, 60px) + 10px);
         }
-        body.touch #bar button[hidden] {
-          display: none;
-        }
         #bar select {
           padding: 7px 10px;
         }
@@ -634,11 +623,6 @@
         }
       }
       @media (orientation: landscape) {
-        body.touch #stage {
-          flex: 1;
-          aspect-ratio: auto;
-          max-height: none;
-        }
         body.touch .controls {
           position: fixed;
           inset: 0 0 var(--toolbar-height, 40px);
@@ -687,21 +671,14 @@
           flex-shrink: 0;
           width: calc(var(--pad-size) * 0.75);
           height: calc(var(--pad-size) * 0.75);
-          grid-template-columns: repeat(3, 1fr);
-          grid-template-rows: repeat(3, 1fr);
         }
         body.touch .stick {
           flex-shrink: 0;
-          box-sizing: border-box;
           width: var(--pad-size);
           height: var(--pad-size);
         }
         body.touch .shoulders {
           flex-shrink: 0;
-        }
-        body.touch .face {
-          grid-template-columns: repeat(3, var(--face-size));
-          grid-template-rows: repeat(3, var(--face-size));
         }
       }
     </style>
@@ -1261,7 +1238,6 @@ function hitTouchButton(x, y) {
   }
   return 0;
 }
-window.addEventListener('resize', () => { cachedTouchRects = null; });
 window.addEventListener('orientationchange', () => { cachedTouchRects = null; });
 let lastKnobTransform = '';
 function onTouch(e) {
@@ -1677,7 +1653,7 @@ function settlePausedInput() {
 function releaseInput() {
   keys.clear();
   fingers.clear();
-  touchPad = { buttons: 0, x: 0, y: 0, stick: false };
+  touchPad.buttons = 0; touchPad.x = 0; touchPad.y = 0; touchPad.stick = false;
   if (typeof lastKnobTransform !== 'undefined') lastKnobTransform = '';
   knob.style.transform = '';
   touchRoot.querySelectorAll('.on').forEach((el) => el.classList.remove('on'));
@@ -1782,7 +1758,7 @@ function pollPlayer(port, gamepad, own) {
   const strong = motorStrength(rumble >> 8), weak = rumble & 1;
   // A slow or stuck platform haptics call must not accumulate promises while
   // buttons are held. Input continues independently of optional vibration.
-  if (actuator && !player.rumblePending && !player.rumbleUnavailable && (Math.abs(strong - player.strong) > 0.08 || weak !== player.weak || ((strong || weak) && now - player.rumbleAt > 100))) {
+  if (!player.rumblePending && !player.rumbleUnavailable && (Math.abs(strong - player.strong) > 0.08 || weak !== player.weak || ((strong || weak) && now - player.rumbleAt > 100))) {
     player.strong = strong;
     player.weak = weak;
     player.rumbleAt = now;
@@ -1799,9 +1775,7 @@ function pollPlayer(port, gamepad, own) {
 }
 const controllerLabels = [document.getElementById('controller-status'), document.getElementById('controller-options')];
 let controllerStatus = 0;
-function showControllerStatus(pads, unavailable = false) {
-  let count = 0;
-  for (let i = 0; i < pads.length; ++i) if (pads[i]?.connected) ++count;
+function showControllerStatusCount(count, unavailable = false) {
   const state = unavailable ? -1 : Math.min(count, 2);
   if (state === controllerStatus) return;
   controllerStatus = state;
@@ -1812,6 +1786,11 @@ function showControllerStatus(pads, unavailable = false) {
     label.textContent = text;
     label.classList.toggle('connected', state > 0);
   }
+}
+function showControllerStatus(pads, unavailable = false) {
+  let count = 0;
+  for (let i = 0; i < pads.length; ++i) if (pads[i]?.connected) ++count;
+  showControllerStatusCount(count, unavailable);
 }
 // On Linux, Steam can expose an idle Xbox 360 mirror alongside the
 // Bluetooth Xbox pad. Prefer the physical pad even if the mirror came
@@ -1859,36 +1838,32 @@ function pollInput() {
   // this until visible, while the guest remains stopped.
   if (Module.paused) { if (pauseInputPending) settlePausedInput(); return; }
   if (document.hidden || !inputFocused || Module.failed) return;
-  let pads = noGamepads, controllerUnavailable = false, hasConnected = false;
+  let pads = noGamepads, controllerUnavailable = false, connectedCount = 0;
+  let first = null, second = null;
   try {
     pads = connectedPads();
+    const p0 = players[0], p1 = players[1];
     for (let i = 0; i < pads.length; ++i) {
-      if (pads[i]?.connected) { hasConnected = true; break; }
+      const pad = pads[i];
+      if (!pad || !pad.connected) continue;
+      ++connectedCount;
+      if (!first && pad.index === p0.controllerIndex) first = pad;
+      if (!second && pad.index === p1.controllerIndex) second = pad;
     }
-    if (!hasConnected) {
-      players[0].controllerIndex = players[1].controllerIndex = null;
+    if (!connectedCount) {
+      p0.controllerIndex = p1.controllerIndex = null;
     } else {
       // Keep each connected controller on its port when another disconnects.
       // Scan the browser snapshot directly without copying or filtering it.
-      for (let port = 0; port < players.length; ++port) {
-        const player = players[port];
-        let present = false;
-        for (let i = 0; i < pads.length; ++i) {
-          const pad = pads[i];
-          if (pad && pad.connected && pad.index === player.controllerIndex) { present = true; break; }
-        }
-        if (!present) player.controllerIndex = null;
-      }
-      for (let port = 0; port < players.length; ++port) {
-        const player = players[port];
-        if (player.controllerIndex !== null) continue;
+      if (!first) p0.controllerIndex = null;
+      if (!second) p1.controllerIndex = null;
+      if (connectedCount > (first ? 1 : 0) + (second ? 1 : 0)) {
         for (let i = 0; i < pads.length; ++i) {
           const pad = pads[i];
           if (!pad || !pad.connected) continue;
-          let assigned = false;
-          for (let other = 0; other < players.length; ++other)
-            if (players[other].controllerIndex === pad.index) { assigned = true; break; }
-          if (!assigned) { player.controllerIndex = pad.index; break; }
+          if (!first && pad.index !== p1.controllerIndex) { p0.controllerIndex = pad.index; first = pad; }
+          else if (!second && pad.index !== p0.controllerIndex) { p1.controllerIndex = pad.index; second = pad; }
+          if (first && second) break;
         }
       }
     }
@@ -1896,18 +1871,11 @@ function pollInput() {
   catch (error) {
     pads = noGamepads;
     controllerUnavailable = true;
+    first = second = null;
+    connectedCount = 0;
     if (!gamepadErrorShown) { note('The browser blocked controller access. Keyboard and touch controls are available.'); gamepadErrorShown = true; }
   }
-  showControllerStatus(hasConnected ? pads : noGamepads, controllerUnavailable || !navigator.getGamepads);
-  let first = null, second = null;
-  if (hasConnected) {
-    for (let i = 0; i < pads.length; ++i) {
-      const pad = pads[i];
-      if (!pad || !pad.connected) continue;
-      if (!first && pad.index === players[0].controllerIndex) first = pad;
-      if (!second && pad.index === players[1].controllerIndex) second = pad;
-    }
-  }
+  showControllerStatusCount(connectedCount, controllerUnavailable || !navigator.getGamepads);
   pollPlayer(0, first, true);
   pollPlayer(1, second, false);
 }
@@ -2191,13 +2159,13 @@ var Module = {
     }
     // URL options must not enable native diagnostics that write arbitrary files.
     Module.ENV.PS2_SCALE = scale;
-    Module.ENV.PS2_GPU_TIMESTAMPS = params.has('debug') ? '1' : '0';
+    Module.ENV.PS2_GPU_TIMESTAMPS = debugMode ? '1' : '0';
     Module.addRunDependency('disc');
     Promise.all([discSize(), chooseGpu()]).then(([bytes, gpu]) => {
       if (Module.failed) return;
       Module.discSize = bytes;
       Module.gpuInfo = gpu;
-      statusEl.textContent = Module.discSize ? (params.has('debug') ? 'Ready, ' + gpu : 'Ready to play') : 'Game disc unavailable';
+      statusEl.textContent = Module.discSize ? (debugMode ? 'Ready, ' + gpu : 'Ready to play') : 'Game disc unavailable';
     }).catch((error) => {
       Module.discUnavailable = true;
       failPlayer(error.name === 'AbortError' ? 'The game server did not respond. Check your connection and reload.' : error.message, error);
@@ -2279,7 +2247,7 @@ if (missing.length) {
   const update = !navigator.gpu && firefoxLinux
     ? 'Firefox on Linux requires WebGPU. Open about:config, set dom.webgpu.enabled to true, then reload.'
     : 'Update your browser and operating system, and enable hardware graphics acceleration.';
-  help.textContent = 'This browser cannot run this build. ' + update + (params.has('debug') ? ' Missing: ' + missing.join(', ') + '.' : '');
+  help.textContent = 'This browser cannot run this build. ' + update + (debugMode ? ' Missing: ' + missing.join(', ') + '.' : '');
   help.hidden = false;
   document.getElementById('start').textContent = 'Unsupported browser';
   statusEl.textContent = 'Browser update required';

@@ -95,7 +95,6 @@ std::uint32_t hle_stub(const HleFunction &function);
 
 void register_library(const std::string &name, std::uint32_t table);
 void register_hle_library(const std::string &name, std::uint32_t version);
-bool library_exists(const std::string &name);
 
 struct Module {
     int id;
@@ -103,8 +102,6 @@ struct Module {
     std::uint32_t base, size, entry, gp;
 };
 const std::map<int, Module> &modules();
-using HleModuleStart = std::function<void()>;
-void register_hle_module(const std::string &name, HleModuleStart start);
 
 void register_interrupt(unsigned line, std::uint32_t handler, std::uint32_t arg, std::uint32_t mode);
 void release_interrupt(unsigned line);

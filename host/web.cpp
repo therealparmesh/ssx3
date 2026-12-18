@@ -141,7 +141,6 @@ EM_JS(int, ps2web_save_program, (const char *name, const std::uint8_t *code, int
 EM_JS(double, ps2web_disc_size, (), { return Module.discSize || 0; });
 #ifdef PS2_DEVELOPER_TOOLS
 EM_JS(char *, ps2web_state_url, (), { return Module.stateUrl ? stringToNewUTF8(new URL(Module.stateUrl, location.href).href) : 0; });
-#endif
 EM_JS(double, ps2web_url_size, (const char *url), {
     try {
         const xhr = new XMLHttpRequest();
@@ -166,6 +165,7 @@ EM_JS(double, ps2web_url_read, (const char *url, std::uint8_t *out, double size)
         return 0;
     }
 });
+#endif
 EM_JS(char *, ps2web_disc_url, (), { return stringToNewUTF8(new URL(Module.discUrl, location.href).href); });
 EM_JS(void, ps2web_frame_done, (int displayed), {
     if (Module.transferFrame) { if (Module.onFrame) Module.onFrame(!!displayed); return; }
@@ -229,9 +229,8 @@ EM_ASYNC_JS(void, ps2web_wait_shown, (int capacity_only), {
     const controlled_surface = Module.bufferedSurface && frames?.length === 3 &&
         typeof Module._ps2web_audio_rate_stats === 'function' &&
         Number.isFinite(surface_refresh) && surface_refresh > 0 && surface_refresh <= 1000 / 60 + 0.25;
-    if (controlled_surface || capacity_only || (!Module.paused && !Module.failed && !Module.stoppedForReload && copy_capacity) ||
-        (Module.yieldForBufferedFrames && Module.bufferedSurface && !Module.paused &&
-        !Module.failed && !Module.stoppedForReload && Module.surfaceFrames?.length === 3 &&
+    if (controlled_surface || capacity_only || copy_capacity ||
+        (Module.yieldForBufferedFrames && Module.bufferedSurface && Module.surfaceFrames?.length === 3 &&
         Math.abs(Module.surfaceClock.refreshInterval() - 1000 / 60) <= 0.25)) {
         do {
             await new Promise(resolve => { Module.surfaceYield = resolve; });

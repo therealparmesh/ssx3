@@ -244,7 +244,9 @@ constexpr std::uint32_t kDecodedWords = 4u << 20;
 constexpr std::uint32_t kDecodePrims = 64;
 
 Mode g_mode = Mode::off;
+#if !defined(__EMSCRIPTEN__) || defined(PS2_DEVELOPER_TOOLS)
 std::uint64_t g_dispatches[kPipelines] = {}, g_submits = 0;
+#endif
 
 ReadbackCache g_readback_cache;
 WGPUInstance g_instance = nullptr;
@@ -290,6 +292,7 @@ struct Command {
     std::uint32_t param;
 };
 
+#if !defined(__EMSCRIPTEN__) || defined(PS2_DEVELOPER_TOOLS)
 struct CommandInfo {
     std::size_t index;
     std::uint32_t values[8];
@@ -299,6 +302,7 @@ std::FILE *g_profile_out = nullptr;
 std::uint64_t g_profile_from = 0, g_profile_to = 0;
 WGPUQuerySet g_profile_queries = nullptr;
 WGPUBuffer g_profile_resolve = nullptr, g_profile_read = nullptr;
+#endif
 
 std::vector<Command> g_commands;
 std::vector<std::array<std::uint32_t, kParamStride / 4>> g_param_records;
@@ -935,7 +939,7 @@ unsigned add_spans(const std::uint32_t *rec, std::uint16_t primitive) {
 bool reads_own_word(const std::uint32_t *rec, const std::uint32_t *setup) {
     const std::uint32_t fpsm = setup[3], tpsm = setup[14];
     if (primitive_kind(rec) != 1 || (setup[0] & (16u | 16384u)) != 16u || setup[12] != setup[1] || setup[13] != setup[2]) return false;
-    float f[6];
+    float f[4];
     std::memcpy(f, rec + 4, sizeof f);
     const auto uv0 = g_batch.attributes.words[attribute_index(rec, 0) + 1];
     const auto uv1 = g_batch.attributes.words[attribute_index(rec, 1) + 1];
@@ -1130,8 +1134,8 @@ std::uint32_t snapshot_batch(std::uint32_t prims, const Range &fb, const Range &
     return words;
 }
 
+#if !defined(__EMSCRIPTEN__) || defined(PS2_DEVELOPER_TOOLS)
 void note_raster(std::uint32_t prims, std::uint32_t tiles, std::uint32_t entries, std::uint32_t snapshot) {
-    if constexpr (!kDiagnostics) return;
     if (!g_profile_out) return;
     const Batch &b = g_batch;
     const std::uint32_t *first = b.setups.data();
@@ -1142,6 +1146,9 @@ void note_raster(std::uint32_t prims, std::uint32_t tiles, std::uint32_t entries
                               {prims, tiles, entries, snapshot, primitive_kind(b.prims.data()),
                                first[3] | (first[14] << 8) | (first[6] << 16), first[0], textured}});
 }
+#else
+void note_raster(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) {}
+#endif
 
 struct RasterGrid {
     std::uint32_t origin, list, mode, width, height, tiles, entries;
@@ -1517,6 +1524,7 @@ void ensure_capacity() {
     if (changed || !g_group) rebuild_group();
 }
 
+#if !defined(__EMSCRIPTEN__) || defined(PS2_DEVELOPER_TOOLS)
 void profile_submit() {
     constexpr std::uint32_t kMax = 2048;
     if (!g_profile_queries) {
@@ -1579,7 +1587,7 @@ void profile_submit() {
         wgpuBufferUnmap(g_profile_read);
     }
     g_commands.clear();
-    if constexpr (kDiagnostics) g_command_info.clear();
+    g_command_info.clear();
     ++g_serial;
     g_param_records.clear();
     g_arena.clear();
@@ -1587,6 +1595,7 @@ void profile_submit() {
     g_decoded_cache.clear();
     g_clut_loads = 0;
 }
+#endif
 
 // Reuse mapped upload buffers on the selected browser path. Their GPU copies
 // share the compute command buffer; unavailable slots keep normal queue writes.
@@ -1672,13 +1681,15 @@ void submit(WGPUTextureView present_view = nullptr, WGPUBuffer copy_target = nul
         return;
     }
     flush_cache_writes();
-    if (kDiagnostics && g_profile_out && !present_view && g_timestamps && frame_count() >= g_profile_from && frame_count() < g_profile_to) {
+#if !defined(__EMSCRIPTEN__) || defined(PS2_DEVELOPER_TOOLS)
+    if (g_profile_out && !present_view && g_timestamps && frame_count() >= g_profile_from && frame_count() < g_profile_to) {
         profile_submit();
         // Profiling waits for its timestamp readback before the display copy,
         // preserving the diagnostic path's existing submission order.
         if (copy_target) submit_copy(src_buf, copy_target, copy_bytes, copy_offset);
         return;
     }
+#endif
     ensure_capacity();
     WGPUCommandEncoder enc = nullptr;
 #ifdef __EMSCRIPTEN__
@@ -1801,7 +1812,9 @@ void submit(WGPUTextureView present_view = nullptr, WGPUBuffer copy_target = nul
     wgpuDevicePoll(g_device, false, nullptr);
 #endif
     g_commands.clear();
-    if constexpr (kDiagnostics) g_command_info.clear();
+#if !defined(__EMSCRIPTEN__) || defined(PS2_DEVELOPER_TOOLS)
+    g_command_info.clear();
+#endif
     ++g_serial;
     g_param_records.clear();
     g_arena.clear();
@@ -2115,7 +2128,8 @@ bool init(Mode m) {
     if (!g_device) return false;
     g_queue = wgpuDeviceGetQueue(g_device);
 
-    if (const char *spec = kDiagnostics ? std::getenv("PS2_GPU_PROFILE") : nullptr) {
+#if !defined(__EMSCRIPTEN__) || defined(PS2_DEVELOPER_TOOLS)
+    if (const char *spec = std::getenv("PS2_GPU_PROFILE")) {
         char path[512] = {};
         unsigned long long a = 0, z = 0;
         if (std::sscanf(spec, "%llu,%llu,%511s", &a, &z, path) == 3) {
@@ -2124,6 +2138,7 @@ bool init(Mode m) {
             g_profile_to = z;
         }
     }
+#endif
     if (const char *scale = std::getenv("PS2_SCALE"))
         g_scale = std::clamp<std::uint32_t>(static_cast<std::uint32_t>(std::atoi(scale)), 1u, 3u);
     g_scale_bias = 15u / g_scale;
@@ -2401,7 +2416,6 @@ void draw(const State &st, const Vertex *v, int count) {
         b.zte = false;
         b.zwrite = false;
         b.rx0 = -2;
-    b.rx1 = -2;
     }
     b.zte = b.zte || zte;
     b.zwrite = b.zwrite || (zte && !(flags & 32u));
@@ -2623,12 +2637,13 @@ void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, co
 }
 
 void stats() {
-    if constexpr (!kDiagnostics) return;
+#if !defined(__EMSCRIPTEN__) || defined(PS2_DEVELOPER_TOOLS)
     if (g_mode == Mode::off) return;
     std::fprintf(stderr, "[gpu] %llu submits, dispatches:", static_cast<unsigned long long>(g_submits));
     for (int i = 0; i < kPipelines; ++i)
         std::fprintf(stderr, " %s %llu", kEntryPoints[i], static_cast<unsigned long long>(g_dispatches[i]));
     std::fprintf(stderr, "\n");
+#endif
 }
 
 void configure_surface() {
@@ -2874,9 +2889,7 @@ bool restore_device() {
     auto params = std::move(g_param_records);
     auto commands = std::move(g_commands);
     const auto serial = g_serial;
-    const auto decoded = g_decoded_used, loads = g_clut_loads;
-    auto decoded_cache = std::move(g_decoded_cache);
-    g_decoded_cache.clear();
+    const auto loads = g_clut_loads;
     for (const auto &rec : r.records) {
         if (!rec.commands) {
             auto *data = g_cache_copy.get() + rec.offset;
@@ -2897,8 +2910,6 @@ bool restore_device() {
     g_param_records = std::move(params);
     g_commands = std::move(commands);
     g_serial = serial;
-    g_decoded_used = decoded;
-    g_decoded_cache = std::move(decoded_cache);
     g_clut_loads = loads;
     r.log = {};
     r.snapshot.reset();

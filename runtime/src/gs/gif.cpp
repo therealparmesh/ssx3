@@ -158,8 +158,8 @@ template <bool StopAtEop = false> std::uint32_t scan(Path &p, const std::uint8_t
         // one word of this transfer before checking for its boundary.
         if constexpr (StopAtEop)
             if (i && !p.active && p.eop) return i;
-        Reg128 q;
         if (!p.active) {
+            Reg128 q;
             std::memcpy(&q, data + static_cast<std::size_t>(i) * 16, 16);
             p.nloop = static_cast<std::uint32_t>(q.d[0]) & 0x7FFFu;
             p.eop = (q.d[0] >> 15) & 1u;

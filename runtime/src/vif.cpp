@@ -382,7 +382,7 @@ void unpack(int unit, std::uint32_t cmd, const std::uint32_t *data) {
                 }
             }
         }
-        std::uint8_t *q = mem + (addr % wrap) * 16;
+        std::uint8_t *q = mem + (addr & (wrap - 1)) * 16;
         const std::uint32_t mrow = std::min<std::uint32_t>(cycle, 3u);
         for (std::uint32_t j = 0; j < 4; ++j) {
             std::uint32_t m = masked ? (u.mask >> ((mrow * 4 + j) * 2)) & 3u : 0u;

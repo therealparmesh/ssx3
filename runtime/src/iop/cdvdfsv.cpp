@@ -9,7 +9,6 @@
 
 #include <cstdio>
 #include <ctime>
-#include <vector>
 
 namespace ps2::iop::kernel {
 

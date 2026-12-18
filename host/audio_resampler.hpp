@@ -39,29 +39,35 @@ class RateConverter {
         if (!std::isfinite(ratio) || ratio < kMinimumRatio || ratio > kMaximumRatio || (frames && !input)) return false;
         const double step = 1.0 / ratio;
         const auto &tbl = tables();
-        for (std::size_t i = 0; i < frames; ++i) {
+        if (!frames) return true;
+        std::size_t latest = latest_;
+        double ahead = ahead_;
+        std::size_t i = 0;
+        if (!started_) {
+            const float sl_in = input[0] * (1.0f / 32768.0f);
+            const float sr_in = input[1] * (1.0f / 32768.0f);
+            history_l_.fill(sl_in);
+            history_r_.fill(sr_in);
+            started_ = true;
+            i = 1;
+        }
+        for (; i < frames; ++i) {
             const float sl_in = input[i * 2] * (1.0f / 32768.0f);
             const float sr_in = input[i * 2 + 1] * (1.0f / 32768.0f);
-            if (!started_) {
-                history_l_.fill(sl_in);
-                history_r_.fill(sr_in);
-                started_ = true;
-            } else {
-                latest_ = (latest_ + 1) & (kHistory - 1);
-                ahead_ += 1.0;
-            }
+            latest = (latest + 1) & (kHistory - 1);
+            ahead += 1.0;
             // Mirror the planar rings so a complete filter window is contiguous,
             // even when the oldest and newest samples straddle the wrap.
-            history_l_[latest_] = history_l_[latest_ + kHistory] = sl_in;
-            history_r_[latest_] = history_r_[latest_ + kHistory] = sr_in;
-            while (ahead_ >= kLookahead) {
-                const auto distance = static_cast<std::size_t>(std::ceil(ahead_));
-                const double fraction = distance - ahead_;
+            history_l_[latest] = history_l_[latest + kHistory] = sl_in;
+            history_r_[latest] = history_r_[latest + kHistory] = sr_in;
+            while (ahead >= kLookahead) {
+                const auto distance = static_cast<std::size_t>(std::ceil(ahead));
+                const double fraction = distance - ahead;
                 const double phase = fraction * kPhases;
                 const auto index = static_cast<std::size_t>(phase);
                 const float mix = static_cast<float>(phase - index);
                 float left = 0, right = 0;
-                const auto center = (latest_ + kHistory - distance) & (kHistory - 1);
+                const auto center = (latest + kHistory - distance) & (kHistory - 1);
                 const auto base = (center + kHistory - (kLookahead - 1)) & (kHistory - 1);
                 const float *wl = history_l_.data() + base;
                 const float *wr = history_r_.data() + base;
@@ -94,10 +100,10 @@ class RateConverter {
                 }
                 const v128_t acc_l = wasm_f32x4_add(acc_l0, acc_l1);
                 const v128_t acc_r = wasm_f32x4_add(acc_r0, acc_r1);
-                left = (wasm_f32x4_extract_lane(acc_l, 0) + wasm_f32x4_extract_lane(acc_l, 1)) +
-                       (wasm_f32x4_extract_lane(acc_l, 2) + wasm_f32x4_extract_lane(acc_l, 3));
-                right = (wasm_f32x4_extract_lane(acc_r, 0) + wasm_f32x4_extract_lane(acc_r, 1)) +
-                        (wasm_f32x4_extract_lane(acc_r, 2) + wasm_f32x4_extract_lane(acc_r, 3));
+                const v128_t sum_l = wasm_f32x4_add(acc_l, wasm_i32x4_shuffle(acc_l, acc_l, 2, 3, 0, 1));
+                const v128_t sum_r = wasm_f32x4_add(acc_r, wasm_i32x4_shuffle(acc_r, acc_r, 2, 3, 0, 1));
+                left = wasm_f32x4_extract_lane(sum_l, 0) + wasm_f32x4_extract_lane(sum_l, 1);
+                right = wasm_f32x4_extract_lane(sum_r, 0) + wasm_f32x4_extract_lane(sum_r, 1);
 #else
                 if (mix == 0.0f) {
                     for (std::size_t tap = 0; tap < kTaps; ++tap) {
@@ -114,9 +120,11 @@ class RateConverter {
                 }
 #endif
                 emit(left, right);
-                ahead_ -= step;
+                ahead -= step;
             }
         }
+        latest_ = latest;
+        ahead_ = ahead;
         return true;
     }
 

@@ -9,9 +9,7 @@
 
 #include <algorithm>
 #include <cstdio>
-#include <deque>
 #include <map>
-#include <memory>
 #include <queue>
 #include <set>
 #include <stdexcept>
@@ -58,7 +56,6 @@ std::map<std::pair<std::string, std::uint32_t>, std::uint32_t> g_hle_ids;
 std::vector<std::pair<std::uint32_t, std::uint32_t>> g_hle_stubs;
 std::map<std::string, std::uint32_t> g_hle_versions;
 std::map<std::string, std::uint32_t> g_libraries;
-std::map<std::string, HleModuleStart> g_hle_modules;
 std::map<int, Module> g_modules;
 int g_next_module = 1;
 
@@ -502,11 +499,7 @@ void register_library(const std::string &name, std::uint32_t table) {
 
 void register_hle_library(const std::string &name, std::uint32_t version) { g_hle_versions[name] = version; }
 
-bool library_exists(const std::string &name) { return g_libraries.count(name) || g_hle_versions.count(name); }
-
 const std::map<int, Module> &modules() { return g_modules; }
-
-void register_hle_module(const std::string &name, HleModuleStart start) { g_hle_modules[name] = std::move(start); }
 
 void register_interrupt(unsigned line, std::uint32_t handler, std::uint32_t arg, std::uint32_t mode) {
     if (g_trace_modules) std::fprintf(stderr, "[iop] interrupt %u -> 0x%08X (arg 0x%X)\n", line, handler, arg);
@@ -548,7 +541,6 @@ void boot() {
     g_hle_stubs.clear();
     g_hle_versions.clear();
     g_libraries.clear();
-    g_hle_modules.clear();
     g_modules.clear();
     g_threads.clear();
     g_used.clear();
@@ -671,15 +663,6 @@ std::int32_t load_module_buffer(const std::vector<std::uint8_t> &data, const std
                                 std::function<void(int, int)> done) {
     using namespace kernel;
     const std::string name = module_name_of(path);
-    auto hle = g_hle_modules.find(name);
-    if (hle != g_hle_modules.end()) {
-        if (g_trace_modules) std::fprintf(stderr, "[iop] %s handled natively\n", name.c_str());
-        const int id = g_next_module++;
-        g_modules[id] = Module{id, name, 0, 0, 0, 0};
-        if (hle->second) hle->second();
-        if (done) done(id, 0);
-        return id;
-    }
     if (data.size() < 52 || std::memcmp(data.data(),
                                         "\x7f"
                                         "ELF",

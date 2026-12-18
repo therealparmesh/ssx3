@@ -49,6 +49,8 @@ enum Local : std::uint32_t {
     kBi,
     kBk,
     kBkNext,
+    kI,
+    kIFix,
     kVi0,
     kI32Locals = kVi0 + 16,
     kBits = kI32Locals,
@@ -65,6 +67,14 @@ constexpr std::uint32_t kI32Count = kI32Locals - 2;
 constexpr std::uint32_t kVecTemps = kShadow0 - kUv;
 
 constexpr std::uint32_t kOne = 0x3F800000u;
+
+constexpr std::uint32_t fix32(std::uint32_t x) {
+    const std::uint32_t sign = x & 0x80000000u;
+    std::uint32_t mag = x & 0x7FFFFFFFu;
+    if (mag > 0x7F7FFFFFu) mag = 0x7F7FFFFFu;
+    if (mag < 0x00800000u) mag = 0u;
+    return sign | mag;
+}
 
 std::uint32_t vf_off(unsigned reg) { return static_cast<std::uint32_t>(offsetof(Vu0Regs, vf) + reg * 16u); }
 std::uint32_t reg_off(int reg) {
@@ -264,7 +274,6 @@ enum : std::uint32_t {
     kI32x4GtS = 0x3B,
     kI32x4LeS = 0x3D,
     kI32x4GeS = 0x3F,
-    kF32x4Lt = 0x43,
     kF32x4Ge = 0x46,
     kVAnd = 0x4E,
     kVAndnot = 0x4F,
@@ -580,6 +589,7 @@ class Translator {
     unsigned delay_reg_ = 0;
     bool any_status_ = false, any_flags_ = false, any_clip_read_ = false, any_q_write_ = false, needs_t_ = false;
     bool acc_written_ = false;
+    bool i_written_ = false, i_read_ = false, i_read_norm_ = false;
     std::uint32_t acc_local_ = 0;
 
     std::uint32_t word(std::uint32_t at) const {
@@ -822,6 +832,13 @@ class Translator {
         c_.vstore(reg_off(kAcc));
     }
 
+    void write_back_i() {
+        if (!i_written_) return;
+        c_.get(kR);
+        c_.get(kI);
+        c_.store(kOffI);
+    }
+
     template <typename F> void qword(F index) {
         c_.get(kMem);
         index();
@@ -910,13 +927,17 @@ class Translator {
         bits(12);
         c_.simd(kVAnd);
         c_.simd(kVOr);
-        c_.tee(kV1);
+        c_.set(kV1);
+        bool first = true;
         for (std::uint8_t l = 0; l < 4; ++l) {
-            if (l) c_.get(kV1);
+            if (!lane(d, l)) continue;
+            c_.get(kV1);
             c_.simd(kVExtract);
             c_.byte(l);
-            if (l) c_.op(kOpOr);
+            if (!first) c_.op(kOpOr);
+            first = false;
         }
+        if (first) c_.i32c(0);
         c_.set(kMacv);
         c_.get(kR);
         c_.get(kMacv);
@@ -1223,30 +1244,7 @@ void Translator::ftoi(const Up &u) {
         c_.vsplatc((127u + static_cast<std::uint32_t>(u.frac)) << 23);
         c_.simd(kF32x4Mul);
     }
-    c_.tee(kV2);
-    c_.vsplatc(0x4F000000u);
-    c_.simd(kF32x4Ge);
-    c_.tee(kV3);
-    c_.get(kV2);
-    c_.vsplatc(0xCF000000u);
-    c_.simd(kF32x4Lt);
-    c_.tee(kV4);
-    c_.simd(kVOr);
-    c_.set(kV5);
-    c_.get(kV2);
-    c_.get(kV5);
-    c_.simd(kVAndnot);
     c_.simd(kI32x4TruncF32x4S);
-    c_.get(kV5);
-    c_.simd(kVAndnot);
-    c_.get(kV3);
-    c_.vsplatc(0x7FFFFFFFu);
-    c_.simd(kVAnd);
-    c_.simd(kVOr);
-    c_.get(kV4);
-    c_.vsplatc(0x80000000u);
-    c_.simd(kVAnd);
-    c_.simd(kVOr);
     c_.set(kUv);
 }
 
@@ -1307,10 +1305,8 @@ void Translator::upper_pre(const Up &u, bool flags_live) {
             vfix();
             break;
         default:
-            c_.get(kR);
-            c_.load(kOffI);
+            c_.get(kIFix);
             c_.simd(kVSplat);
-            vfix();
             break;
         }
         switch (u.kind) {
@@ -1370,8 +1366,7 @@ void Translator::upper_pre(const Up &u, bool flags_live) {
         c_.simd(kVSplat);
         break;
     default:
-        c_.get(kR);
-        c_.load(kOffI);
+        c_.get(kI);
         c_.simd(kVSplat);
         break;
     }
@@ -1635,14 +1630,20 @@ bool Translator::lower(std::uint32_t w, std::uint32_t pc) {
             break;
         case 0x3F:
             qword([&] { vi(is); });
-            c_.set(kTmp);
-            vi(it);
-            c_.set(kTmp2);
-            for (unsigned l = 0; l < 4; ++l) {
-                if (!lane(dest, static_cast<int>(l))) continue;
-                c_.get(kTmp);
-                c_.get(kTmp2);
-                c_.store(l * 4u);
+            if (dest == 0xF) {
+                vi(it);
+                c_.simd(kVSplat);
+                c_.vstore(0);
+            } else {
+                c_.set(kTmp);
+                vi(it);
+                c_.set(kTmp2);
+                for (unsigned l = 0; l < 4; ++l) {
+                    if (!lane(dest, static_cast<int>(l))) continue;
+                    c_.get(kTmp);
+                    c_.get(kTmp2);
+                    c_.store(l * 4u);
+                }
             }
             break;
         case 0x40:
@@ -1759,19 +1760,34 @@ bool Translator::lower(std::uint32_t w, std::uint32_t pc) {
         fl();
         c_.call(kClip);
     };
-    const auto offset = [&](unsigned reg) {
-        vi(reg);
-        c_.i32c(static_cast<std::uint32_t>(imm11));
-        c_.op(kOpAdd);
+    const auto offset_qword = [&](unsigned reg) {
+        if (!reg) {
+            c_.get(kMem);
+            const std::uint32_t off = (static_cast<std::uint32_t>(imm11) & 1023u) << 4;
+            if (off) {
+                c_.i32c(off);
+                c_.op(kOpAdd);
+            }
+            return;
+        }
+        qword([&] {
+            vi(reg);
+            if (imm11) {
+                c_.i32c(static_cast<std::uint32_t>(imm11));
+                c_.op(kOpAdd);
+            }
+        });
     };
     switch (w >> 25) {
     case 0x00:
-        qword([&] { offset(is); });
-        c_.set(kTmp);
-        if (ft) lanes_copy(dest, ft);
+        if (ft) {
+            offset_qword(is);
+            c_.set(kTmp);
+            lanes_copy(dest, ft);
+        }
         break;
     case 0x01:
-        qword([&] { offset(it); });
+        offset_qword(it);
         c_.set(kTmp);
         lanes_store(dest, fs);
         break;
@@ -1779,22 +1795,28 @@ bool Translator::lower(std::uint32_t w, std::uint32_t pc) {
         for (unsigned l = 0; l < 4; ++l)
             if (lane(dest, static_cast<int>(l))) {
                 set_vi(it, [&] {
-                    qword([&] { offset(is); });
+                    offset_qword(is);
                     c_.load16(l * 4u);
                 });
                 break;
             }
         break;
     case 0x05:
-        qword([&] { offset(is); });
-        c_.set(kTmp);
-        vi(it);
-        c_.set(kTmp2);
-        for (unsigned l = 0; l < 4; ++l) {
-            if (!lane(dest, static_cast<int>(l))) continue;
-            c_.get(kTmp);
-            c_.get(kTmp2);
-            c_.store(l * 4u);
+        offset_qword(is);
+        if (dest == 0xF) {
+            vi(it);
+            c_.simd(kVSplat);
+            c_.vstore(0);
+        } else {
+            c_.set(kTmp);
+            vi(it);
+            c_.set(kTmp2);
+            for (unsigned l = 0; l < 4; ++l) {
+                if (!lane(dest, static_cast<int>(l))) continue;
+                c_.get(kTmp);
+                c_.get(kTmp2);
+                c_.store(l * 4u);
+            }
         }
         break;
     case 0x08:
@@ -1999,9 +2021,12 @@ void Translator::instruction(std::uint32_t pc, std::uint32_t following) {
     delay_mode_ = delay == delay_.end() ? 0 : delay->second;
     delay_reg_ = delay_mode_ == 1 ? vi_def_[(pc - 8u) & kMask] : 0;
     if (hi & 0x80000000u) {
-        c_.get(kR);
         c_.i32c(lo);
-        c_.store(kOffI);
+        c_.set(kI);
+        if (i_read_norm_) {
+            c_.i32c(fix32(lo));
+            c_.set(kIFix);
+        }
     } else if (!li.supported || !lower(lo, pc)) {
         leave(pc);
     }
@@ -2155,6 +2180,19 @@ void Translator::prologue() {
         c_.vload(reg_off(kAcc));
         c_.set(acc_local_);
     }
+    if (i_written_ || i_read_) {
+        c_.get(kR);
+        c_.load(kOffI);
+        c_.set(kI);
+        if (i_read_norm_) {
+            c_.get(kI);
+            c_.simd(kVSplat);
+            vfix();
+            c_.simd(kVExtract);
+            c_.byte(0);
+            c_.set(kIFix);
+        }
+    }
     const std::uint64_t live = shadow_in_[entry_ >> 3];
     for (const auto &[reg, local] : shadow_) {
         if (!((live >> reg) & 1u)) continue;
@@ -2233,9 +2271,16 @@ bool Translator::run(std::vector<std::uint8_t> &out) {
     std::set<int> shadowed;
     for (std::uint32_t pc : pcs_) {
         const std::uint32_t hi = word(pc + 4);
+        if (hi & 0x80000000u) i_written_ = true;
         for (int reg : shadow_reads(hi)) shadowed.insert(reg);
         const Up u = decode_upper(hi);
-        if (active(u, true) && u.target == kAcc) acc_written_ = true;
+        if (active(u, true)) {
+            if (u.target == kAcc) acc_written_ = true;
+            if (u.src == I) {
+                i_read_ = true;
+                if (arithmetic(u.kind)) i_read_norm_ = true;
+            }
+        }
     }
     std::uint32_t next_local = kShadow0;
     for (int reg : shadowed) shadow_[reg] = next_local++;
@@ -2296,6 +2341,7 @@ bool Translator::run(std::vector<std::uint8_t> &out) {
     c_.byte(0x0B);
     write_back_vi();
     write_back_acc();
+    write_back_i();
     c_.get(kR);
     c_.get(kExit);
     c_.tail(kInterpret);
@@ -2303,6 +2349,7 @@ bool Translator::run(std::vector<std::uint8_t> &out) {
     c_.byte(0x0B);
     write_back_vi();
     write_back_acc();
+    write_back_i();
     if (any_q_write_) flush_q();
     c_.get(kR);
     c_.get(kExit);

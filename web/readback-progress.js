@@ -11,7 +11,8 @@
     const owners = new WeakMap(),
       queues = new WeakMap();
     const timers = new Set(),
-      empty = Object.freeze([]);
+      empty = Object.freeze([]),
+      dynamicFirstPoll = typeof firstPollMs === 'function';
     let stopped = false;
     function create() {
       const result = createBuffer.apply(this, arguments);
@@ -63,7 +64,7 @@
       // Give larger command batches time to complete before the first
       // progress submission. Outstanding reads share the original deadline.
       if (state.timer === null)
-        schedule(queue, state, typeof firstPollMs === 'function' ? firstPollMs() : firstPollMs);
+        schedule(queue, state, dynamicFirstPoll ? firstPollMs() : firstPollMs);
       return result.finally(state.onDone);
     }
     function close() {

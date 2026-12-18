@@ -54,16 +54,10 @@ if (self.name !== 'em-pthread')
         values[5] = s[5];
         values[6] = s[6];
         values[7] = s[7];
-        if (clearPadsOnPause && values[7]) {
-          for (let port = 0; port < 2; ++port) Module._ps2web_pad(port, 0, 128, 128, 128, 128);
-          clearPadsOnPause = false;
-        }
         values[8] = s[8];
         values[9] = s[9];
         values[10] = s[10];
-        values[11] = shown;
         values[12] = s[11];
-        values[13] = pauseSequence;
       } else {
         values[0] = Module._ps2web_frames();
         values[1] = Module._ps2web_primitives();
@@ -73,20 +67,20 @@ if (self.name !== 'em-pthread')
         values[5] = Module._ps2web_idle_ms(2);
         values[6] = Module._ps2web_vu_interpreted();
         values[7] = Module._ps2web_pause_ready();
-        // The page may stop polling when hidden. Clear both pads only after
-        // the guest stops, before publishing the acknowledgement. Do it once
-        // so a held controller restored just before resume stays held.
-        if (clearPadsOnPause && values[7]) {
-          for (let port = 0; port < 2; ++port) Module._ps2web_pad(port, 0, 128, 128, 128, 128);
-          clearPadsOnPause = false;
-        }
         values[8] = Module._ps2web_card_pending();
         values[9] = Module._ps2web_rumble(0);
         values[10] = Module._ps2web_rumble(1);
-        values[11] = shown;
         values[12] = Module._ps2web_audio_queued_ms();
-        values[13] = pauseSequence;
       }
+      // The page may stop polling when hidden. Clear both pads only after
+      // the guest stops, before publishing the acknowledgement. Do it once
+      // so a held controller restored just before resume stays held.
+      if (clearPadsOnPause && values[7]) {
+        for (let port = 0; port < 2; ++port) Module._ps2web_pad(port, 0, 128, 128, 128, 128);
+        clearPadsOnPause = false;
+      }
+      values[11] = shown;
+      values[13] = pauseSequence;
       core.publishStatus(status, values);
     }
     function safeCard() {
@@ -288,7 +282,6 @@ if (self.name !== 'em-pthread')
           publishedSincePoll = true;
         }
       },
-      onFrame() {},
       preRun: [
         () => {
           // Amortize GPU process traffic across more commands.
@@ -350,14 +343,25 @@ if (self.name !== 'em-pthread')
       let cachedFrameView = null,
         cachedFrameBuffer = null,
         cachedFramePointer = -1,
-        cachedFrameSize = -1;
+        cachedFrameSize = -1,
+        cachedBorrowedBuffer = null;
+      const cachedBorrowedViews = new Map();
       Module.transferFrame = (pointer, width, height, wide) => {
         if (!Module.paused && !Module.failed && !Module.stoppedForReload) {
           const size = width * height * 4;
           const buffer = wasmMemory.buffer;
           let view;
           if (Module.borrowFrames) {
-            view = new Uint8Array(buffer, pointer, size);
+            if (cachedBorrowedBuffer !== buffer) {
+              cachedBorrowedBuffer = buffer;
+              cachedBorrowedViews.clear();
+            }
+            view = cachedBorrowedViews.get(pointer);
+            if (!view || view.byteLength !== size) {
+              if (cachedBorrowedViews.size >= 8) cachedBorrowedViews.clear();
+              view = new Uint8Array(buffer, pointer, size);
+              cachedBorrowedViews.set(pointer, view);
+            }
           } else {
             if (cachedFrameBuffer !== buffer || cachedFramePointer !== pointer || cachedFrameSize !== size) {
               cachedFrameBuffer = buffer;

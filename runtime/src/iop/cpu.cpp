@@ -55,12 +55,6 @@ void bad(Cpu &c, std::uint32_t pc, std::uint32_t w) {
 
 } // namespace
 
-std::uint32_t fetch(std::uint32_t pc) {
-    const std::uint32_t p = phys(pc);
-    if (p < 0x00800000u) return ram32(p);
-    return kernel::fetch_special(pc);
-}
-
 void execute(Cpu &c, std::int64_t &budget) {
 #if !defined(__EMSCRIPTEN__) || defined(PS2_DEVELOPER_TOOLS)
     static const bool probing = load_probes();

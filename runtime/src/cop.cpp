@@ -1,6 +1,5 @@
 #include "hw.hpp"
 #include "ps2/generated.hpp"
-#include "ps2/system.hpp"
 
 #include <cstdio>
 

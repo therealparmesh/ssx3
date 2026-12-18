@@ -70,7 +70,9 @@ bool trace_display() {
     return false;
 }
 [[maybe_unused]] std::uint64_t g_writes[128];
+#ifdef PS2_GPU
 std::vector<std::uint32_t> g_gpu_frame;
+#endif
 bool g_odd_field = false;
 
 struct Transfer {
@@ -679,12 +681,15 @@ void write_textured_vertices(const std::uint8_t *data, std::uint32_t count) {
     const std::uint32_t prim = static_cast<std::uint32_t>(s.prim) & 7u;
     const int needed = prim == 0 ? 1 : (prim == 1 || prim == 2 || prim == 6) ? 2 : prim == 7 ? 1 : 3;
     const std::uint8_t *const end = data + static_cast<std::size_t>(count) * 48;
+    std::uint32_t last_q = 0, last_rgba = 0;
     for (; data < end; data += 48) {
         std::uint32_t q, colour[4], xyzf[4];
         std::memcpy(&q, data + 8, 4);
         std::memcpy(colour, data + 16, 16);
         std::memcpy(xyzf, data + 32, 16);
         const std::uint32_t rgba = (colour[0] & 255u) | ((colour[1] & 255u) << 8) | ((colour[2] & 255u) << 16) | (colour[3] << 24);
+        last_q = q;
+        last_rgba = rgba;
         if (s.count >= 3) s.count = 2;
         Vertex &v = s.queue[s.count++];
         v.x = xyzf[0] & 65535u;
@@ -722,13 +727,7 @@ void write_textured_vertices(const std::uint8_t *data, std::uint32_t count) {
         default: s.count = 0; break;
         }
     }
-    const std::uint8_t *const last = end - 48;
-    std::uint32_t last_q, last_colour[4];
-    std::memcpy(&s.st, last, 8);
-    std::memcpy(&last_q, last + 8, 4);
-    std::memcpy(last_colour, last + 16, 16);
-    const std::uint32_t last_rgba =
-        (last_colour[0] & 255u) | ((last_colour[1] & 255u) << 8) | ((last_colour[2] & 255u) << 16) | (last_colour[3] << 24);
+    std::memcpy(&s.st, end - 48, 8);
     std::memcpy(&s.q, &last_q, 4);
     s.rgbaq = last_rgba | (static_cast<std::uint64_t>(last_q) << 32);
 }
@@ -1274,7 +1273,8 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
 
 std::uint64_t primitives_drawn() { return g_primitives; }
 
-void dump_region(const char *spec) {
+#if !defined(__EMSCRIPTEN__) || defined(PS2_DEVELOPER_TOOLS)
+static void dump_region(const char *spec) {
 #ifdef PS2_GPU
     if (gpu_on() && !cpu_raster()) gpu::download(g_memory);
 #endif
@@ -1293,10 +1293,12 @@ void dump_region(const char *spec) {
         }
     std::fclose(f);
 }
+#endif
 
 void stats() {
-    if constexpr (kDiagnostics)
-        if (const char *spec = std::getenv("PS2_DUMP_VRAM")) dump_region(spec);
+#if !defined(__EMSCRIPTEN__) || defined(PS2_DEVELOPER_TOOLS)
+    if (const char *spec = std::getenv("PS2_DUMP_VRAM")) dump_region(spec);
+#endif
 #ifdef PS2_GPU
     gpu::stats();
 #endif

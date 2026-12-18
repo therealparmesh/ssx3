@@ -5,11 +5,9 @@
 
 #include "ps2/state.hpp"
 
-#include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <ctime>
-#include <map>
-#include <memory>
 
 namespace ps2::iop {
 
@@ -46,7 +44,14 @@ void finish_read() {
 
 std::uint64_t read_cycles(std::uint32_t sectors) { return usec_to_cycles(400) + static_cast<std::uint64_t>(sectors) * usec_to_cycles(250); }
 
-bool start_read(std::uint32_t lsn, std::uint32_t sectors, std::uint32_t buffer, std::uint32_t mode, bool ee_memory);
+bool start_read(std::uint32_t lsn, std::uint32_t sectors, std::uint32_t buffer) {
+    if (g_cd.busy) return false;
+    g_cd.busy = true;
+    g_cd.error = 0;
+    disc::ready(lsn, sectors);
+    schedule(now() + read_cycles(sectors), Job{kJobCdRead, lsn, sectors, buffer});
+    return true;
+}
 
 } // namespace
 
@@ -58,19 +63,6 @@ std::vector<std::uint8_t> read_disc_file(const std::string &path) {
     data.resize(entry->size);
     return data;
 }
-
-namespace {
-
-bool start_read(std::uint32_t lsn, std::uint32_t sectors, std::uint32_t buffer, std::uint32_t, bool) {
-    if (g_cd.busy) return false;
-    g_cd.busy = true;
-    g_cd.error = 0;
-    disc::ready(lsn, sectors);
-    schedule(now() + read_cycles(sectors), Job{kJobCdRead, lsn, sectors, buffer});
-    return true;
-}
-
-} // namespace
 
 void install_cdvd() {
     g_cd = CdState{};
@@ -87,7 +79,7 @@ void install_cdvd() {
     def("cdvdman", 5, "sceCdStandby", [](Cpu &c) { c.r[2] = 1; });
     def("cdvdman", 6, "sceCdRead", [](Cpu &c) {
         if (g_trace_hle) std::fprintf(stderr, "[cdvd] read lsn %u count %u to 0x%08X\n", arg(c, 0), arg(c, 1), arg(c, 2));
-        c.r[2] = start_read(arg(c, 0), arg(c, 1), arg(c, 2), arg(c, 3), false) ? 1u : 0u;
+        c.r[2] = start_read(arg(c, 0), arg(c, 1), arg(c, 2)) ? 1u : 0u;
     });
     def("cdvdman", 7, "sceCdSeek", [](Cpu &c) { c.r[2] = 1; });
     def("cdvdman", 8, "sceCdGetError", [](Cpu &c) { c.r[2] = g_cd.error; });
@@ -168,8 +160,6 @@ void install_cdvd() {
         c.r[2] = 1;
     });
 }
-
-bool cd_busy() { return g_cd.busy; }
 
 } // namespace kernel
 

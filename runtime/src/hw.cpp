@@ -16,7 +16,9 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#if !defined(__EMSCRIPTEN__) || defined(PS2_DEVELOPER_TOOLS)
 #include <set>
+#endif
 
 namespace ps2::hw {
 
@@ -36,7 +38,7 @@ std::set<std::uint32_t> g_reported;
 #endif
 std::uint32_t g_crt[3] = {};
 
-void report(const char *what, std::uint32_t a, std::uint64_t v) {
+void report([[maybe_unused]] const char *what, [[maybe_unused]] std::uint32_t a, [[maybe_unused]] std::uint64_t v) {
     // Keep porting traces and their per-address allocations out of browser play.
 #if !defined(__EMSCRIPTEN__) || defined(PS2_DEVELOPER_TOOLS)
     if (g_options.trace_io || g_reported.insert(a).second)

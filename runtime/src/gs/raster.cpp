@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 
 namespace ps2::gs::raster {
 
@@ -121,7 +120,7 @@ void write_frame(const Setup &s, int x, int y, std::uint32_t c, std::uint32_t ma
         const auto pack = [](std::uint32_t v) {
             return ((v >> 3) & 0x1Fu) | (((v >> 11) & 0x1Fu) << 5) | (((v >> 19) & 0x1Fu) << 10) | ((v & 0x80000000u) ? 0x8000u : 0u);
         };
-        const std::uint32_t m16 = pack(mask) | ((mask & 0x80000000u) ? 0x8000u : 0u);
+        const std::uint32_t m16 = pack(mask);
         write_pixel(s.fpsm, s.fbp, s.fbw, static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y), (pack(c) & ~m16) | (old & m16));
         break;
     }
@@ -242,7 +241,7 @@ void plot(const Setup &s, int x, int y, const Attr &at) {
     if (s.date) {
         dst = read_frame(s, x, y);
         have_dst = true;
-        const bool bit = (s.fpsm == PSMCT16 || s.fpsm == PSMCT16S) ? (dst & 0x80000000u) != 0 : (dst & 0x80000000u) != 0;
+        const bool bit = (dst & 0x80000000u) != 0;
         if (bit != s.datm) return;
     }
 
@@ -291,11 +290,7 @@ void plot(const Setup &s, int x, int y, const Attr &at) {
                     mask);
     }
     if (write_z && s.zte) {
-        if (s.zpsm == PSMZ24) {
-            write_pixel(PSMZ24, s.zbp, s.fbw, static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y), z);
-        } else {
-            write_pixel(s.zpsm, s.zbp, s.fbw, static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y), z);
-        }
+        write_pixel(s.zpsm, s.zbp, s.fbw, static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y), z);
     }
 }
 

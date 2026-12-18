@@ -91,7 +91,8 @@ addToLibrary({
         ticksSincePresented = 0;
       },
       reset: function () {
-        next = lastRefresh = refreshPeriod = sampleTime = sampleTicks = ticksSincePresented = 0;
+        next = lastRefresh = refreshPeriod = sampleTime = sampleTicks = sampleCount = ticksSincePresented = 0;
+        minSampleTicks = 999;
         haveAverage = false;
       },
     };

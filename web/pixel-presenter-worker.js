@@ -17,7 +17,7 @@ importScripts('./frame-clock.js');
     primeFrames = 2;
   let transport = scope;
   const send = (message) => transport.postMessage(message);
-  let device, context, pipeline, sampler, texture, bundle, canvas, state, buffers, clock;
+  let device, context, pipeline, sampler, texture, canvas, state, buffers, clock;
   let uploadBuffer, uploadDestination, uploadLayout, uploadSize, uploadSource;
   // Snapshot shared pixels between refreshes while keeping the slot pinned
   // until draw. Direct texture writes also avoid a staging buffer and copy.
@@ -105,12 +105,15 @@ importScripts('./frame-clock.js');
       // such a publication cannot overtake its older image.
       let older = false;
       for (let slot = 0; slot < COUNT; ++slot) {
+        if (slot === id) continue;
         const other = slot * WORDS;
         if (
           Atomics.load(state, other) === READY &&
           (state[other + 7] >>> 0) * 0x100000000 + (state[other + 6] >>> 0) < order
-        )
+        ) {
           older = true;
+          break;
+        }
       }
       if (older) {
         Atomics.store(state, offset, READY);
@@ -287,7 +290,7 @@ importScripts('./frame-clock.js');
     missedStamp = coveredUntil = nextStamp = 0;
     clock.reset();
     context.unconfigure();
-    uploadBuffer = uploadSource = uploadDestination = texture = bundle = bundles[0] = undefined;
+    uploadBuffer = uploadSource = uploadDestination = texture = bundles[0] = undefined;
     textureWidth = textureHeight = 0;
     recoveryTimeout = setTimeout(() => failure(new Error('Graphics recovery timed out.')), 5000);
     try {
@@ -722,20 +725,16 @@ importScripts('./frame-clock.js');
       encoder.setPipeline(pipeline);
       encoder.setBindGroup(0, group);
       encoder.draw(3);
-      bundle = encoder.finish();
-      bundles[0] = bundle;
+      bundles[0] = encoder.finish();
     }
     const bytes = textureWidth * textureHeight * 4;
-    if (
-      !uploadViews[frame.id] ||
-      uploadViews[frame.id].byteLength !== bytes ||
-      uploadViews[frame.id].byteOffset !== frame.start
-    )
-      uploadViews[frame.id] = buffers[frame.id].subarray(frame.start, frame.start + bytes);
+    let view = uploadViews[frame.id];
+    if (!view || view.byteLength !== bytes || view.byteOffset !== frame.start)
+      view = uploadViews[frame.id] = buffers[frame.id].subarray(frame.start, frame.start + bytes);
     // Both upload calls snapshot the pinned shared pixels before returning.
     // Queue ordering lets the same upload buffer serve the following frame.
-    if (uploadBuffer) device.queue.writeBuffer(uploadBuffer, 0, uploadViews[frame.id], 0, bytes);
-    else device.queue.writeTexture(uploadDestination, uploadViews[frame.id], uploadLayout, uploadSize);
+    if (uploadBuffer) device.queue.writeBuffer(uploadBuffer, 0, view, 0, bytes);
+    else device.queue.writeTexture(uploadDestination, view, uploadLayout, uploadSize);
   }
   function draw(frame) {
     const encoder = device.createCommandEncoder();
@@ -749,10 +748,12 @@ importScripts('./frame-clock.js');
     }
     const across = frame.wide ? 16 : 4,
       down = frame.wide ? 9 : 3;
-    const scale = Math.min(canvas.width / across, canvas.height / down),
+    const cw = canvas.width,
+      ch = canvas.height;
+    const scale = Math.min(cw / across, ch / down),
       width = scale * across,
       height = scale * down;
-    pass.setViewport((canvas.width - width) / 2, (canvas.height - height) / 2, width, height, 0, 1);
+    pass.setViewport((cw - width) / 2, (ch - height) / 2, width, height, 0, 1);
     pass.executeBundles(bundles);
     pass.end();
     commands[0] = encoder.finish();
