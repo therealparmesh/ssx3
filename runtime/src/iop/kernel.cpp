@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <queue>
 #include <set>
@@ -749,9 +750,23 @@ namespace ps2::iop::kernel {
 
 void state(ps2::state::Stream &s) {
     s.tag("iopkern");
-    if (s.saving() && g_nesting) throw std::runtime_error("the IOP is inside a guest call");
+    if (s.saving() && g_nesting) {
+#ifdef __cpp_exceptions
+        throw std::runtime_error("the IOP is inside a guest call");
+#else
+        std::fprintf(stderr, "[state] the IOP is inside a guest call\n");
+        std::abort();
+#endif
+    }
     s.map(g_threads, [&s](Thread &t) {
-        if (s.saving() && t.on_exit) throw std::runtime_error("an IOP module is still starting");
+        if (s.saving() && t.on_exit) {
+#ifdef __cpp_exceptions
+            throw std::runtime_error("an IOP module is still starting");
+#else
+            std::fprintf(stderr, "[state] an IOP module is still starting\n");
+            std::abort();
+#endif
+        }
         s.pod(t.id);
         s.pod(t.status);
         s.pod(t.priority);
@@ -792,7 +807,14 @@ void state(ps2::state::Stream &s) {
         auto spu = g_spu_events;
         for (; !spu.empty(); spu.pop()) pending.push(spu.top());
         for (; !pending.empty(); pending.pop()) {
-            if (!pending.top().job.kind) throw std::runtime_error("an IOP event cannot be saved");
+            if (!pending.top().job.kind) {
+#ifdef __cpp_exceptions
+                throw std::runtime_error("an IOP event cannot be saved");
+#else
+                std::fprintf(stderr, "[state] an IOP event cannot be saved\n");
+                std::abort();
+#endif
+            }
             events.push_back(pending.top());
         }
     }

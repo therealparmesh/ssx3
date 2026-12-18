@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <stdexcept>
@@ -962,7 +963,14 @@ void state(ps2::state::Stream &s) {
         for (auto &[id, server] : servers) {
             if (!server.hle) continue;
             const auto it = g_servers.find(id);
-            if (it == g_servers.end() || !it->second.hle) throw std::runtime_error("an HLE RPC server is missing");
+            if (it == g_servers.end() || !it->second.hle) {
+#ifdef __cpp_exceptions
+                throw std::runtime_error("an HLE RPC server is missing");
+#else
+                std::fprintf(stderr, "[state] an HLE RPC server is missing\n");
+                std::abort();
+#endif
+            }
             server.invoke = it->second.invoke;
         }
         g_servers = std::move(servers);

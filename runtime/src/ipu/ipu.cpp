@@ -28,8 +28,7 @@ constexpr bool kDiagnostics = true;
 
 using namespace tables;
 
-struct NeedData {};
-struct BadCode {};
+enum class IpuStatus : std::uint8_t { Ok, NeedData, BadCode };
 
 constexpr std::uint32_t kEcd = 0x4000u, kScd = 0x8000u, kReset = 0x40000000u;
 constexpr std::size_t kFifoBytes = 128;
@@ -160,20 +159,23 @@ std::size_t available() { return in_size() * 8 > g_bit ? in_size() * 8 - g_bit :
 
 std::uint32_t bits_at(std::size_t bit, unsigned n) { return detail::read_bits(in_data(), in_size(), bit, n); }
 
-std::uint32_t peek(unsigned n) {
-    if (!have(n)) throw NeedData{};
-    return bits_at(g_bit, n);
+IpuStatus peek(unsigned n, std::uint32_t &out) {
+    if (!have(n)) return IpuStatus::NeedData;
+    out = bits_at(g_bit, n);
+    return IpuStatus::Ok;
 }
 
-std::uint32_t get(unsigned n) {
-    const std::uint32_t v = peek(n);
+IpuStatus get(unsigned n, std::uint32_t &out) {
+    if (!have(n)) return IpuStatus::NeedData;
+    out = bits_at(g_bit, n);
     g_bit += n;
-    return v;
+    return IpuStatus::Ok;
 }
 
-void skip(unsigned n) {
-    if (!have(n)) throw NeedData{};
+IpuStatus skip(unsigned n) {
+    if (!have(n)) return IpuStatus::NeedData;
     g_bit += n;
+    return IpuStatus::Ok;
 }
 
 std::uint32_t peek_soft(unsigned n, std::size_t &avail) {
@@ -182,16 +184,14 @@ std::uint32_t peek_soft(unsigned n, std::size_t &avail) {
     return bits_at(g_bit, n);
 }
 
-std::uint32_t decode(const Lookup &l) {
+IpuStatus decode(const Lookup &l, std::uint32_t &out) {
     std::size_t avail;
     const Entry &e = l.entries[peek_soft(l.bits, avail)];
-    if (!e.length) {
-        if (avail < l.bits) throw NeedData{};
-        throw BadCode{};
-    }
-    if (e.length > avail) throw NeedData{};
+    if (!e.length) return avail < l.bits ? IpuStatus::NeedData : IpuStatus::BadCode;
+    if (e.length > avail) return IpuStatus::NeedData;
     g_bit += e.length;
-    return e.value;
+    out = e.value;
+    return IpuStatus::Ok;
 }
 
 std::uint32_t peek_now() {
@@ -225,23 +225,32 @@ bool nonlinear_q() { return g_ctrl & 0x400000u; }
 bool mpeg1() { return g_ctrl & 0x800000u; }
 unsigned picture_type() { return (g_ctrl >> 24) & 7u; }
 
-int read_dc_diff(int channel) {
-    const unsigned size = decode(channel ? tables().dc_chroma : tables().dc_luma) & 0xFFFFu;
-    if (!size) return 0;
-    const int v = static_cast<int>(get(size));
-    return v < (1 << (size - 1)) ? v + 1 - (1 << size) : v;
+IpuStatus read_dc_diff(int channel, int &diff) {
+    std::uint32_t code = 0;
+    if (const IpuStatus st = decode(channel ? tables().dc_chroma : tables().dc_luma, code); st != IpuStatus::Ok) return st;
+    const unsigned size = code & 0xFFFFu;
+    if (!size) {
+        diff = 0;
+        return IpuStatus::Ok;
+    }
+    std::uint32_t raw = 0;
+    if (const IpuStatus st = get(size, raw); st != IpuStatus::Ok) return st;
+    const int v = static_cast<int>(raw);
+    diff = v < (1 << (size - 1)) ? v + 1 - (1 << size) : v;
+    return IpuStatus::Ok;
 }
 
-bool read_coefficient(const DctLookup &l, int &run, int &level, unsigned eob_bits) {
+IpuStatus read_coefficient(const DctLookup &l, int &run, int &level, unsigned eob_bits, bool &has_coeff) {
     std::size_t avail;
     std::uint32_t window;
     if (eob_bits) {
-        if (!have(eob_bits)) throw NeedData{};
+        if (!have(eob_bits)) return IpuStatus::NeedData;
         avail = available();
         window = bits_at(g_bit, l.bits);
         if ((window >> (l.bits - eob_bits)) == (eob_bits == 4 ? 6u : 2u)) {
             g_bit += eob_bits;
-            return false;
+            has_coeff = false;
+            return IpuStatus::Ok;
         }
         // Preserve the original refill before looking up a non-EOB code.
         if (avail < l.bits) window = peek_soft(l.bits, avail);
@@ -249,28 +258,33 @@ bool read_coefficient(const DctLookup &l, int &run, int &level, unsigned eob_bit
         window = peek_soft(l.bits, avail);
     }
     const DctEntry &e = l.entries[window];
-    if (!e.length) {
-        if (avail < l.bits) throw NeedData{};
-        throw BadCode{};
-    }
-    if (e.length > avail) throw NeedData{};
+    if (!e.length) return avail < l.bits ? IpuStatus::NeedData : IpuStatus::BadCode;
+    if (e.length > avail) return IpuStatus::NeedData;
     g_bit += e.length;
     if (e.run == kEscape) {
-        run = static_cast<int>(get(6));
+        std::uint32_t raw = 0;
+        if (const IpuStatus st = get(6, raw); st != IpuStatus::Ok) return st;
+        run = static_cast<int>(raw);
         if (mpeg1()) {
-            int v = static_cast<int>(get(8));
-            if (v == 0)
-                v = static_cast<int>(get(8));
-            else if (v == 128)
-                v = static_cast<int>(get(8)) - 256;
-            else if (v > 128)
+            if (const IpuStatus st = get(8, raw); st != IpuStatus::Ok) return st;
+            int v = static_cast<int>(raw);
+            if (v == 0) {
+                if (const IpuStatus st = get(8, raw); st != IpuStatus::Ok) return st;
+                v = static_cast<int>(raw);
+            } else if (v == 128) {
+                if (const IpuStatus st = get(8, raw); st != IpuStatus::Ok) return st;
+                v = static_cast<int>(raw) - 256;
+            } else if (v > 128) {
                 v -= 256;
+            }
             level = v;
         } else {
-            const int v = static_cast<int>(get(12));
+            if (const IpuStatus st = get(12, raw); st != IpuStatus::Ok) return st;
+            const int v = static_cast<int>(raw);
             level = v & 0x800 ? v - 0x1000 : v;
         }
-        return true;
+        has_coeff = true;
+        return IpuStatus::Ok;
     }
     run = e.run;
     // The lookup already read this sign bit for shorter codes. Keep the
@@ -280,33 +294,73 @@ bool read_coefficient(const DctLookup &l, int &run, int &level, unsigned eob_bit
         ++g_bit;
         level = negative ? -e.level : e.level;
     } else {
-        level = get(1) ? -e.level : e.level;
+        std::uint32_t sign = 0;
+        if (const IpuStatus st = get(1, sign); st != IpuStatus::Ok) return st;
+        level = sign ? -e.level : e.level;
     }
-    return true;
+    has_coeff = true;
+    return IpuStatus::Ok;
 }
+
+#ifdef __cpp_exceptions
+struct NeedData {};
+struct BadCode {};
+
+[[maybe_unused]] std::uint32_t peek(unsigned n) {
+    std::uint32_t v = 0;
+    if (peek(n, v) != IpuStatus::Ok) throw NeedData{};
+    return v;
+}
+
+[[maybe_unused]] std::uint32_t get(unsigned n) {
+    std::uint32_t v = 0;
+    if (get(n, v) != IpuStatus::Ok) throw NeedData{};
+    return v;
+}
+
+[[maybe_unused]] bool read_coefficient(const DctLookup &l, int &run, int &level, unsigned eob_bits) {
+    bool has_coeff = false;
+    const IpuStatus st = read_coefficient(l, run, level, eob_bits, has_coeff);
+    if (st == IpuStatus::NeedData) throw NeedData{};
+    if (st == IpuStatus::BadCode) throw BadCode{};
+    return has_coeff;
+}
+#endif
 
 void idct(const int *in, std::int16_t *out) { detail::inverse_dct(in, out, tables().cosines_by_frequency); }
 
-int decode_coefficients(int *coef, int channel, bool intra) {
+IpuStatus decode_coefficients(int *coef, int channel, bool intra, int &count) {
     int index = 0;
     const DctLookup &table = intra && intra_vlc_one() ? tables().dct1 : tables().dct0;
     const bool table_one = &table == &tables().dct1;
     if (intra) {
-        g_dc[channel] = static_cast<std::int16_t>(g_dc[channel] + read_dc_diff(channel));
+        int diff = 0;
+        if (const IpuStatus st = read_dc_diff(channel, diff); st != IpuStatus::Ok) return st;
+        g_dc[channel] = static_cast<std::int16_t>(g_dc[channel] + diff);
         coef[0] = g_dc[channel];
         index = 1;
-    } else if (peek(1)) {
-        coef[0] = get(2) & 1u ? -1 : 1;
-        index = 1;
+    } else {
+        std::uint32_t first = 0;
+        if (const IpuStatus st = peek(1, first); st != IpuStatus::Ok) return st;
+        if (first) {
+            std::uint32_t v = 0;
+            if (const IpuStatus st = get(2, v); st != IpuStatus::Ok) return st;
+            coef[0] = v & 1u ? -1 : 1;
+            index = 1;
+        }
     }
     for (;;) {
         int run = 0, level = 0;
-        if (!read_coefficient(table, run, level, index ? (table_one ? 4u : 2u) : 0u)) break;
-        if (index + run >= 64) throw BadCode{};
+        bool has_coeff = false;
+        if (const IpuStatus st = read_coefficient(table, run, level, index ? (table_one ? 4u : 2u) : 0u, has_coeff); st != IpuStatus::Ok)
+            return st;
+        if (!has_coeff) break;
+        if (index + run >= 64) return IpuStatus::BadCode;
         for (int i = 0; i < run; ++i) coef[index++] = 0;
         coef[index++] = level;
     }
-    return index;
+    count = index;
+    return IpuStatus::Ok;
 }
 
 void reconstruct_block(const int *coef, int count, std::int16_t *out, bool intra, std::uint32_t qsc) {
@@ -337,8 +391,13 @@ void reconstruct_block(const int *coef, int count, std::int16_t *out, bool intra
     idct(f, out);
 }
 
-void decode_macroblock(std::int16_t *raw, bool intra, bool field, bool dc_reset, std::uint32_t qsc) {
-    const unsigned cbp = intra ? 0x3Fu : decode(tables().cbp) & 0xFFu;
+IpuStatus decode_macroblock(std::int16_t *raw, bool intra, bool field, bool dc_reset, std::uint32_t qsc) {
+    unsigned cbp = 0x3Fu;
+    if (!intra) {
+        std::uint32_t code = 0;
+        if (const IpuStatus st = decode(tables().cbp, code); st != IpuStatus::Ok) return st;
+        cbp = code & 0xFFu;
+    }
     if (dc_reset) g_dc[0] = g_dc[1] = g_dc[2] = static_cast<std::int16_t>(128 << dc_precision());
     auto &cached = g_macroblock;
     const bool resume = cached.valid && cached.command == g_command && cached.ctrl == g_ctrl && cached.bit == g_bit &&
@@ -363,7 +422,12 @@ void decode_macroblock(std::int16_t *raw, bool intra, bool field, bool dc_reset,
         std::copy(cached.resume_dc, cached.resume_dc + 3, g_dc);
     }
     for (unsigned b = cached.next; b < 6; ++b) {
-        if (cbp & (32u >> b)) cached.counts[b] = static_cast<std::uint8_t>(decode_coefficients(cached.coefficients[b], b < 4 ? 0 : b - 3, intra));
+        if (cbp & (32u >> b)) {
+            int count = 0;
+            if (const IpuStatus st = decode_coefficients(cached.coefficients[b], b < 4 ? 0 : b - 3, intra, count); st != IpuStatus::Ok)
+                return st;
+            cached.counts[b] = static_cast<std::uint8_t>(count);
+        }
         cached.next = b + 1;
         cached.resume_bit = g_bit;
         std::copy(g_dc, g_dc + 3, cached.resume_dc);
@@ -381,6 +445,7 @@ void decode_macroblock(std::int16_t *raw, bool intra, bool field, bool dc_reset,
     std::memcpy(raw + 256, blocks[4], 128);
     std::memcpy(raw + 320, blocks[5], 128);
     cached.valid = false;
+    return IpuStatus::Ok;
 }
 
 void convert(const std::uint8_t *raw, bool rgb16) {
@@ -401,40 +466,47 @@ bool start_code_follows() {
     return avail >= 8 && next == 0;
 }
 
-template <typename F> bool atomic(F &&body) {
+template <typename F> IpuStatus atomic(F &&body) {
     const std::size_t bit = g_bit;
     std::int16_t dc[3];
     std::memcpy(dc, g_dc, sizeof dc);
     const std::size_t out = g_out.size();
-    try {
-        body();
-        return true;
-    } catch (const NeedData &) {
+    const IpuStatus st = body();
+    if (st == IpuStatus::NeedData) {
         if constexpr (kDiagnostics) ++g_stalls;
         g_bit = bit;
         std::memcpy(g_dc, dc, sizeof dc);
         g_out.resize(out);
-        return false;
     }
+    return st;
 }
 
-bool run_idec() {
+IpuStatus run_idec() {
     const bool dtd = (g_command >> 24) & 1u, rgb16 = (g_command >> 27) & 1u;
     for (;;) {
-        bool ok = true;
+        IpuStatus st = IpuStatus::Ok;
         switch (g_phase) {
         case 0:
-            ok = atomic([&] { skip(g_command & 0x3Fu); });
-            if (ok) g_phase = 1;
+            st = atomic([&] { return skip(g_command & 0x3Fu); });
+            if (st == IpuStatus::Ok) g_phase = 1;
             break;
         case 1:
-            ok = atomic([&] {
-                const std::uint32_t type = decode(tables().mb_i) & 0xFFFFu;
-                const bool field = dtd && get(1);
+            st = atomic([&] {
+                std::uint32_t code = 0;
+                if (const IpuStatus s = decode(tables().mb_i, code); s != IpuStatus::Ok) return s;
+                const std::uint32_t type = code & 0xFFFFu;
+                bool field = false;
+                if (dtd) {
+                    std::uint32_t f = 0;
+                    if (const IpuStatus s = get(1, f); s != IpuStatus::Ok) return s;
+                    field = f != 0;
+                }
                 std::uint32_t qsc = g_qsc;
-                if (type & 0x10u) qsc = get(5);
+                if (type & 0x10u) {
+                    if (const IpuStatus s = get(5, qsc); s != IpuStatus::Ok) return s;
+                }
                 alignas(16) std::int16_t raw[384];
-                decode_macroblock(raw, true, field, g_first, qsc);
+                if (const IpuStatus s = decode_macroblock(raw, true, field, g_first, qsc); s != IpuStatus::Ok) return s;
                 alignas(16) std::uint8_t raw8[384];
 #ifdef __wasm_simd128__
                 for (int i = 0; i < 384; i += 16) {
@@ -447,78 +519,86 @@ bool run_idec() {
 #endif
                 convert(raw8, rgb16);
                 g_qsc = qsc;
+                return IpuStatus::Ok;
             });
-            if (ok) {
+            if (st == IpuStatus::Ok) {
                 g_first = false;
                 g_phase = 2;
             }
             break;
         case 2:
-            ok = atomic([&] {
+            st = atomic([&] {
                 std::size_t avail;
                 const std::uint32_t next = peek_soft(8, avail);
-                if (avail < 8) throw NeedData{};
+                if (avail < 8) return IpuStatus::NeedData;
                 if (next == 0) {
                     g_bit = (g_bit + 7) & ~std::size_t{7};
                     g_phase = 3;
-                    return;
+                    return IpuStatus::Ok;
                 }
                 std::uint32_t v;
-                do v = decode(tables().mbai) & 0xFFFFu;
-                while (v == 0x22u || v == 0x23u);
+                do {
+                    std::uint32_t code = 0;
+                    if (const IpuStatus s = decode(tables().mbai, code); s != IpuStatus::Ok) return s;
+                    v = code & 0xFFFFu;
+                } while (v == 0x22u || v == 0x23u);
                 g_phase = 1;
+                return IpuStatus::Ok;
             });
             break;
         case 3:
-            ok = atomic([&] {
+            st = atomic([&] {
                 for (;;) {
                     std::size_t avail;
                     const std::uint32_t code = peek_soft(24, avail);
                     if (avail < 24 || code == 1) {
                         g_phase = 4;
-                        return;
+                        return IpuStatus::Ok;
                     }
-                    if (code != 0) throw BadCode{};
+                    if (code != 0) return IpuStatus::BadCode;
                     g_bit += 8;
                 }
             });
             break;
-        default: g_ctrl |= kScd; return true;
+        default: g_ctrl |= kScd; return IpuStatus::Ok;
         }
-        if (!ok) return false;
+        if (st != IpuStatus::Ok) return st;
         commit();
     }
 }
 
-bool run_command() {
+IpuStatus run_command() {
     const std::uint32_t cmd = g_command;
     switch (cmd >> 28) {
     case kBclr:
         g_in.clear();
         g_in_pos = 0;
         g_bit = cmd & 0x7Fu;
-        return true;
+        return IpuStatus::Ok;
     case kIdec: return run_idec();
     case kBdec: {
-        const bool ok = atomic([&] {
-            skip(cmd & 0x3Fu);
+        const IpuStatus st = atomic([&] {
+            if (const IpuStatus s = skip(cmd & 0x3Fu); s != IpuStatus::Ok) return s;
             std::int16_t raw[384];
-            decode_macroblock(raw, (cmd >> 27) & 1u, (cmd >> 25) & 1u, (cmd >> 26) & 1u, (cmd >> 16) & 0x1Fu);
+            if (const IpuStatus s = decode_macroblock(raw, (cmd >> 27) & 1u, (cmd >> 25) & 1u, (cmd >> 26) & 1u, (cmd >> 16) & 0x1Fu);
+                s != IpuStatus::Ok)
+                return s;
             emit_raw16(raw);
+            return IpuStatus::Ok;
         });
-        if (!ok) return false;
+        if (st != IpuStatus::Ok) return st;
         commit();
         if (start_code_follows()) {
             g_ctrl |= kScd;
             g_interrupt = false;
         }
-        return true;
+        return IpuStatus::Ok;
     }
     case kVdec: {
         const auto skipped = cmd & 0x3Fu;
         if (!have(skipped)) {
             if constexpr (kDiagnostics) ++g_stalls;
-            return false;
+            return IpuStatus::NeedData;
         }
         const Lookup *table = nullptr;
         switch ((cmd >> 26) & 3u) {
@@ -528,7 +608,7 @@ bool run_command() {
             case 1: table = &tables().mb_i; break;
             case 2: table = &tables().mb_p; break;
             case 3: table = &tables().mb_b; break;
-            default: g_bit += skipped; throw BadCode{};
+            default: g_bit += skipped; return IpuStatus::BadCode;
             }
             break;
         case 2: table = &tables().motion; break;
@@ -536,64 +616,73 @@ bool run_command() {
         }
         // Commit only after a complete code is present. Short valid codes may
         // complete with less than the table's maximum look-ahead available.
-        // This avoids an exception-catching lambda for every VDEC command.
         have(skipped + table->bits);
         const auto avail = available();
         if (avail < skipped) {
             if constexpr (kDiagnostics) ++g_stalls;
-            return false;
+            return IpuStatus::NeedData;
         }
         const Entry &entry = table->entries[bits_at(g_bit + skipped, table->bits)];
         if (!entry.length) {
             if (avail - skipped < table->bits) {
                 if constexpr (kDiagnostics) ++g_stalls;
-                return false;
+                return IpuStatus::NeedData;
             }
             g_bit += skipped;
-            throw BadCode{};
+            return IpuStatus::BadCode;
         }
         if (entry.length > avail - skipped) {
             if constexpr (kDiagnostics) ++g_stalls;
-            return false;
+            return IpuStatus::NeedData;
         }
         g_bit += skipped + entry.length;
         g_result = entry.value;
         commit();
-        return true;
+        return IpuStatus::Ok;
     }
     case kFdec: {
         const auto skipped = cmd & 0x3Fu;
         if (!have(skipped + 32)) {
             if constexpr (kDiagnostics) ++g_stalls;
-            return false;
+            return IpuStatus::NeedData;
         }
         g_bit += skipped;
         g_result = bits_at(g_bit, 32);
         commit();
-        return true;
+        return IpuStatus::Ok;
     }
     case kSetiq: {
         std::uint8_t *matrix = (cmd >> 27) & 1u ? g_nonintra_iq : g_intra_iq;
         std::uint8_t values[64];
-        const bool ok = atomic([&] {
-            skip(cmd & 0x3Fu);
-            for (std::uint8_t &v : values) v = static_cast<std::uint8_t>(get(8));
+        const IpuStatus st = atomic([&] {
+            if (const IpuStatus s = skip(cmd & 0x3Fu); s != IpuStatus::Ok) return s;
+            for (std::uint8_t &v : values) {
+                std::uint32_t raw = 0;
+                if (const IpuStatus s = get(8, raw); s != IpuStatus::Ok) return s;
+                v = static_cast<std::uint8_t>(raw);
+            }
+            return IpuStatus::Ok;
         });
-        if (!ok) return false;
+        if (st != IpuStatus::Ok) return st;
         for (int k = 0; k < 64; ++k) matrix[kZigzag[k]] = values[k];
         commit();
-        return true;
+        return IpuStatus::Ok;
     }
     case kSetvq: {
         std::uint16_t values[16];
-        const bool ok = atomic([&] {
-            skip(cmd & 0x3Fu);
-            for (std::uint16_t &v : values) v = static_cast<std::uint16_t>(get(16));
+        const IpuStatus st = atomic([&] {
+            if (const IpuStatus s = skip(cmd & 0x3Fu); s != IpuStatus::Ok) return s;
+            for (std::uint16_t &v : values) {
+                std::uint32_t raw = 0;
+                if (const IpuStatus s = get(16, raw); s != IpuStatus::Ok) return s;
+                v = static_cast<std::uint16_t>(raw);
+            }
+            return IpuStatus::Ok;
         });
-        if (!ok) return false;
+        if (st != IpuStatus::Ok) return st;
         std::memcpy(g_vqclut, values, sizeof values);
         commit();
-        return true;
+        return IpuStatus::Ok;
     }
     case kCsc: {
         const bool rgb16 = (cmd >> 27) & 1u;
@@ -601,28 +690,33 @@ bool run_command() {
             if ((g_bit & 7u) == 0) {
                 if (!have(384 * 8)) {
                     if constexpr (kDiagnostics) ++g_stalls;
-                    return false;
+                    return IpuStatus::NeedData;
                 }
                 convert(in_data() + (g_bit >> 3), rgb16);
                 g_bit += 384 * 8;
             } else {
                 std::uint8_t raw[384];
-                const bool ok = atomic([&] {
-                    for (std::uint8_t &v : raw) v = static_cast<std::uint8_t>(get(8));
+                const IpuStatus st = atomic([&] {
+                    for (std::uint8_t &v : raw) {
+                        std::uint32_t byte = 0;
+                        if (const IpuStatus s = get(8, byte); s != IpuStatus::Ok) return s;
+                        v = static_cast<std::uint8_t>(byte);
+                    }
                     convert(raw, rgb16);
+                    return IpuStatus::Ok;
                 });
-                if (!ok) return false;
+                if (st != IpuStatus::Ok) return st;
             }
             commit();
             --g_count;
         }
-        return true;
+        return IpuStatus::Ok;
     }
     case kSetth:
         g_th0 = static_cast<std::uint16_t>(cmd & 0x1FFu);
         g_th1 = static_cast<std::uint16_t>((cmd >> 16) & 0x1FFu);
-        return true;
-    default: std::fprintf(stderr, "[ipu] command 0x%08X is not implemented\n", cmd); return true;
+        return IpuStatus::Ok;
+    default: std::fprintf(stderr, "[ipu] command 0x%08X is not implemented\n", cmd); return IpuStatus::Ok;
     }
 }
 
@@ -639,10 +733,13 @@ void drain() {
 
 void step() {
     if (g_busy && g_decoding) {
-        try {
-            g_starved = !run_command();
-            if (!g_starved) g_decoding = false;
-        } catch (const BadCode &) {
+        const IpuStatus st = run_command();
+        if (st == IpuStatus::Ok) {
+            g_starved = false;
+            g_decoding = false;
+        } else if (st == IpuStatus::NeedData) {
+            g_starved = true;
+        } else {
             g_macroblock.valid = false;
             std::fprintf(stderr, "[ipu] bad code in command 0x%08X\n", g_command);
             g_ctrl |= kEcd;

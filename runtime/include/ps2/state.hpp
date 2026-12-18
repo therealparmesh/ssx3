@@ -2,6 +2,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <map>
@@ -40,8 +42,14 @@ class Stream {
         char got[8];
         std::memcpy(got, text, sizeof got);
         bytes(got, sizeof got);
-        if (loading() && std::memcmp(got, text, sizeof got) != 0)
+        if (loading() && std::memcmp(got, text, sizeof got) != 0) {
+#ifdef __cpp_exceptions
             throw std::runtime_error(std::string("state section mismatch at ") + name);
+#else
+            std::fprintf(stderr, "[state] state section mismatch at %s\n", name);
+            std::abort();
+#endif
+        }
     }
 
     std::uint32_t count(std::size_t n) {
@@ -157,7 +165,14 @@ class Reader : public Stream {
   public:
     Reader(const std::uint8_t *data, std::size_t size) : Stream(false), at_(data), end_(data + size) {}
     void bytes(void *data, std::size_t size) override {
-        if (static_cast<std::size_t>(end_ - at_) < size) throw std::runtime_error("state file is truncated");
+        if (static_cast<std::size_t>(end_ - at_) < size) {
+#ifdef __cpp_exceptions
+            throw std::runtime_error("state file is truncated");
+#else
+            std::fprintf(stderr, "[state] state file is truncated\n");
+            std::abort();
+#endif
+        }
         std::memcpy(data, at_, size);
         at_ += size;
     }

@@ -476,6 +476,136 @@ void check_decoded_textures(std::uint32_t scale) {
     check(output.size() == 20 * scale * scale, "Decoded capacity dimensions");
     for (auto value : output) check((value & 0xffffffu) == 0x123456u, "Decoded capacity and fallback pixels remain exact");
 }
+void check_hw_triangles(std::uint32_t scale) {
+    fill_color(0x80302010u);
+    // Upload a 16x16 PSMCT32 texture at tbp=8192: left half 0x8060c0e0, right half 0x80c08040.
+    std::vector<std::uint32_t> tex(16 * 16);
+    for (unsigned y = 0; y < 16; ++y)
+        for (unsigned x = 0; x < 16; ++x) tex[y * 16 + x] = x < 8 ? 0x8060c0e0u : 0x80c08040u;
+    {
+        ps2::gs::State xfer{};
+        xfer.bitbltbuf = (8192ull << 32) | (1ull << 48);
+        xfer.trxreg = 16ull | (16ull << 32);
+        ps2::gs::gpu::image_begin(xfer);
+        ps2::gs::gpu::image_data(reinterpret_cast<const std::uint8_t *>(tex.data()), tex.size() * 4);
+    }
+    // Initialize PSMZ24 depth buffer at page 4 (zbp=128) to z=100 via a compute sprite.
+    {
+        ps2::gs::State state{};
+        state.prim = 6u;
+        state.prmodecont = state.colclamp = 1;
+        auto &ctx = state.ctx[0];
+        ctx.frame = (1ull << 16) | (0xffffffffull << 32); // Mask color writes, write Z only.
+        ctx.zbuf = 4ull | (1ull << 24);                   // PSMZ24 at page 4.
+        ctx.test = (1u << 16) | (1u << 17);               // ZTE=1, ZTST=ALWAYS.
+        ctx.scissor = (31ull << 16) | (15ull << 48);
+        ++ps2::gs::g_setup_generation;
+        ps2::gs::Vertex v[2]{};
+        v[1].x = 32 * 16;
+        v[1].y = 16 * 16;
+        v[1].z = 100;
+        ps2::gs::gpu::draw(state, v, 2);
+    }
+    // Draw 38 opaque Gouraud + textured + depth-tested triangles in one batch (hits HW render pipeline).
+    {
+        ps2::gs::State state{};
+        state.prim = 3u | 8u | 16u | 256u; // Triangle, IIP=1, TME=1, FST=1, ABE=0.
+        state.prmodecont = state.colclamp = 1;
+        auto &ctx = state.ctx[0];
+        ctx.frame = 1ull << 16;             // PSMCT32 at fbp=0, fbmsk=0.
+        ctx.zbuf = 4ull | (1ull << 24);     // PSMZ24 at page 4.
+        ctx.test = (1u << 16) | (3u << 17); // ZTE=1, ZTST=GREATER.
+        ctx.scissor = (31ull << 16) | (15ull << 48);
+        ctx.tex0 = 8192ull | (1ull << 14) | (4ull << 26) | (4ull << 30) | (1ull << 34);
+        ctx.clamp = 5;
+        ++ps2::gs::g_setup_generation;
+        auto emit_quad = [&](unsigned x0, unsigned y0, unsigned x1, unsigned y1, unsigned u0, unsigned u1, unsigned z, unsigned r,
+                             unsigned g, unsigned b) {
+            ps2::gs::Vertex q[4]{};
+            const unsigned xs[4] = {x0, x1, x1, x0}, ys[4] = {y0, y0, y1, y1}, us[4] = {u0, u1, u1, u0}, vs[4] = {0, 0, 15, 15};
+            for (int i = 0; i < 4; ++i) {
+                q[i].x = xs[i] * 16;
+                q[i].y = ys[i] * 16;
+                q[i].u = us[i] * 16;
+                q[i].v = vs[i] * 16;
+                q[i].z = z;
+                q[i].r = r;
+                q[i].g = g;
+                q[i].b = b;
+                q[i].a = 128;
+                q[i].q = 1;
+            }
+            const ps2::gs::Vertex t0[3] = {q[0], q[1], q[2]};
+            const ps2::gs::Vertex t1[3] = {q[0], q[2], q[3]};
+            ps2::gs::gpu::draw(state, t0, 3);
+            ps2::gs::gpu::draw(state, t1, 3);
+        };
+        // 18 triangles in [2..14) x [2..14) at z=200 (pass z > 100), sampling left half of texture.
+        for (int i = 0; i < 9; ++i) emit_quad(2, 2, 14, 14, 1, 6, 200, 128, 128, 128);
+        // 18 triangles in [2..14) x [2..14) at z=150 (must fail HW depth test against z=200!).
+        for (int i = 0; i < 9; ++i) emit_quad(2, 2, 14, 14, 1, 6, 150, 255, 0, 0);
+        // 2 triangles in [18..30) x [2..14) at z=300 (pass z > 100), sampling right half with r=64 modulation.
+        emit_quad(18, 2, 30, 14, 9, 14, 300, 64, 128, 128);
+    }
+    // Subsequent compute draws to verify RT -> VRAM coherency for both color and depth:
+    // 1) Compute depth-tested sprite at z=180 over [4..10) x [4..10) must FAIL against HW-written z=200.
+    {
+        ps2::gs::State state{};
+        state.prim = 6u;
+        state.prmodecont = state.colclamp = 1;
+        auto &ctx = state.ctx[0];
+        ctx.frame = 1ull << 16;
+        ctx.zbuf = 4ull | (1ull << 24);
+        ctx.test = (1u << 16) | (3u << 17); // ZTE=1, ZTST=GREATER.
+        ctx.scissor = (31ull << 16) | (15ull << 48);
+        ++ps2::gs::g_setup_generation;
+        ps2::gs::Vertex v[2]{};
+        v[0].x = 4 * 16;
+        v[0].y = 4 * 16;
+        v[1].x = 10 * 16;
+        v[1].y = 10 * 16;
+        v[1].z = 180;
+        v[1].r = 255;
+        v[1].a = 128;
+        ps2::gs::gpu::draw(state, v, 2);
+    }
+    // 2) Compute alpha-blended sprite over [24..30) x [4..12) halves HW-rendered 0xc08020 -> 0x604010.
+    {
+        ps2::gs::State state{};
+        state.prim = 6u | 0x40u; // Sprite, ABE=1.
+        state.prmodecont = state.colclamp = 1;
+        auto &ctx = state.ctx[0];
+        ctx.frame = 1ull << 16;
+        ctx.zbuf = 1ull << 32;
+        ctx.alpha = 0x44;
+        ctx.scissor = (31ull << 16) | (15ull << 48);
+        ++ps2::gs::g_setup_generation;
+        ps2::gs::Vertex v[2]{};
+        v[0].x = 24 * 16;
+        v[0].y = 4 * 16;
+        v[1].x = 30 * 16;
+        v[1].y = 12 * 16;
+        v[1].a = 64;
+        ps2::gs::gpu::draw(state, v, 2);
+    }
+    std::vector<std::uint32_t> output;
+    std::uint32_t width = 0, height = 0;
+    check(ps2::gs::gpu::display(color_source, output, width, height), "HW triangles readback");
+    check(width == 32 * scale && height == 16 * scale, "HW triangles dimensions");
+    const unsigned samples[][3] = {
+        {0, 0, 0x302010u},   // Untouched background
+        {6, 6, 0x60c0e0u},   // HW textured + HW depth + RT->VRAM depth sync to compute
+        {20, 6, 0xc08020u},  // HW textured + modulate
+        {26, 6, 0x604010u},  // RT->VRAM color sync to compute alpha blend
+    };
+    for (const auto &s : samples) {
+        for (unsigned dy = 0; dy < scale; ++dy)
+            for (unsigned dx = 0; dx < scale; ++dx) {
+                const auto actual = output[(s[1] * scale + dy) * width + (s[0] * scale + dx)] & 0xffffffu;
+                check(actual == s[2], "HW triangle rasterizer and RT-VRAM coherency remain exact");
+            }
+    }
+}
 
 } // namespace
 int main() {
@@ -627,6 +757,7 @@ int main() {
     check_decoded_textures(scale);
     check_alpha_modes(scale);
     check_clipped_depth(scale);
+    check_hw_triangles(scale);
     ps2::gs::gpu::wait_idle();
     EM_ASM({window.qaProbe.result=({passed:true,frames:$0,pixels:$1,hash:$2>>>0,scale:$3,synchronous:true,nonzeroSourceOffset:$4,modulationCases:4,fadeCases:3,constantAlphaCases:1,varyingColorCases:3,varyingLineCases:3,failedReadbackCases:$5,disjointSetupSamples:6,coveragePixels:$6,combinedFadeTint:true,decodedTextureCases:5});},received,pixels,hash,scale,offset,failed_readback_cases,coverage_pixels);
     return 0;

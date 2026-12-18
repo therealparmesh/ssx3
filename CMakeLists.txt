@@ -28,10 +28,10 @@ if(EMSCRIPTEN)
         set(PS2_WEB_SUSPEND_FLAGS -sJSPI)
     elseif(PS2_WEB_ASYNC STREQUAL "asyncify")
         # PS2_GENERATED must come from --no-tail-calls.
-        # Keep exception support for the IPU decoder without Wasm EH, which
-        # cannot currently be combined with Asyncify in this toolchain.
-        set(PS2_WEB_MODE_FLAGS -mno-tail-call -fexceptions)
-        set(PS2_WEB_SUSPEND_FLAGS -sDISABLE_EXCEPTION_CATCHING=0 -sASYNCIFY -sASYNCIFY_STACK_SIZE=1048576)
+        # The IPU decoder is exception-free, so Asyncify builds disable C++
+        # exceptions to avoid JS invoke_* trampolines and extra Wasm size.
+        set(PS2_WEB_MODE_FLAGS -mno-tail-call -fno-exceptions)
+        set(PS2_WEB_SUSPEND_FLAGS -sASYNCIFY -sASYNCIFY_STACK_SIZE=1048576)
     else()
         message(FATAL_ERROR "PS2_WEB_ASYNC must be jspi or asyncify")
     endif()
@@ -88,6 +88,15 @@ target_compile_options(ps2runtime PRIVATE -Wall -Wextra)
 if(PS2_DEVELOPER_TOOLS)
     # Public memory helpers must select the same watchpoint API in generated code.
     target_compile_definitions(ps2runtime PUBLIC PS2_DEVELOPER_TOOLS)
+endif()
+if(EMSCRIPTEN)
+    # Optimize cold control/setup paths for size in browser builds while keeping
+    # hot inner-loop runtime files at -O3.
+    set_property(
+        SOURCE runtime/src/vu_jit.cpp runtime/src/iop/libs.cpp runtime/src/iop/sif.cpp runtime/src/kernel.cpp
+               runtime/src/iop/kernel.cpp runtime/src/iop/sio2.cpp runtime/src/iop/cdvd.cpp runtime/src/iop/cdvdfsv.cpp
+        APPEND
+        PROPERTY COMPILE_OPTIONS "$<$<CONFIG:Release>:-Os>")
 endif()
 if(EMSCRIPTEN AND PS2_WEB_ASYNC STREQUAL "asyncify")
     # The deferred wait-promise workaround is for the compatibility renderer.
@@ -176,6 +185,12 @@ if(PS2_GENERATED)
     target_include_directories(ps2game PRIVATE "${PS2_GENERATED}")
     target_link_libraries(ps2game PUBLIC ps2runtime)
     target_compile_options(ps2game PRIVATE -Wno-unused-label -Wno-unused-variable -fno-exceptions)
+    if(EMSCRIPTEN)
+        file(GLOB PS2_EE_UNITS CONFIGURE_DEPENDS "${PS2_GENERATED}/unit_*.cpp")
+        if(PS2_EE_UNITS)
+            set_property(SOURCE ${PS2_EE_UNITS} APPEND PROPERTY COMPILE_OPTIONS "$<$<CONFIG:Release>:-Os>")
+        endif()
+    endif()
 
     if(EMSCRIPTEN)
         set(PS2_WEB_ELF "" CACHE FILEPATH "Game executable preloaded as /game/core.elf")

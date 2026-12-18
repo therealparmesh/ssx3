@@ -333,9 +333,22 @@ void machine_state(state::Stream &s) {
     s.bytes(magic, sizeof magic);
     std::uint32_t version = kStateVersion;
     s.pod(version);
-    if (std::memcmp(magic, kStateMagic, sizeof magic) != 0) throw std::runtime_error("not a state file");
-    if (version != kStateVersion && !(s.loading() && version >= 2 && version < kStateVersion))
+    if (std::memcmp(magic, kStateMagic, sizeof magic) != 0) {
+#ifdef __cpp_exceptions
+        throw std::runtime_error("not a state file");
+#else
+        std::fprintf(stderr, "[state] not a state file\n");
+        std::abort();
+#endif
+    }
+    if (version != kStateVersion && !(s.loading() && version >= 2 && version < kStateVersion)) {
+#ifdef __cpp_exceptions
         throw std::runtime_error("state file from another version");
+#else
+        std::fprintf(stderr, "[state] state file from another version\n");
+        std::abort();
+#endif
+    }
     s.set_version(version);
     s.tag("ee");
     s.pod(g_cpu);
@@ -369,30 +382,45 @@ void machine_state(state::Stream &s) {
 } // namespace
 
 bool save_state(const std::string &path) {
+#ifdef __cpp_exceptions
     try {
+#endif
         state::Writer w;
         machine_state(w);
-        if (!file::write_and_close(file::open(path, "wb"), w.out.data(), w.out.size())) throw std::runtime_error("cannot write " + path);
+        if (!file::write_and_close(file::open(path, "wb"), w.out.data(), w.out.size())) {
+#ifdef __cpp_exceptions
+            throw std::runtime_error("cannot write " + path);
+#else
+            std::fprintf(stderr, "[state] cannot save: cannot write %s\n", path.c_str());
+            return false;
+#endif
+        }
         std::fprintf(stderr, "[state] saved frame %llu to %s (%zu KB)\n", static_cast<unsigned long long>(g_frames), path.c_str(),
                      w.out.size() >> 10);
         return true;
+#ifdef __cpp_exceptions
     } catch (const std::exception &e) {
         std::fprintf(stderr, "[state] cannot save: %s\n", e.what());
         return false;
     }
+#endif
 }
 
 bool load_state(const std::uint8_t *data, std::size_t size) {
+#ifdef __cpp_exceptions
     try {
+#endif
         state::Reader r(data, size);
         machine_state(r);
         g_resumed = true;
         std::fprintf(stderr, "[state] loaded frame %llu\n", static_cast<unsigned long long>(g_frames));
         return true;
+#ifdef __cpp_exceptions
     } catch (const std::exception &e) {
         std::fprintf(stderr, "[state] cannot load: %s\n", e.what());
         return false;
     }
+#endif
 }
 
 bool load_state(const std::string &path) {

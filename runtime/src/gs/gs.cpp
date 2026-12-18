@@ -1317,7 +1317,9 @@ namespace ps2::gs {
 namespace {
 
 std::atomic<std::uint32_t> g_state_done{0};
+#ifdef __cpp_exceptions
 std::string g_state_error;
+#endif
 
 void render_state(ps2::state::Stream &s) {
     flush_and_wait();
@@ -1375,11 +1377,15 @@ void render_state(ps2::state::Stream &s) {
 void serve_state(const void *payload) {
     std::uintptr_t target;
     std::memcpy(&target, payload, sizeof target);
+#ifdef __cpp_exceptions
     try {
         render_state(*reinterpret_cast<ps2::state::Stream *>(target));
     } catch (const std::exception &e) {
         g_state_error = e.what();
     }
+#else
+    render_state(*reinterpret_cast<ps2::state::Stream *>(target));
+#endif
     g_state_done.fetch_add(1);
     queue::notify(g_state_done);
 }
@@ -1390,12 +1396,16 @@ void state(ps2::state::Stream &s) {
         render_state(s);
         return;
     }
+#ifdef __cpp_exceptions
     g_state_error.clear();
+#endif
     const std::uint32_t seen = g_state_done.load();
     const std::uintptr_t target = reinterpret_cast<std::uintptr_t>(&s);
     queue::post(queue::kState, 0, 0, &target, sizeof target);
     while (g_state_done.load() == seen) queue::wait(g_state_done, seen);
+#ifdef __cpp_exceptions
     if (!g_state_error.empty()) throw std::runtime_error(g_state_error);
+#endif
 }
 
 } // namespace ps2::gs

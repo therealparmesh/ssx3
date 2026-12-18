@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <climits>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <stdexcept>
 
@@ -146,9 +148,23 @@ void post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, s
 }
 
 void Ring::start(std::size_t capacity, std::size_t maximum) {
-    if (capacity < sizeof(Header) || capacity % 16) throw std::invalid_argument("GS queue capacity must hold aligned headers");
+    if (capacity < sizeof(Header) || capacity % 16) {
+#ifdef __cpp_exceptions
+        throw std::invalid_argument("GS queue capacity must hold aligned headers");
+#else
+        std::fprintf(stderr, "[queue] GS queue capacity must hold aligned headers\n");
+        std::abort();
+#endif
+    }
     if (!maximum) maximum = capacity;
-    if (maximum < capacity || maximum % 16) throw std::invalid_argument("GS queue maximum must hold the initial capacity");
+    if (maximum < capacity || maximum % 16) {
+#ifdef __cpp_exceptions
+        throw std::invalid_argument("GS queue maximum must hold the initial capacity");
+#else
+        std::fprintf(stderr, "[queue] GS queue maximum must hold the initial capacity\n");
+        std::abort();
+#endif
+    }
     // Each header and payload is written before head_ publishes it.
     reader_ = std::make_unique<Segment>(capacity);
     writer_ = reader_.get();
@@ -160,7 +176,14 @@ void Ring::start(std::size_t capacity, std::size_t maximum) {
 }
 
 std::uint64_t Ring::grow_for(std::uint64_t need, std::uint64_t head) {
-    if (need > maximum_) throw std::length_error("GS queue command exceeds capacity");
+    if (need > maximum_) {
+#ifdef __cpp_exceptions
+        throw std::length_error("GS queue command exceeds capacity");
+#else
+        std::fprintf(stderr, "[queue] GS queue command exceeds capacity\n");
+        std::abort();
+#endif
+    }
     // pop() releases the consumer's final pointer before publishing tail_.
     // Empty peek() never reads the buffer/capacity. The next head_ release
     // publishes the replacement to the consumer without resetting positions.

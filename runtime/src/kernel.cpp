@@ -1054,7 +1054,14 @@ std::function<void()> alarm_action(int id) {
 
 void state(ps2::state::Stream &s) {
     s.tag("eekern");
-    if (s.saving() && (g_in_handler || !g_guest_calls.empty())) throw std::runtime_error("the EE is inside an interrupt handler");
+    if (s.saving() && (g_in_handler || !g_guest_calls.empty())) {
+#ifdef __cpp_exceptions
+        throw std::runtime_error("the EE is inside an interrupt handler");
+#else
+        std::fprintf(stderr, "[state] the EE is inside an interrupt handler\n");
+        std::abort();
+#endif
+    }
     {
         std::size_t active = 0;
         if (s.saving())
@@ -1071,7 +1078,14 @@ void state(ps2::state::Stream &s) {
             for (std::uint32_t i = 0; i < n; ++i) {
                 int key{};
                 s.pod(key);
-                if (static_cast<unsigned>(key) >= kMaxThreads) throw std::runtime_error("invalid EE thread id in state");
+                if (static_cast<unsigned>(key) >= kMaxThreads) {
+#ifdef __cpp_exceptions
+                    throw std::runtime_error("invalid EE thread id in state");
+#else
+                    std::fprintf(stderr, "[state] invalid EE thread id in state\n");
+                    std::abort();
+#endif
+                }
                 g_threads[key] = Thread{};
                 s.pod(g_threads[key]);
                 g_thread_used[key >> 6] |= 1ull << (key & 63);
@@ -1103,7 +1117,14 @@ void state(ps2::state::Stream &s) {
             for (std::uint32_t i = 0; i < n; ++i) {
                 int key{};
                 s.pod(key);
-                if (static_cast<unsigned>(key) >= kMaxSemas) throw std::runtime_error("invalid EE semaphore id in state");
+                if (static_cast<unsigned>(key) >= kMaxSemas) {
+#ifdef __cpp_exceptions
+                    throw std::runtime_error("invalid EE semaphore id in state");
+#else
+                    std::fprintf(stderr, "[state] invalid EE semaphore id in state\n");
+                    std::abort();
+#endif
+                }
                 g_semas[key] = Semaphore{};
                 serialize_sema(g_semas[key]);
                 g_sema_used[key >> 6] |= 1ull << (key & 63);
@@ -1127,7 +1148,14 @@ void state(ps2::state::Stream &s) {
             for (std::uint32_t i = 0; i < n; ++i) {
                 int key{};
                 s.pod(key);
-                if (static_cast<unsigned>(key) >= kMaxAlarms) throw std::runtime_error("invalid EE alarm id in state");
+                if (static_cast<unsigned>(key) >= kMaxAlarms) {
+#ifdef __cpp_exceptions
+                    throw std::runtime_error("invalid EE alarm id in state");
+#else
+                    std::fprintf(stderr, "[state] invalid EE alarm id in state\n");
+                    std::abort();
+#endif
+                }
                 g_alarms[key] = Alarm{};
                 s.pod(g_alarms[key]);
                 g_alarm_used |= 1ull << key;
