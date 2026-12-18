@@ -41,8 +41,10 @@ void download(std::uint8_t *memory, std::uint32_t offset = 0, std::uint32_t byte
 void read_state(std::vector<std::uint32_t> &vram, std::uint32_t &scale, std::vector<std::uint32_t> &clut);
 void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, const std::vector<std::uint32_t> &clut);
 bool display(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
-bool take_ready_display(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height, bool &halved);
-bool display_async(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
+bool take_ready_display(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height, bool &halved,
+                        bool *compact_halved = nullptr);
+bool display_async(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height,
+                   bool *compact_halved = nullptr);
 bool attach_surface(const SurfaceTarget &target);
 void resize_surface(std::uint32_t width, std::uint32_t height);
 bool has_surface();

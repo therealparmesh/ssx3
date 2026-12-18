@@ -1005,9 +1005,10 @@ static bool copy_field(const DisplayRegs *regs, std::vector<std::uint32_t> &rgba
 #endif
     bool got = false;
     bool halved = regs && (regs->smode2 & 3u) == 3u;
+    bool compact = false;
     if (!regs) {
 #ifdef PS2_GPU
-        got = gpu::take_ready_display(rgba, width, height, halved);
+        got = gpu::take_ready_display(rgba, width, height, halved, &compact);
 #endif
     } else {
         const auto &r = *regs;
@@ -1015,13 +1016,68 @@ static bool copy_field(const DisplayRegs *regs, std::vector<std::uint32_t> &rgba
         if (gpu_on() && !cpu_raster()) {
             gpu::DisplaySource src;
             if (!display_source(r, src)) return false;
-            got = gpu::display_async(src, rgba, width, height);
+            got = gpu::display_async(src, rgba, width, height, &compact);
         } else
 #endif
             got = display(r, rgba, width, height);
     }
     if (!got) return false;
     static const bool weave_off = std::getenv("PS2_NO_DEINTERLACE") != nullptr;
+    if (compact) {
+        const std::uint32_t compact_h = (height + 1u) / 2u;
+        const std::size_t row_w = width;
+        const std::size_t compact_pixels = row_w * compact_h;
+        const bool blend = halved && !weave_off && previous.size() == compact_pixels;
+        const std::uint32_t *history = previous.data();
+#ifdef __EMSCRIPTEN__
+        if (share && pinned(previous)) {
+            previous.swap(spare());
+            previous.resize(compact_pixels);
+        } else if (previous.size() != compact_pixels) {
+            previous.resize(compact_pixels);
+        }
+#else
+        if (previous.size() != compact_pixels) previous.resize(compact_pixels);
+#endif
+        rgba.resize(row_w * height);
+#ifdef __wasm_simd128__
+        const v128_t mask = wasm_i32x4_splat(static_cast<std::int32_t>(0xFEFEFEFEu));
+#endif
+        for (std::uint32_t y = compact_h; y-- > 0;) {
+            const std::uint32_t *src = rgba.data() + static_cast<std::size_t>(y) * row_w;
+            std::uint32_t *prev_dst = previous.data() + static_cast<std::size_t>(y) * row_w;
+            std::uint32_t *dst0 = rgba.data() + static_cast<std::size_t>(y * 2u) * row_w;
+            std::uint32_t *dst1 = (y * 2u + 1u < height) ? (dst0 + row_w) : nullptr;
+            if (blend) {
+                const std::uint32_t *hist = history + static_cast<std::size_t>(y) * row_w;
+                std::size_t i = 0;
+#ifdef __wasm_simd128__
+                for (; i + 4 <= row_w; i += 4) {
+                    const v128_t c = wasm_v128_load(src + i);
+                    const v128_t h = wasm_v128_load(hist + i);
+                    const v128_t avg =
+                        wasm_i32x4_add(wasm_v128_and(c, h), wasm_u32x4_shr(wasm_v128_and(wasm_v128_xor(c, h), mask), 1));
+                    wasm_v128_store(prev_dst + i, c);
+                    wasm_v128_store(dst0 + i, avg);
+                    if (dst1) wasm_v128_store(dst1 + i, avg);
+                }
+#endif
+                for (; i < row_w; ++i) {
+                    const std::uint32_t c = src[i];
+                    const std::uint32_t avg = (c & hist[i]) + (((c ^ hist[i]) & 0xFEFEFEFEu) >> 1);
+                    prev_dst[i] = c;
+                    dst0[i] = avg;
+                    if (dst1) dst1[i] = avg;
+                }
+            } else {
+                std::memcpy(prev_dst, src, row_w * sizeof(std::uint32_t));
+                if (dst1) std::memcpy(dst1, src, row_w * sizeof(std::uint32_t));
+                if (y > 0) std::memcpy(dst0, src, row_w * sizeof(std::uint32_t));
+            }
+        }
+        if (borrowed) *borrowed = rgba.data();
+        return true;
+    }
     const bool blend = halved && !weave_off && previous.size() == rgba.size();
     if (!blend) {
         // Reuse the previous allocation for the next readback. Keep the raw

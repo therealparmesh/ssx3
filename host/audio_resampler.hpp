@@ -38,19 +38,22 @@ class RateConverter {
     template <class Emit> bool process(const std::int16_t *input, std::size_t frames, double ratio, Emit &&emit) {
         if (!std::isfinite(ratio) || ratio < kMinimumRatio || ratio > kMaximumRatio || (frames && !input)) return false;
         const double step = 1.0 / ratio;
-        const auto &coefficients = tables();
+        const auto &tbl = tables();
         for (std::size_t i = 0; i < frames; ++i) {
-            const std::array<float, 2> sample{input[i * 2] / 32768.0f, input[i * 2 + 1] / 32768.0f};
+            const float sl_in = input[i * 2] * (1.0f / 32768.0f);
+            const float sr_in = input[i * 2 + 1] * (1.0f / 32768.0f);
             if (!started_) {
-                history_.fill(sample);
+                history_l_.fill(sl_in);
+                history_r_.fill(sr_in);
                 started_ = true;
             } else {
                 latest_ = (latest_ + 1) & (kHistory - 1);
                 ahead_ += 1.0;
             }
-            // Mirror the ring so a complete filter window is contiguous,
+            // Mirror the planar rings so a complete filter window is contiguous,
             // even when the oldest and newest samples straddle the wrap.
-            history_[latest_] = history_[latest_ + kHistory] = sample;
+            history_l_[latest_] = history_l_[latest_ + kHistory] = sl_in;
+            history_r_[latest_] = history_r_[latest_ + kHistory] = sr_in;
             while (ahead_ >= kLookahead) {
                 const auto distance = static_cast<std::size_t>(std::ceil(ahead_));
                 const double fraction = distance - ahead_;
@@ -59,33 +62,29 @@ class RateConverter {
                 const float mix = static_cast<float>(phase - index);
                 float left = 0, right = 0;
                 const auto center = (latest_ + kHistory - distance) & (kHistory - 1);
-                const auto *window = history_.data() + ((center + kHistory - (kLookahead - 1)) & (kHistory - 1));
-                const float *c0 = coefficients[index].data();
-                const float *c1 = coefficients[index + 1].data();
+                const auto base = (center + kHistory - (kLookahead - 1)) & (kHistory - 1);
+                const float *wl = history_l_.data() + base;
+                const float *wr = history_r_.data() + base;
+                const float *c0 = tbl.c[index].data();
+                const float *cd = tbl.d[index].data();
 #ifdef __wasm_simd128__
                 const v128_t vmix = wasm_f32x4_splat(mix);
-                v128_t acc0 = wasm_f32x4_splat(0.0f);
-                v128_t acc1 = wasm_f32x4_splat(0.0f);
+                v128_t acc_l = wasm_f32x4_splat(0.0f);
+                v128_t acc_r = wasm_f32x4_splat(0.0f);
                 for (std::size_t tap = 0; tap < kTaps; tap += 4) {
-                    const v128_t a = wasm_v128_load(c0 + tap);
-                    const v128_t b = wasm_v128_load(c1 + tap);
-                    const v128_t w = wasm_f32x4_add(a, wasm_f32x4_mul(wasm_f32x4_sub(b, a), vmix));
-                    const v128_t s0 = wasm_v128_load(&window[tap][0]);
-                    const v128_t s1 = wasm_v128_load(&window[tap + 2][0]);
-                    const v128_t w01 = wasm_i32x4_shuffle(w, w, 0, 0, 1, 1);
-                    const v128_t w23 = wasm_i32x4_shuffle(w, w, 2, 2, 3, 3);
-                    acc0 = wasm_f32x4_add(acc0, wasm_f32x4_mul(s0, w01));
-                    acc1 = wasm_f32x4_add(acc1, wasm_f32x4_mul(s1, w23));
+                    const v128_t w = wasm_f32x4_add(wasm_v128_load(c0 + tap), wasm_f32x4_mul(wasm_v128_load(cd + tap), vmix));
+                    acc_l = wasm_f32x4_add(acc_l, wasm_f32x4_mul(wasm_v128_load(wl + tap), w));
+                    acc_r = wasm_f32x4_add(acc_r, wasm_f32x4_mul(wasm_v128_load(wr + tap), w));
                 }
-                const v128_t sum = wasm_f32x4_add(acc0, acc1);
-                left = wasm_f32x4_extract_lane(sum, 0) + wasm_f32x4_extract_lane(sum, 2);
-                right = wasm_f32x4_extract_lane(sum, 1) + wasm_f32x4_extract_lane(sum, 3);
+                left = (wasm_f32x4_extract_lane(acc_l, 0) + wasm_f32x4_extract_lane(acc_l, 1)) +
+                       (wasm_f32x4_extract_lane(acc_l, 2) + wasm_f32x4_extract_lane(acc_l, 3));
+                right = (wasm_f32x4_extract_lane(acc_r, 0) + wasm_f32x4_extract_lane(acc_r, 1)) +
+                        (wasm_f32x4_extract_lane(acc_r, 2) + wasm_f32x4_extract_lane(acc_r, 3));
 #else
                 for (std::size_t tap = 0; tap < kTaps; ++tap) {
-                    const float a = c0[tap];
-                    const float weight = a + (c1[tap] - a) * mix;
-                    left += window[tap][0] * weight;
-                    right += window[tap][1] * weight;
+                    const float weight = c0[tap] + cd[tap] * mix;
+                    left += wl[tap] * weight;
+                    right += wr[tap] * weight;
                 }
 #endif
                 emit(left, right);
@@ -96,7 +95,10 @@ class RateConverter {
     }
 
   private:
-    using Tables = std::array<std::array<float, kTaps>, kPhases + 1>;
+    struct Tables {
+        std::array<std::array<float, kTaps>, kPhases + 1> c{};
+        std::array<std::array<float, kTaps>, kPhases> d{};
+    };
     static const Tables &tables() {
         static const Tables coefficients = [] {
             Tables result{};
@@ -113,14 +115,17 @@ class RateConverter {
                     weights[tap] = sinc * window;
                     sum += weights[tap];
                 }
-                for (std::size_t tap = 0; tap < kTaps; ++tap) result[phase][tap] = static_cast<float>(weights[tap] / sum);
+                for (std::size_t tap = 0; tap < kTaps; ++tap) result.c[phase][tap] = static_cast<float>(weights[tap] / sum);
             }
+            for (std::size_t phase = 0; phase < kPhases; ++phase)
+                for (std::size_t tap = 0; tap < kTaps; ++tap) result.d[phase][tap] = result.c[phase + 1][tap] - result.c[phase][tap];
             return result;
         }();
         return coefficients;
     }
 
-    std::array<std::array<float, 2>, 2 * kHistory> history_{};
+    std::array<float, 2 * kHistory> history_l_{};
+    std::array<float, 2 * kHistory> history_r_{};
     std::size_t latest_ = 0;
     double ahead_ = 0;
     bool started_ = false;

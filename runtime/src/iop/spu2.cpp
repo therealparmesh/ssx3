@@ -119,16 +119,22 @@ void decode_block(Voice &v, std::int16_t *out) {
     const std::uint32_t at = v.next & kRamMask;
     const std::uint16_t header = g_ram[at];
     const int shift = header & 0xF, filter = std::min((header >> 4) & 0xF, 4);
+    const int f0 = kFilter[filter][0], f1 = kFilter[filter][1];
     const unsigned flags = header >> 8;
-    for (int i = 0; i < 28; ++i) {
-        const std::uint16_t word = g_ram[(at + 1 + i / 4) & kRamMask];
-        std::int32_t sample = static_cast<std::int16_t>(((word >> ((i & 3) * 4)) & 0xF) << 12) >> shift;
-        sample += (v.s1 * kFilter[filter][0] + v.s2 * kFilter[filter][1] + 32) >> 6;
-        sample = std::clamp(sample, -32768, 32767);
-        v.s2 = v.s1;
-        v.s1 = sample;
-        out[i] = static_cast<std::int16_t>(sample);
+    std::int32_t s1 = v.s1, s2 = v.s2;
+    for (int w = 0; w < 7; ++w) {
+        const std::uint16_t word = g_ram[(at + 1 + w) & kRamMask];
+        for (int b = 0; b < 4; ++b) {
+            std::int32_t sample = static_cast<std::int16_t>(((word >> (b * 4)) & 0xF) << 12) >> shift;
+            sample += (s1 * f0 + s2 * f1 + 32) >> 6;
+            sample = std::clamp(sample, -32768, 32767);
+            s2 = s1;
+            s1 = sample;
+            out[w * 4 + b] = static_cast<std::int16_t>(sample);
+        }
     }
+    v.s1 = s1;
+    v.s2 = s2;
     v.block[out == v.buffer ? 0 : 1] = at;
     block_end(v)[out == v.buffer ? 0 : 1] = (flags & 1u) != 0;
     if ((flags & 4u) && !v.lsax_written) v.lsax = at;
@@ -390,10 +396,12 @@ void render_effect(int core, const std::int32_t input[2], std::int16_t output[2]
 // IRQA 0x400) use that as their audio clock. One range check per ring per batch keeps it cheap.
 void write_rings(int core, const std::int16_t (*rings)[kBatch]) {
     const auto pos = static_cast<std::uint32_t>(g_next_tick / (kBatch * kCyclesPerSample) % (kRingWords / kBatch) * kBatch);
+    const bool any_ring_irq = ((g_cores[0].attr & 0x40u) && !g_cores[0].irq && g_cores[0].irqa < 0x2000u) ||
+                              ((g_cores[1].attr & 0x40u) && !g_cores[1].irq && g_cores[1].irqa < 0x2000u);
     for (std::uint32_t r = 0; r < 8; ++r) {
         const std::uint32_t at = (r < 4 ? 0u : 0x1000u) + core * 0x800u + (r & 3u) * kRingWords + pos;
-        for (unsigned n = 0; n < kBatch; ++n) g_ram[at + n] = static_cast<std::uint16_t>(rings[r][n]);
-        check_irq(at, kBatch);
+        std::memcpy(&g_ram[at], rings[r], kBatch * sizeof(std::int16_t));
+        if (any_ring_irq) check_irq(at, kBatch);
     }
 }
 

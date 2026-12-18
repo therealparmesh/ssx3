@@ -937,6 +937,12 @@ struct CachedDecode {
 };
 std::vector<Decode> g_decodes;
 std::vector<CachedDecode> g_decoded_cache;
+struct LastClut {
+    bool valid = false;
+    std::uint32_t params[8] = {};
+    Range range{};
+};
+LastClut g_last_clut;
 
 std::uint64_t hash_decode_key(const std::uint32_t (&key)[9]) {
     std::uint64_t h = 14695981039346656037ull;
@@ -959,14 +965,16 @@ void invalidate_decoded_range(const Range &r) {
 bool plan_decodes(std::uint32_t prims) {
     Batch &b = g_batch;
     g_decodes.clear();
-    if (!g_decode || prims <= kDecodePrims) return false;
+    if (!g_decode) return false;
+    const bool allow_new = prims > kDecodePrims;
     bool complete = true;
-    std::uint32_t reused = 0;
+    std::uint32_t reused = 0, textured = 0;
     const std::uint32_t setups = static_cast<std::uint32_t>(b.setups.size() / kSetupWords);
     static const int kKey[] = {12, 13, 14, 15, 16, 17, 20, 22};
     for (std::uint32_t i = 0; i < setups; ++i) {
         std::uint32_t *w = b.setups.data() + i * kSetupWords;
         if (!(w[0] & 2u)) continue;
+        ++textured;
         // CLAMP can differ between two uses of the same texture. Check
         // each sampling region before reusing another setup's decode.
         const std::uint32_t tw = w[15] & 0xFFu, th = w[15] >> 8;
@@ -992,6 +1000,10 @@ bool plan_decodes(std::uint32_t prims) {
             }
         }
         if (shared) continue;
+        if (!allow_new) {
+            complete = false;
+            continue;
+        }
         const std::uint32_t words = 1u << (tw + th);
         const Range tex_range = pages(w[12], w[13], w[14], 0, 0, (1 << tw) - 1, (1 << th) - 1);
         if (g_decoded_used + words > kDecodedWords || (g_scale > 1 && rendered(tex_range))) {
@@ -1010,7 +1022,7 @@ bool plan_decodes(std::uint32_t prims) {
     }
     // A single direct sample requires the general pipeline for the whole
     // batch. Splitting it could change primitive order or feedback reads.
-    return complete && (!g_decodes.empty() || reused > 0);
+    return complete && (!g_decodes.empty() || reused > 0 || textured == 0);
 }
 
 std::uint32_t snapshot_batch(std::uint32_t prims, const Range &fb, const Range &z, std::uint32_t &lo, std::uint32_t &hi) {
@@ -1150,16 +1162,18 @@ void flush_batch() {
     const Range z = b.zwrite ? pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy) : Range{};
     std::uint32_t snapshot_lo, snapshot_hi;
     const std::uint32_t snapshot = snapshot_batch(prims, fb, z, snapshot_lo, snapshot_hi);
-    const std::uint32_t param =
-        push_params({grid.origin, prim_offset, setup_offset, grid.tiles, grid.list, snapshot_lo, snapshot_hi, grid.mode, attribute_offset});
-    note_raster(prims, grid.tiles, grid.entries, snapshot);
     const bool no_wrap = fb.hi <= kMemorySize && (!b.zwrite || z.hi <= kMemorySize);
+    const std::uint32_t param = push_params(
+        {grid.origin, prim_offset, setup_offset, grid.tiles, grid.list, snapshot_lo, snapshot_hi, grid.mode | (no_wrap ? 4u : 0u), attribute_offset});
+    note_raster(prims, grid.tiles, grid.entries, snapshot);
     g_commands.push_back({(decoded && no_wrap) ? kDecodedRaster : kRaster, grid.width, grid.height, param});
     mark_rendered(fb);
     invalidate_decoded_range(fb);
+    if (g_last_clut.valid && g_last_clut.range.overlaps(fb.lo, fb.hi)) g_last_clut.valid = false;
     if (b.zwrite) {
         mark_rendered(z);
         invalidate_decoded_range(z);
+        if (g_last_clut.valid && g_last_clut.range.overlaps(z.lo, z.hi)) g_last_clut.valid = false;
     }
 #ifdef __EMSCRIPTEN__
     if (recovery.enabled) {
@@ -1250,6 +1264,7 @@ void emit_all() {
 void queue_pre(const PreOp &op) {
     if (!op.clut) {
         g_readback_cache.invalidate(op.range.lo, op.range.hi);
+        if (g_last_clut.valid && g_last_clut.range.overlaps(op.range.lo, op.range.hi)) g_last_clut.valid = false;
 #ifdef __EMSCRIPTEN__
         if (recovery.enabled) recovery.dirty.add(op.range.lo, op.range.hi);
 #endif
@@ -1585,8 +1600,8 @@ void submit(WGPUTextureView present_view = nullptr, WGPUBuffer copy_target = nul
     if (!upload)
 #endif
     {
-        wgpuQueueWriteBuffer(g_queue, g_data, 0, g_arena.data(), g_arena.size() * 4);
-        wgpuQueueWriteBuffer(g_queue, g_params, 0, g_param_records.data(), g_param_records.size() * kParamStride);
+        if (!g_arena.empty()) wgpuQueueWriteBuffer(g_queue, g_data, 0, g_arena.data(), g_arena.size() * 4);
+        if (!g_param_records.empty()) wgpuQueueWriteBuffer(g_queue, g_params, 0, g_param_records.data(), g_param_records.size() * kParamStride);
     }
     if (g_query_ready) {
         const void *mapped = wgpuBufferGetConstMappedRange(g_query_read, 0, 16);
@@ -2364,6 +2379,7 @@ void local_copy(const State &s) {
                                   (static_cast<int>(pos >> 48) & 0x7FF) + static_cast<int>(h) - 1);
     mark_rendered(dst_pages);
     invalidate_decoded_range(dst_pages);
+    g_last_clut.valid = false;
 #ifdef __EMSCRIPTEN__
     if (recovery.enabled) recovery.dirty.add(dst_pages.lo, dst_pages.hi);
 #endif
@@ -2396,9 +2412,14 @@ void load_clut(std::uint64_t tex0, std::uint64_t texclut) {
     const std::uint32_t rec[10] = {
         g_clut_slot, next, cbp, cpsm, csm, static_cast<std::uint32_t>(tex0 >> 56) & 0x1Fu, (psm == PSMT8 || psm == PSMT8H) ? 1u : 0u,
         cbw,         cou,  cov};
-    std::memcpy(op.rec, rec, sizeof rec);
     op.range = csm ? region(cbp, cbw, cpsm, static_cast<int>(cou * 16 + 255), static_cast<int>(cov)) : region(cbp, 1, cpsm, 15, 15);
+    if (g_last_clut.valid && std::memcmp(g_last_clut.params, rec + 2, sizeof g_last_clut.params) == 0 && !batch_conflict(op.range, true))
+        return;
+    std::memcpy(op.rec, rec, sizeof rec);
     queue_pre(op);
+    g_last_clut.valid = true;
+    std::memcpy(g_last_clut.params, rec + 2, sizeof g_last_clut.params);
+    g_last_clut.range = op.range;
     if (!g_decoded_cache.empty())
         std::erase_if(g_decoded_cache, [next](const CachedDecode &c) { return c.key[8] == next; });
     g_clut_slot = next;
@@ -2470,6 +2491,7 @@ void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, co
     g_readback_cache.clear();
     g_decoded_used = 0;
     g_decoded_cache.clear();
+    g_last_clut.valid = false;
     const std::size_t words = kMemorySize / 4;
     const std::uint32_t from = scale * scale, to = g_scale * g_scale;
     std::fill(std::begin(g_rendered), std::end(g_rendered), from == to && to > 1);
@@ -2677,7 +2699,7 @@ struct Copy {
     WGPUBuffer buffer = nullptr;
     WGPUFuture future{};
     std::uint64_t size = 0, order = 0;
-    std::uint32_t width = 0, height = 0;
+    std::uint32_t width = 0, height = 0, rows = 0;
     bool busy = false, ready = false, complete = false, halved = false;
 };
 Copy g_copies[3];
@@ -2723,6 +2745,7 @@ bool restore_device() {
     g_readback_cache.clear();
     g_decoded_used = 0;
     g_decoded_cache.clear();
+    g_last_clut.valid = false;
     if (r.have_snapshot) {
         wgpuQueueWriteBuffer(g_queue, g_vram, 0, r.snapshot.get(), g_copy_words * 4);
         wgpuQueueWriteBuffer(g_queue, g_clut, r.slot * kClutEntries * 4, r.snapshot.get() + g_copy_words, kClutEntries * 4);
@@ -2783,7 +2806,8 @@ void service_recovery() {
 
 // Claim a completed readback once. A dry presenter can use it between
 // submissions without waiting for a new display request or advancing the GPU.
-bool take_ready_display(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height, bool &halved) {
+bool take_ready_display(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height, bool &halved,
+                        bool *compact_halved) {
 #ifdef __EMSCRIPTEN__
     if (recovery.lost || map_failed) return false;
 #endif
@@ -2791,13 +2815,26 @@ bool take_ready_display(std::vector<std::uint32_t> &rgba, std::uint32_t &width, 
     for (Copy &c : g_copies)
         if (c.ready && (!newest || c.order > newest->order)) newest = &c;
     if (!newest) return false;
-    const std::uint64_t bytes = static_cast<std::uint64_t>(newest->width) * newest->height * 4;
-    rgba.resize(static_cast<std::size_t>(newest->width) * newest->height);
+    const std::uint32_t read_rows = newest->rows ? newest->rows : newest->height;
+    const std::uint64_t bytes = static_cast<std::uint64_t>(newest->width) * read_rows * 4;
+    const bool is_compact = newest->halved && read_rows < newest->height;
+    rgba.resize(static_cast<std::size_t>(newest->width) * (compact_halved && is_compact ? read_rows : newest->height));
     const bool copied = copy_mapped(newest->buffer, bytes, rgba.data());
     if (copied) {
         halved = newest->halved;
         width = newest->width;
         height = newest->height;
+        if (compact_halved) {
+            *compact_halved = is_compact;
+        } else if (is_compact) {
+            const std::size_t row_w = newest->width;
+            for (std::uint32_t y = read_rows; y-- > 0;) {
+                const std::uint32_t *src = rgba.data() + static_cast<std::size_t>(y) * row_w;
+                if (y * 2u + 1u < newest->height)
+                    std::memcpy(rgba.data() + static_cast<std::size_t>(y * 2u + 1u) * row_w, src, row_w * 4);
+                if (y > 0) std::memcpy(rgba.data() + static_cast<std::size_t>(y * 2u) * row_w, src, row_w * 4);
+            }
+        }
     }
     for (Copy &c : g_copies)
         if (c.ready && c.order <= newest->order) {
@@ -2807,7 +2844,8 @@ bool take_ready_display(std::vector<std::uint32_t> &rgba, std::uint32_t &width, 
     return copied;
 }
 
-bool display_async(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) {
+bool display_async(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height,
+                   bool *compact_halved) {
 #ifdef __EMSCRIPTEN__
     wgpuInstanceProcessEvents(g_instance);
 #else
@@ -2831,20 +2869,20 @@ bool display_async(const DisplaySource &src, std::vector<std::uint32_t> &rgba, s
 #endif
     }
     bool halved = false;
-    const bool copied = take_ready_display(rgba, width, height, halved);
+    const bool copied = take_ready_display(rgba, width, height, halved, compact_halved);
     Copy *slot = nullptr;
     for (Copy &c : g_copies)
         if (!c.busy) slot = &c;
     if (slot) {
-        const std::uint64_t bytes = static_cast<std::uint64_t>(src.width) * src.height * g_scale * g_scale * 4;
+        const std::uint32_t disp_h = src.halved ? (src.height * g_scale + 1u) / 2u : src.height * g_scale;
+        const std::uint64_t bytes = static_cast<std::uint64_t>(src.width) * g_scale * disp_h * 4;
         if (slot->size < bytes) {
             retire_buffer(slot->buffer);
             slot->size = bytes;
             slot->buffer = make_buffer(bytes, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
         }
         flush_all();
-        const std::uint32_t param = push_params({src.fbp, src.fbw, src.psm, src.dbx, src.dby, src.width, src.height, src.halved ? 1u : 0u});
-        const std::uint32_t disp_h = src.halved ? (src.height * g_scale + 1u) / 2u : src.height * g_scale;
+        const std::uint32_t param = push_params({src.fbp, src.fbw, src.psm, src.dbx, src.dby, src.width, src.height, src.halved ? 2u : 0u});
         g_commands.push_back({kDisplay, (src.width * g_scale + 7) / 8, (disp_h + 7) / 8, param});
         submit(nullptr, slot->buffer, bytes);
         slot->busy = true;
@@ -2853,6 +2891,7 @@ bool display_async(const DisplaySource &src, std::vector<std::uint32_t> &rgba, s
         slot->halved = src.halved;
         slot->width = src.width * g_scale;
         slot->height = src.height * g_scale;
+        slot->rows = disp_h;
         WGPUBufferMapCallbackInfo cb = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
         cb.mode = WGPUCallbackMode_AllowProcessEvents;
         cb.callback = [](WGPUMapAsyncStatus status, WGPUStringView, void *copy, void *) {

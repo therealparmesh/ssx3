@@ -241,8 +241,17 @@ fn upload(@builtin(global_invocation_id) gid: vec3<u32>) {
     let k = i - data[r + 11u];
     let rrw = data[r + 5u];
     let p = data[r + 6u] + k;
-    let row = p / rrw;
-    let x = (data[r + 3u] + (p - row * rrw)) & 0x7FFu;
+    var row: u32;
+    var col: u32;
+    if ((rrw & (rrw - 1u)) == 0u) {
+        let sh = countTrailingZeros(rrw);
+        row = p >> sh;
+        col = p & (rrw - 1u);
+    } else {
+        row = p / rrw;
+        col = p - row * rrw;
+    }
+    let x = (data[r + 3u] + col) & 0x7FFu;
     let y = (data[r + 4u] + row) & 0x7FFu;
     let bpp = data[r + 10u] & 0xFFu;
     var v = 0u;
@@ -299,14 +308,18 @@ fn load_clut(@builtin(local_invocation_index) k: u32) {
         let r = prm(0u) + n * 12u;
         let src = data[r] * CLUT_ENTRIES;
         let dst = data[r + 1u] * CLUT_ENTRIES;
-        clut[dst + k] = clut[src + k];
-        clut[dst + k + 256u] = clut[src + k + 256u];
-        storageBarrier();
         let cbp = data[r + 2u];
         let cpsm = data[r + 3u];
         let csm = data[r + 4u];
         let csa = data[r + 5u];
         let eight = data[r + 6u] != 0u;
+        if (csm == 0u && eight) {
+            clut[dst + k + 256u] = clut[src + k + 256u];
+        } else {
+            clut[dst + k] = clut[src + k];
+            clut[dst + k + 256u] = clut[src + k + 256u];
+            storageBarrier();
+        }
         var entries = 16u;
         if (eight) {
             entries = 256u;
@@ -329,7 +342,9 @@ fn load_clut(@builtin(local_invocation_index) k: u32) {
                 clut[dst + slot] = load_at(addr(cf, x, y), 0u);
             }
         }
-        storageBarrier();
+        if (n + 1u < count) {
+            storageBarrier();
+        }
     }
 }
 
@@ -337,7 +352,8 @@ fn load_clut(@builtin(local_invocation_index) k: u32) {
 fn display(@builtin(global_invocation_id) gid: vec3<u32>) {
     let w = prm(5u) * SCALE;
     let h = prm(6u) * SCALE;
-    let halved = prm(7u) != 0u;
+    let mode_h = prm(7u);
+    let halved = mode_h != 0u;
     let limit_y = select(h, (h + 1u) / 2u, halved);
     if (gid.x >= w || gid.y >= limit_y) {
         return;
@@ -351,7 +367,7 @@ fn display(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let out = c | 0xFF000000u;
     let base = prm(8u);
-    if (halved) {
+    if (mode_h == 1u) {
         let oy = gid.y * 2u;
         scratch[base + oy * w + gid.x] = out;
         if (oy + 1u < h) {
@@ -428,27 +444,45 @@ fn load_setup(at: u32) -> Setup {
     s.fpsm = data[at + 3u];
     s.fbmsk = data[at + 4u];
     s.modes = data[at + 7u];
-    s.aref = data[at + 8u];
-    s.fix = data[at + 9u];
-    s.tw = data[at + 15u] & 0xFFu;
-    s.th = data[at + 15u] >> 8u;
-    s.minu = data[at + 18u] & 0xFFFFu;
-    s.maxu = data[at + 18u] >> 16u;
-    s.minv = data[at + 19u] & 0xFFFFu;
-    s.maxv = data[at + 19u] >> 16u;
-    s.fogcol = data[at + 21u];
-    s.zmax = data[at + 23u];
-    s.dec = data[at + 24u];
-    if (!DECODED_ONLY) {
-        s.tbp = data[at + 12u];
-        s.tbw = data[at + 13u];
-        s.tpsm = data[at + 14u];
-        s.cpsm = data[at + 16u];
-        s.csa = data[at + 17u];
-        s.ta0 = data[at + 20u] & 0xFFu;
-        s.ta1 = (data[at + 20u] >> 8u) & 0xFFu;
-        s.clut = data[at + 22u];
-        s.tf = fmt_of(s.tpsm, s.tbp, s.tbw);
+    if ((s.flags & F_ATE) != 0u) {
+        s.aref = data[at + 8u];
+    }
+    if ((s.flags & F_ABE) != 0u && ((s.modes >> 16u) & 3u) >= 2u) {
+        s.fix = data[at + 9u];
+    }
+    if ((s.flags & F_FGE) != 0u) {
+        s.fogcol = data[at + 21u];
+    }
+    if ((s.flags & F_ZTE) != 0u) {
+        s.zmax = data[at + 23u];
+    }
+    if ((s.flags & F_TME) != 0u) {
+        let twh = data[at + 15u];
+        s.tw = twh & 0xFFu;
+        s.th = twh >> 8u;
+        if (((s.modes >> 24u) & 3u) >= 2u) {
+            let mu = data[at + 18u];
+            s.minu = mu & 0xFFFFu;
+            s.maxu = mu >> 16u;
+        }
+        if (((s.modes >> 26u) & 3u) >= 2u) {
+            let mv = data[at + 19u];
+            s.minv = mv & 0xFFFFu;
+            s.maxv = mv >> 16u;
+        }
+        s.dec = data[at + 24u];
+        if (!DECODED_ONLY && s.dec == 0xFFFFFFFFu) {
+            s.tbp = data[at + 12u];
+            s.tbw = data[at + 13u];
+            s.tpsm = data[at + 14u];
+            s.cpsm = data[at + 16u];
+            s.csa = data[at + 17u];
+            let ta = data[at + 20u];
+            s.ta0 = ta & 0xFFu;
+            s.ta1 = (ta >> 8u) & 0xFFu;
+            s.clut = data[at + 22u];
+            s.tf = fmt_of(s.tpsm, s.tbp, s.tbw);
+        }
     }
     return s;
 }
@@ -515,9 +549,10 @@ var<private> z_dirty: bool = false;
 var<private> z_word: u32 = 0u;
 var<private> fl_idx: u32 = 0u;
 var<private> zl_idx: u32 = 0u;
+var<private> fl_word_addr: u32 = 0u;
 
 fn load_fb_cached(l: Loc, k: u32) -> u32 {
-    if (DECODED_ONLY && fb_cache_on) {
+    if (fb_cache_on) {
         if (!fb_loaded) {
             fb_word = atomicLoad(&vram[fl_idx]);
             fb_loaded = true;
@@ -528,7 +563,7 @@ fn load_fb_cached(l: Loc, k: u32) -> u32 {
 }
 
 fn load_z_cached(l: Loc, k: u32) -> u32 {
-    if (DECODED_ONLY && z_cache_on) {
+    if (z_cache_on) {
         if (!z_loaded) {
             z_word = atomicLoad(&vram[zl_idx]);
             z_loaded = true;
@@ -541,6 +576,9 @@ fn load_z_cached(l: Loc, k: u32) -> u32 {
 fn load_texel(l: Loc, k: u32) -> u32 {
     if (l.word >= snapshot_lo && l.word < snapshot_hi) {
         return (scratch[(l.word - snapshot_lo) * SCALE * SCALE + k] >> l.shift) & l.mask;
+    }
+    if (!DECODED_ONLY && fb_cache_on && fb_loaded && l.word == fl_word_addr) {
+        return (fb_word >> l.shift) & l.mask;
     }
     return load_at(l, k);
 }
@@ -652,7 +690,7 @@ fn pack16(v: u32) -> u32 {
 }
 
 fn write_frame(s: Setup, l: Loc, k: u32, c: u32, mask: u32) {
-    if (DECODED_ONLY && fb_cache_on) {
+    if (fb_cache_on) {
         if (s.fpsm == 0x01u) {
             if (!fb_loaded) {
                 fb_word = atomicLoad(&vram[fl_idx]);
@@ -711,14 +749,7 @@ struct Attr {
     z: u32,
 }
 
-fn plot(s: Setup, y: i32, k: u32, at: Attr, fl: Loc, zl: Loc) {
-    let scanmsk = mode(s, 28u, 2u);
-    if (scanmsk == 2u && (y & 1) == 0) {
-        return;
-    }
-    if (scanmsk == 3u && (y & 1) != 0) {
-        return;
-    }
+fn plot(s: Setup, y: i32, k: u32, at: Attr, fl: Loc, zl: Loc, z_tested: bool) {
     let z = min(at.z, s.zmax);
 
     var dst = 0u;
@@ -732,7 +763,7 @@ fn plot(s: Setup, y: i32, k: u32, at: Attr, fl: Loc, zl: Loc) {
     }
 
     let zte = has(s, F_ZTE);
-    if (zte) {
+    if (zte && !z_tested) {
         let ztst = mode(s, 8u, 2u);
         if (ztst == 0u) {
             return;
@@ -876,7 +907,7 @@ fn plot(s: Setup, y: i32, k: u32, at: Attr, fl: Loc, zl: Loc) {
         write_frame(s, fl, k, u32(r) | (u32(g) << 8u) | (u32(b) << 16u) | (out_a << 24u), mask);
     }
     if (write_z && zte) {
-        if (DECODED_ONLY && z_cache_on) {
+        if (z_cache_on) {
             if (zl.mask == 0xFFFFFFu) {
                 if (!z_loaded) {
                     z_word = atomicLoad(&vram[zl_idx]);
@@ -962,7 +993,7 @@ fn triangle_weights(p: u32, x: i32, y: i32, k: u32, px: f32, py: f32) -> vec3f {
 }
 
 fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32, kind: u32, weights: vec3f, fl: Loc, zl: Loc,
-            vertices: vec3u, fog: u32) {
+            vertices: vec3u, fog: u32, pz: u32, z_tested: bool) {
     let format = select(0u, select(2u, 1u, has(s, F_FST)), has(s, F_TME));
     var at: Attr;
     switch kind {
@@ -983,53 +1014,63 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32, kind: u3
             if (has(s, F_TME) || has(s, F_FGE)) {
                 t = vertex_tex(vertices.x, fog, format) * w0 + vertex_tex(vertices.y, fog >> 8u, format) * w1 + vertex_tex(vertices.z, fog >> 16u, format) * w2;
             }
-            at = Attr(c.x, c.y, c.z, c.w, t.x, t.y, t.z, t.w, z_at(p, fat(p + 8u) * w1 + fat(p + 9u) * w2));
+            at = Attr(c.x, c.y, c.z, c.w, t.x, t.y, t.z, t.w, pz);
         }
         case 1u {
             let x0 = fat(p + 4u);
             let y0 = fat(p + 5u);
             let dx = fat(p + 6u);
             let dy = fat(p + 7u);
-            let a = vertex_tex(vertices.x, fog, format);
-            let b = vertex_tex(vertices.y, fog >> 8u, format);
-            var du = b.x - a.x;
-            var dv = b.y - a.y;
-            if (has(s, F_FST)) {
-                du = du / 16.0;
-                dv = dv / 16.0;
-            } else {
-                var q = b.z;
-                if (q == 0.0) {
-                    q = 1.0;
+            if (SCALE > 1u) {
+                let cx = f32(x);
+                let cy = f32(y);
+                if (cx < min(x0, x0 + dx) || cx >= max(x0, x0 + dx) || cy < min(y0, y0 + dy) || cy >= max(y0, y0 + dy)) {
+                    return;
                 }
-                du = du / q * f32(1u << s.tw);
-                dv = dv / q * f32(1u << s.th);
-            }
-            var ux = px;
-            var uy = py;
-            let direct = s.tpsm == 0x00u || s.tpsm == 0x01u || s.tpsm == 0x02u || s.tpsm == 0x0Au || s.tpsm >= 0x30u;
-            let point = has(s, F_TME) && (!has(s, F_BILINEAR) || direct);
-            if (point && abs(du) >= abs(dx) * 0.999) {
-                ux = f32(x);
-            }
-            if (point && abs(dv) >= abs(dy) * 0.999) {
-                uy = f32(y);
-            }
-            let cx = f32(x);
-            let cy = f32(y);
-            if (SCALE > 1u && (cx < min(x0, x0 + dx) || cx >= max(x0, x0 + dx) || cy < min(y0, y0 + dy) || cy >= max(y0, y0 + dy))) {
-                return;
-            }
-            var tx = 0.0;
-            var ty = 0.0;
-            if (dx != 0.0) {
-                tx = (ux - x0) / dx;
-            }
-            if (dy != 0.0) {
-                ty = (uy - y0) / dy;
             }
             let c = vertex_attr(vertices.y);
-            at = Attr(c.x, c.y, c.z, c.w, a.x + (b.x - a.x) * tx, a.y + (b.y - a.y) * ty, b.z, b.w, data[p + 1u]);
+            if (!has(s, F_TME)) {
+                at = Attr(c.x, c.y, c.z, c.w, 0.0, 0.0, 1.0, f32((fog >> 8u) & 255u), pz);
+            } else {
+                let a = vertex_tex(vertices.x, fog, format);
+                let b = vertex_tex(vertices.y, fog >> 8u, format);
+                var ux = px;
+                var uy = py;
+                if (SCALE > 1u) {
+                    let direct = s.tpsm == 0x00u || s.tpsm == 0x01u || s.tpsm == 0x02u || s.tpsm == 0x0Au || s.tpsm >= 0x30u;
+                    if (!has(s, F_BILINEAR) || direct) {
+                        var du = b.x - a.x;
+                        var dv = b.y - a.y;
+                        if (has(s, F_FST)) {
+                            du = du * 0.0625;
+                            dv = dv * 0.0625;
+                        } else {
+                            var q = b.z;
+                            if (q == 0.0) {
+                                q = 1.0;
+                            }
+                            let inv_q = 1.0 / q;
+                            du = du * inv_q * f32(1u << s.tw);
+                            dv = dv * inv_q * f32(1u << s.th);
+                        }
+                        if (abs(du) >= abs(dx) * 0.999) {
+                            ux = f32(x);
+                        }
+                        if (abs(dv) >= abs(dy) * 0.999) {
+                            uy = f32(y);
+                        }
+                    }
+                }
+                var tx = 0.0;
+                var ty = 0.0;
+                if (dx != 0.0) {
+                    tx = (ux - x0) / dx;
+                }
+                if (dy != 0.0) {
+                    ty = (uy - y0) / dy;
+                }
+                at = Attr(c.x, c.y, c.z, c.w, a.x + (b.x - a.x) * tx, a.y + (b.y - a.y) * ty, b.z, b.w, pz);
+            }
         }
         case 2u {
             let x0 = fat(p + 4u);
@@ -1081,7 +1122,7 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32, kind: u3
             at = Attr(c.x, c.y, c.z, c.w, t.x, t.y, t.z, t.w, data[p + 1u]);
         }
     }
-    plot(s, y, k, at, fl, zl);
+    plot(s, y, k, at, fl, zl, z_tested);
 }
 
 @compute @workgroup_size(64)
@@ -1132,7 +1173,9 @@ fn resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
 @compute @workgroup_size(16, 16)
 fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
     let index = wid.x + wid.y * 1024u;
-    let direct = prm(7u) == 2u;
+    let grid_mode = prm(7u) & 3u;
+    let no_wrap = (prm(7u) & 4u) != 0u;
+    let direct = grid_mode == 2u;
     if (!direct && index >= prm(3u)) {
         return;
     }
@@ -1144,7 +1187,7 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
         first = 0u;
         // Direct grids carry the primitive count instead of a list offset.
         end = prm(4u);
-    } else if (SCALE == 1u && prm(7u) == 1u) {
+    } else if (SCALE == 1u && grid_mode == 1u) {
         let tile = prm(0u) + index;
         let header = data[tile];
         tile_xy = vec2u(header & 127u, (header >> 7u) & 127u);
@@ -1184,8 +1227,9 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
     snapshot_hi = prm(6u);
     fl_idx = fl.word * SCALE * SCALE + k;
     zl_idx = zl.word * SCALE * SCALE + k;
-    fb_cache_on = DECODED_ONLY && fl.mask >= 0xFFFFFFu && fl.word != zl.word;
-    z_cache_on = DECODED_ONLY && zl.mask >= 0xFFFFFFu && fl.word != zl.word;
+    fl_word_addr = fl.word;
+    fb_cache_on = (DECODED_ONLY || no_wrap) && fl.mask >= 0xFFFFFFu && fl.word != zl.word;
+    z_cache_on = (DECODED_ONLY || no_wrap) && zl.mask >= 0xFFFFFFu && fl.word != zl.word;
     fb_loaded = false;
     fb_dirty = false;
     z_loaded = false;
@@ -1225,37 +1269,38 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
         if ((scanmsk == 2u && (y & 1) == 0) || (scanmsk == 3u && (y & 1) != 0)) {
             continue;
         }
-        if ((s_flags & F_ZTE) != 0u && kind != 2u) {
+        var pz = 0u;
+        let z_tested = kind != 2u;
+        if ((s_flags & F_ZTE) != 0u && z_tested) {
             let ztst = (s_modes >> 8u) & 3u;
             if (ztst == 0u) {
                 continue;
             }
-            if (ztst != 1u) {
+            if (ztst != 1u || (s_flags & F_ZMSK) == 0u) {
                 let zmax = data[setup_at + 23u];
-                var pz: u32;
                 if (kind == 0u) {
                     let w2 = 1.0 - weights.x - weights.y;
                     pz = min(z_at(p, fat(p + 8u) * weights.y + fat(p + 9u) * w2), zmax);
                 } else {
                     pz = min(data[p + 1u], zmax);
                 }
-                let old_z = load_z_cached(zl, k) & zmax;
-                if ((ztst == 2u && pz < old_z) || (ztst == 3u && pz <= old_z)) {
-                    continue;
+                if (ztst != 1u) {
+                    let old_z = load_z_cached(zl, k) & zmax;
+                    if ((ztst == 2u && pz < old_z) || (ztst == 3u && pz <= old_z)) {
+                        continue;
+                    }
                 }
             }
         }
         let s = load_setup(setups + (packed & 65535u) * SETUP_WORDS);
         let pair = data[p + 12u];
         let vertices = vec3u(attributes) + vec3u(pair & 65535u, pair >> 16u, packed >> 16u);
-        shade_at(p, s, x, y, k, px, py, kind, weights, fl, zl, vertices, flags);
+        shade_at(p, s, x, y, k, px, py, kind, weights, fl, zl, vertices, flags, pz, z_tested);
     }
-    if (DECODED_ONLY) {
-        if (fb_dirty) {
-            atomicStore(&vram[fl_idx], fb_word);
-        }
-        if (z_dirty) {
-            atomicStore(&vram[zl_idx], z_word);
-        }
+    if (fb_dirty) {
+        atomicStore(&vram[fl_idx], fb_word);
+    }
+    if (z_dirty) {
+        atomicStore(&vram[zl_idx], z_word);
     }
 }

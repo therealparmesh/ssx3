@@ -216,7 +216,7 @@ constexpr FastUnpack kFastUnpack[4][4][2] = {
 // With WL=1 the mask restarts at its low byte for every vector. These
 // streams take X/Y (or X/Y/Z) from the packet and the rest from ROW.
 // Decode only the supplied lanes, including a final unaligned V3-16.
-template <unsigned Components, class Element>
+template <unsigned Components, class Element, bool Offset = false>
 void unpack_row_tail(std::uint8_t *mem, std::uint32_t wrap, std::uint32_t addr, std::uint32_t stride, const std::uint32_t *row,
                      const std::uint32_t *data, std::uint32_t num) {
     const auto *src = reinterpret_cast<const std::uint8_t *>(data);
@@ -232,6 +232,7 @@ void unpack_row_tail(std::uint8_t *mem, std::uint32_t wrap, std::uint32_t addr, 
             value = wasm_v128_load64_zero(src);
             if constexpr (Components == 3) value = wasm_v128_load32_lane(src + 8, value, 2);
         }
+        if constexpr (Offset) value = wasm_i32x4_add(value, fill);
         if constexpr (Components == 2)
             value = wasm_i32x4_shuffle(value, fill, 0, 1, 6, 7);
         else
@@ -243,7 +244,8 @@ void unpack_row_tail(std::uint8_t *mem, std::uint32_t wrap, std::uint32_t addr, 
         Element input[Components];
         std::memcpy(input, src + n * sizeof input, sizeof input);
         std::uint32_t value[4] = {0, 0, row[2], row[3]};
-        for (unsigned j = 0; j < Components; ++j) value[j] = static_cast<std::uint32_t>(input[j]);
+        for (unsigned j = 0; j < Components; ++j)
+            value[j] = static_cast<std::uint32_t>(input[j]) + (Offset ? row[j] : 0u);
         std::memcpy(mem + (addr & (wrap - 1)) * 16, value, sizeof value);
     }
 #endif
@@ -282,21 +284,35 @@ void unpack(int unit, std::uint32_t cmd, const std::uint32_t *data) {
     std::uint32_t cycle = 0;
     std::uint8_t *mem = dry ? g_dry_run : vu_data(unit);
     const std::uint32_t wrap = vu_qwords(unit);
-    if (masked && mode == 0 && wl == 1 && cl >= 1 && (vl == 0 || (vl == 1 && !usn))) {
+    if (masked && (mode == 0 || mode == 1) && wl == 1 && cl >= 1 && (vl == 0 || (vl == 1 && !usn))) {
         const auto mask = u.mask & 0xffu;
         if (vn == 2 && mask == 0x40) {
-            if (vl == 0)
-                unpack_row_tail<3, std::uint32_t>(mem, wrap, addr, cl, u.row, data, num);
-            else
-                unpack_row_tail<3, std::int16_t>(mem, wrap, addr, cl, u.row, data, num);
+            if (mode == 0) {
+                if (vl == 0)
+                    unpack_row_tail<3, std::uint32_t, false>(mem, wrap, addr, cl, u.row, data, num);
+                else
+                    unpack_row_tail<3, std::int16_t, false>(mem, wrap, addr, cl, u.row, data, num);
+            } else {
+                if (vl == 0)
+                    unpack_row_tail<3, std::uint32_t, true>(mem, wrap, addr, cl, u.row, data, num);
+                else
+                    unpack_row_tail<3, std::int16_t, true>(mem, wrap, addr, cl, u.row, data, num);
+            }
             u.num = 0;
             return;
         }
         if (vn == 1 && mask == 0x50) {
-            if (vl == 0)
-                unpack_row_tail<2, std::uint32_t>(mem, wrap, addr, cl, u.row, data, num);
-            else
-                unpack_row_tail<2, std::int16_t>(mem, wrap, addr, cl, u.row, data, num);
+            if (mode == 0) {
+                if (vl == 0)
+                    unpack_row_tail<2, std::uint32_t, false>(mem, wrap, addr, cl, u.row, data, num);
+                else
+                    unpack_row_tail<2, std::int16_t, false>(mem, wrap, addr, cl, u.row, data, num);
+            } else {
+                if (vl == 0)
+                    unpack_row_tail<2, std::uint32_t, true>(mem, wrap, addr, cl, u.row, data, num);
+                else
+                    unpack_row_tail<2, std::int16_t, true>(mem, wrap, addr, cl, u.row, data, num);
+            }
             u.num = 0;
             return;
         }

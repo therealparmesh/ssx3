@@ -637,8 +637,10 @@ void push_audio(const std::int16_t *samples, std::size_t frames) {
         g_audio_peak_deviation = std::max(g_audio_peak_deviation, std::abs(g_audio_ratio - 1.0));
         const auto output = [&](float left, float right) {
             if (write - read >= kAudioFrames) std::abort(); // Reservation invariant, never silently overwrite.
-            const long l = std::lround(static_cast<double>(left) * 32768.0);
-            const long r = std::lround(static_cast<double>(right) * 32768.0);
+            const double lx = static_cast<double>(left) * 32768.0;
+            const double rx = static_cast<double>(right) * 32768.0;
+            const long l = static_cast<long>(lx >= 0.0 ? lx + 0.5 : lx - 0.5);
+            const long r = static_cast<long>(rx >= 0.0 ? rx + 0.5 : rx - 0.5);
             if (l < -32768 || l > 32767 || r < -32768 || r > 32767) ++g_audio_clipped_frames;
             const auto at = (write & (kAudioFrames - 1)) * 2;
             g_audio.samples[at] = static_cast<std::int16_t>(std::clamp(l, -32768L, 32767L));
