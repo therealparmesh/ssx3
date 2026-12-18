@@ -60,6 +60,13 @@ struct Event {
 std::uint64_t g_base = 0;
 std::int64_t g_given = 0;
 std::vector<Event> g_events;
+std::uint64_t g_next_event = UINT64_MAX;
+
+void refresh_next_event() {
+    std::uint64_t t = UINT64_MAX;
+    for (const Event &e : g_events) t = std::min(t, e.at);
+    g_next_event = t;
+}
 bool g_halted = false;
 std::string g_halt_reason;
 // The emulation thread advances this; status and GPU profiling read it too.
@@ -75,20 +82,22 @@ void frame_state(state::Stream &s) {
     if (s.loading()) g_frames.store(frames, std::memory_order_relaxed);
 }
 
-std::uint64_t next_event_time() {
-    std::uint64_t t = UINT64_MAX;
-    for (const Event &e : g_events) t = std::min(t, e.at);
-    return t;
-}
+std::uint64_t next_event_time() { return g_next_event; }
 
 void run_due_events() {
     sync_iop();
+    if (now() < g_next_event) return;
     for (;;) {
         const std::uint64_t t = now();
+        if (t < g_next_event) return;
         auto it = std::min_element(g_events.begin(), g_events.end(), [](const Event &a, const Event &b) { return a.at < b.at; });
-        if (it == g_events.end() || it->at > t) return;
+        if (it == g_events.end() || it->at > t) {
+            refresh_next_event();
+            return;
+        }
         auto action = std::move(it->action);
         g_events.erase(it);
+        refresh_next_event();
         action();
     }
 }
@@ -247,8 +256,17 @@ void set_budget(Cpu &c, std::int64_t cycles) {
 }
 
 void schedule(int event, std::uint64_t at, std::function<void()> action) {
-    g_events.erase(std::remove_if(g_events.begin(), g_events.end(), [&](const Event &e) { return e.id == event; }), g_events.end());
-    g_events.push_back({event, at, std::move(action)});
+    bool replaced = false;
+    for (Event &e : g_events) {
+        if (e.id == event) {
+            e.at = at;
+            e.action = std::move(action);
+            replaced = true;
+            break;
+        }
+    }
+    if (!replaced) g_events.push_back({event, at, std::move(action)});
+    refresh_next_event();
 }
 
 std::uint64_t scheduled_at(int event) {
@@ -317,6 +335,7 @@ void machine_state(state::Stream &s) {
         s.pod(e.at);
         if (s.loading()) e.action = event_action(e.id, e.at);
     });
+    if (s.loading()) refresh_next_event();
     kernel::state(s);
     hw::state(s);
     dmac::state(s);

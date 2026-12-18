@@ -1836,7 +1836,7 @@ bool init(Mode m) {
 #ifdef __EMSCRIPTEN__
     // clang-format off
     if (!recovery.attempted)
-        recovery.enabled = EM_ASM_INT({ return typeof Module.transferFrame === 'function'; });
+        recovery.enabled = EM_ASM_INT({ return typeof Module.transferFrame === 'function' && Module.gpuRecovery !== false; });
     // clang-format on
     ps2_webgpu_manage_futures();
     const WGPUInstanceFeatureName timed_wait = WGPUInstanceFeatureName_TimedWaitAny;

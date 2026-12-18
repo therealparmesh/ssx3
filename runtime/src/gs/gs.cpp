@@ -526,9 +526,11 @@ void vertex(std::uint32_t x, std::uint32_t y, std::uint32_t z, std::uint8_t f, b
 void write(std::uint32_t reg, std::uint64_t value) {
     State &s = g_state;
     if constexpr (kDiagnostics) ++g_writes[reg & 127u];
-    constexpr std::uint64_t kVertexRegs = (1ull << 0x01) | (1ull << 0x02) | (1ull << 0x03) | (1ull << 0x04) | (1ull << 0x05) |
-                                          (1ull << 0x0A) | (1ull << 0x0C) | (1ull << 0x0D);
-    if (reg >= 64 || !((kVertexRegs >> reg) & 1u)) ++g_setup_generation;
+    constexpr std::uint64_t kNonSetupRegs = (1ull << 0x01) | (1ull << 0x02) | (1ull << 0x03) | (1ull << 0x04) | (1ull << 0x05) |
+                                            (1ull << 0x0A) | (1ull << 0x0C) | (1ull << 0x0D) | (1ull << 0x0F) | (1ull << 0x3F);
+    const bool non_setup =
+        (reg < 64 && ((kNonSetupRegs >> reg) & 1u)) || (reg >= 0x50 && reg <= 0x54) || (reg >= 0x60 && reg <= 0x62);
+    if (!non_setup) ++g_setup_generation;
     if constexpr (kDiagnostics) {
         static const char *seq = std::getenv("PS2_TRACE_GSSEQ");
         if (seq) {

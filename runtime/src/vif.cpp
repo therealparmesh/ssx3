@@ -116,6 +116,24 @@ void unpack_fast(std::uint8_t *mem, std::uint32_t mask, std::uint32_t addr, std:
             wasm_v128_store(mem + (dest & mask) * 16, vec);
             return;
         }
+        if constexpr (Bits == 16 && Components == 3) {
+            std::uint64_t packed = 0;
+            std::memcpy(&packed, bytes + static_cast<std::size_t>(n) * 6, 6);
+            const v128_t raw = wasm_i64x2_splat(static_cast<std::int64_t>(packed));
+            const v128_t vec = Usn ? wasm_u32x4_extend_low_u16x8(raw) : wasm_i32x4_extend_low_i16x8(raw);
+            wasm_v128_store(mem + (dest & mask) * 16, vec);
+            return;
+        }
+        if constexpr (Bits == 8 && Components == 3) {
+            const auto *src = bytes + static_cast<std::size_t>(n) * 3;
+            const std::uint32_t packed = static_cast<std::uint32_t>(src[0]) | (static_cast<std::uint32_t>(src[1]) << 8) |
+                                         (static_cast<std::uint32_t>(src[2]) << 16);
+            const v128_t b = wasm_i32x4_splat(static_cast<std::int32_t>(packed));
+            const v128_t vec = Usn ? wasm_u32x4_extend_low_u16x8(wasm_u16x8_extend_low_u8x16(b))
+                                   : wasm_i32x4_extend_low_i16x8(wasm_i16x8_extend_low_i8x16(b));
+            wasm_v128_store(mem + (dest & mask) * 16, vec);
+            return;
+        }
 #endif
         std::uint32_t value[4];
         if constexpr (Bits == 5) {
