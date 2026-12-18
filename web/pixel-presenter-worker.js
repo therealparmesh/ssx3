@@ -434,6 +434,8 @@ importScripts('./frame-clock.js');
   let backupDue = 0,
     backupDeadline = 0,
     backup = null,
+    backupLateRefill = false,
+    backupShortFirefox = false,
     missedStamp = 0,
     missedDeadline = 0,
     nextStamp = 0,
@@ -442,6 +444,45 @@ importScripts('./frame-clock.js');
   function cancelBackup() {
     if (backup !== null) clearTimeout(backup);
     backup = null;
+  }
+  function retryBackup() {
+    coverBackup(false, true);
+  }
+  function coverBackup(early = false, retry = false) {
+    // The predicted refresh can arrive just before a spare is published.
+    // Keep the fallback timer until the early wake can actually draw.
+    if (!early) backup = null;
+    if (stopped || paused || (firefox && !prepared)) return;
+    // After a late backup, an uploaded image can cover one more refresh
+    // after a full interval. Other consecutive backups need a refill.
+    const canDrain = backupLateRefill && prepared && performance.now() >= lastSubmit + interval;
+    const needed = canDrain ? 1 : coveredUntil ? refillDepth : drained && prepared ? 1 : 2;
+    if (pending.length < needed) {
+      if (early || !prepared || !directTexture || (firefox && !backupShortFirefox)) return;
+      // A pinned upload can suppress the producer's next notification.
+      // Give a spare until 22 ms on Chromium or one full refresh after a
+      // shortened Firefox deadline, then use the uploaded image once.
+      if (!retry) {
+        const now = performance.now();
+        const delay = Math.ceil(lastSubmit + (firefox ? interval : 22) - now);
+        if (delay > 0) {
+          backupDue = now + delay;
+          backup = setTimeout(retryBackup, delay);
+          return;
+        }
+        retry = true;
+      }
+      if (coveredUntil) return;
+    }
+    if ((coveredUntil || retry) && performance.now() - lastSubmit > 24) return;
+    if (coveredUntil) extended = true;
+    if (early) cancelBackup();
+    try {
+      coveredUntil = nextStamp + interval / 2;
+      submitFrame(nextStamp);
+    } catch (error) {
+      failure(error);
+    }
   }
   function armBackup(afterUpload = false) {
     const refill = !!coveredUntil;
@@ -462,6 +503,8 @@ importScripts('./frame-clock.js');
       ? Math.max(nextStamp + 0.5, lastSubmit + 12)
       : Math.max(nextStamp + 1.5, lastSubmit + (lateRefill ? interval : 14));
     const shortFirefoxBackup = firefox && !refill && deadline < lastSubmit + interval - 2;
+    backupLateRefill = lateRefill;
+    backupShortFirefox = shortFirefoxBackup;
     // Round Firefox's half-millisecond grace to the nearest timer tick.
     // This still targets the refresh or later without adding a second
     // half-tick of latency before the browser can submit the draw.
@@ -470,47 +513,11 @@ importScripts('./frame-clock.js');
     const remaining = deadline - now;
     const delay = Math.max(0, firefox ? Math.round(remaining) : Math.ceil(remaining));
     backupDue = now + delay;
-    const cover = (early = false, retry = false) => {
-      // The predicted refresh can arrive just before a spare is published.
-      // Keep the fallback timer until the early wake can actually draw.
-      if (!early) backup = null;
-      if (stopped || paused || (firefox && !prepared)) return;
-      // After a late backup, an uploaded image can cover one more refresh
-      // after a full interval. Other consecutive backups need a refill.
-      const canDrain = lateRefill && prepared && performance.now() >= lastSubmit + interval;
-      const needed = canDrain ? 1 : coveredUntil ? refillDepth : drained && prepared ? 1 : 2;
-      if (pending.length < needed) {
-        if (early || !prepared || !directTexture || (firefox && !shortFirefoxBackup)) return;
-        // A pinned upload can suppress the producer's next notification.
-        // Give a spare until 22 ms on Chromium or one full refresh after a
-        // shortened Firefox deadline, then use the uploaded image once.
-        if (!retry) {
-          const now = performance.now();
-          const delay = Math.ceil(lastSubmit + (firefox ? interval : 22) - now);
-          if (delay > 0) {
-            backupDue = now + delay;
-            backup = setTimeout(() => cover(false, true), delay);
-            return;
-          }
-          retry = true;
-        }
-        if (coveredUntil) return;
-      }
-      if ((coveredUntil || retry) && performance.now() - lastSubmit > 24) return;
-      if (coveredUntil) extended = true;
-      if (early) cancelBackup();
-      try {
-        coveredUntil = nextStamp + interval / 2;
-        submitFrame(nextStamp);
-      } catch (error) {
-        failure(error);
-      }
-    };
     if (afterUpload && remaining <= 0) {
-      cover();
+      coverBackup();
       return;
     }
-    const timer = setTimeout(cover, delay);
+    const timer = setTimeout(coverBackup, delay);
     backup = timer;
     // A worker timeout can sit behind other browser tasks even with pixels ready.
     // Race it with a nonblocking wait at the predicted refresh. The private word
@@ -531,7 +538,7 @@ importScripts('./frame-clock.js');
           // A prepared texture and a spare can reach the compositor
           // just before the predicted refresh, without a synchronous upload.
           if (performance.now() < nextStamp && (!directTexture || !prepared || pending.length < 2)) return;
-          cover(true);
+          coverBackup(true);
         });
     }
   }

@@ -80,7 +80,12 @@ addToLibrary({
               usage: GPUBufferUsage.MAP_WRITE | GPUBufferUsage.COPY_SRC,
               mappedAtCreation: true,
             });
-            record = { buffer: buffer, capacity: capacity, token: slot + 1 };
+            record = { buffer: buffer, capacity: capacity, token: slot + 1, onMapped: null };
+            record.onMapped = function () {
+              if (closed) return;
+              ++stats.maps;
+              ready.push(record);
+            };
           } catch (_) {
             if (buffer) buffer.destroy();
             fail();
@@ -100,8 +105,8 @@ addToLibrary({
         // its bytes, without creating mapped ArrayBuffers while a slot is idle.
         try {
           var view = new Uint8Array(record.buffer.getMappedRange(0, total));
-          view.set(heap.subarray(data, data + dataBytes), 0);
-          view.set(heap.subarray(params, params + paramsBytes), dataBytes);
+          if (dataBytes) view.set(heap.subarray(data, data + dataBytes), 0);
+          if (paramsBytes) view.set(heap.subarray(params, params + paramsBytes), dataBytes);
           record.buffer.unmap();
         } catch (_) {
           fail();
@@ -122,14 +127,7 @@ addToLibrary({
         // Mapping starts after queue.submit: pending mappings cannot be used
         // by a command buffer. Reuse only after the GPU has finished its copy.
         try {
-          record.buffer
-            .mapAsync(GPUMapMode.WRITE)
-            .then(function () {
-              if (closed) return;
-              ++stats.maps;
-              ready.push(record);
-            })
-            .catch(fail);
+          record.buffer.mapAsync(GPUMapMode.WRITE).then(record.onMapped, fail);
         } catch (_) {
           fail();
         }

@@ -315,15 +315,28 @@ if (self.name !== 'em-pthread')
       Module.blitFree = producer.free;
       Module.blitClock = producer.clock;
       Module.pixelProducer = producer;
+      let cachedFrameView = null,
+        cachedFrameBuffer = null,
+        cachedFramePointer = -1,
+        cachedFrameSize = -1;
       Module.transferFrame = (pointer, width, height, wide) => {
-        if (!Module.paused && !Module.failed && !Module.stoppedForReload)
-          producer.publish(
-            new Uint8Array(wasmMemory.buffer, pointer, width * height * 4),
-            width,
-            height,
-            wide,
-            Module.borrowFrames
-          );
+        if (!Module.paused && !Module.failed && !Module.stoppedForReload) {
+          const size = width * height * 4;
+          const buffer = wasmMemory.buffer;
+          let view;
+          if (Module.borrowFrames) {
+            view = new Uint8Array(buffer, pointer, size);
+          } else {
+            if (cachedFrameBuffer !== buffer || cachedFramePointer !== pointer || cachedFrameSize !== size) {
+              cachedFrameBuffer = buffer;
+              cachedFramePointer = pointer;
+              cachedFrameSize = size;
+              cachedFrameView = new Uint8Array(buffer, pointer, size);
+            }
+            view = cachedFrameView;
+          }
+          producer.publish(view, width, height, wide, Module.borrowFrames);
+        }
       };
     }
     if (chromium) {

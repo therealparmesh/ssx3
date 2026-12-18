@@ -72,6 +72,20 @@ template <typename Sink> void walk(Path &p, const std::uint8_t *data, std::uint3
                     p.active = p.loop < p.nloop;
                     break;
                 }
+                if (p.nreg == 1 && (p.regs & 0xFu) == 0xEu) {
+                    const auto run = std::min(p.nloop - p.loop, qwc - i);
+                    const std::uint8_t *at = data + static_cast<std::size_t>(i) * 16;
+                    for (std::uint32_t k = 0; k < run; ++k, at += 16) {
+                        std::uint64_t lo, hi;
+                        std::memcpy(&lo, at, 8);
+                        std::memcpy(&hi, at + 8, 8);
+                        gs::write(static_cast<std::uint32_t>(hi & 0xFFu), lo);
+                    }
+                    i += run - 1;
+                    p.loop += run;
+                    p.active = p.loop < p.nloop;
+                    break;
+                }
             }
             sink.packed(static_cast<std::uint32_t>(p.regs >> (p.reg * 4)) & 0xFu, q);
             if (++p.reg >= p.nreg) {
@@ -153,6 +167,22 @@ template <bool StopAtEop = false> std::uint32_t scan(Path &p, const std::uint8_t
             continue;
         }
         if (p.flg == 0 && p.address_data) {
+            if (p.nreg == 1) {
+                const auto run = std::min(p.nloop - p.loop, qwc - i);
+                const std::uint8_t *at = data + static_cast<std::size_t>(i) * 16;
+                for (std::uint32_t k = 0; k < run; ++k, at += 16) {
+                    const std::uint8_t reg = at[8];
+                    if (reg >= 0x60 && reg <= 0x62) {
+                        std::uint64_t value;
+                        std::memcpy(&value, at, 8);
+                        gs::signal(reg, value);
+                    }
+                }
+                i += run;
+                p.loop += run;
+                p.active = p.loop < p.nloop;
+                continue;
+            }
             for (; i < qwc && p.active; ++i) {
                 const std::uint8_t *at = data + static_cast<std::size_t>(i) * 16;
                 if (at[8] >= 0x60 && at[8] <= 0x62 && ((p.regs >> (p.reg * 4)) & 0xFu) == 0xEu) {

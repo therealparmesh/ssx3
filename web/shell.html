@@ -1063,7 +1063,8 @@ importInput.addEventListener('change', async () => {
 const statsEl = document.getElementById('stats');
 const canvas = document.getElementById('canvas');
 const params = new URLSearchParams(location.search);
-statsEl.hidden = !params.has('debug');
+const debugMode = params.has('debug');
+statsEl.hidden = !debugMode;
 let startupTimer = 0;
 let compilerWorker = null;
 function stopCompiler() {
@@ -1310,7 +1311,9 @@ function onTouch(e) {
       buttons |= f.mask;
     }
   }
-  for (const id of fingers.keys()) if (!seenTouches.has(id)) fingers.delete(id);
+  if (fingers.size > seenTouches.size) {
+    for (const id of fingers.keys()) if (!seenTouches.has(id)) fingers.delete(id);
+  }
   const nextTransform = stick
     ? 'translate(' + Math.round(sx * radius * 0.6) + 'px,' + Math.round(sy * radius * 0.6) + 'px)'
     : '';
@@ -1320,7 +1323,12 @@ function onTouch(e) {
   }
   const changed = touchPad.buttons ^ buttons;
   touchPad.buttons = buttons; touchPad.x = sx; touchPad.y = sy; touchPad.stick = stick;
-  for (const { el, mask } of touchButtons) if (changed & mask) el.classList.toggle('on', !!(buttons & mask));
+  if (changed) {
+    for (let i = 0; i < touchButtons.length; ++i) {
+      const { el, mask } = touchButtons[i];
+      if (changed & mask) el.classList.toggle('on', !!(buttons & mask));
+    }
+  }
   if (Module.running) pollInput();
 }
 for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) touchRoot.addEventListener(type, onTouch, { passive: false });
@@ -1386,6 +1394,7 @@ controlsButton.addEventListener('click', () => {
 });
 
 function invalidateTouchGeometry() {
+  cachedTouchRects = null;
   for (const finger of fingers.values()) {
     finger.circle = null;
     finger.x = finger.y = undefined;
@@ -1654,6 +1663,7 @@ function releaseInput() {
   keys.clear();
   fingers.clear();
   touchPad = { buttons: 0, x: 0, y: 0, stick: false };
+  if (typeof lastKnobTransform !== 'undefined') lastKnobTransform = '';
   knob.style.transform = '';
   touchRoot.querySelectorAll('.on').forEach((el) => el.classList.remove('on'));
   for (const player of players) player.pad = -1;
@@ -1695,12 +1705,14 @@ function pollPlayer(port, gamepad, own) {
   let buttons = 0, lx = 128, ly = 128, rx = 128, ry = 128;
   if (own) {
     buttons |= touchPad.buttons;
-    for (const k of keys) if (k in keyMap) buttons |= 1 << keyMap[k];
-    // Keep stick adjustment independent of D-pad spins and prewind.
-    lx = keyboardAxis(keys.has('KeyA'), keys.has('KeyD'));
-    ly = keyboardAxis(keys.has('KeyW'), keys.has('KeyS'));
-    rx = keyboardAxis(keys.has('KeyF'), keys.has('KeyH'));
-    ry = keyboardAxis(keys.has('KeyT'), keys.has('KeyG'));
+    if (keys.size > 0) {
+      for (const k of keys) if (k in keyMap) buttons |= 1 << keyMap[k];
+      // Keep stick adjustment independent of D-pad spins and prewind.
+      lx = keyboardAxis(keys.has('KeyA'), keys.has('KeyD'));
+      ly = keyboardAxis(keys.has('KeyW'), keys.has('KeyS'));
+      rx = keyboardAxis(keys.has('KeyF'), keys.has('KeyH'));
+      ry = keyboardAxis(keys.has('KeyT'), keys.has('KeyG'));
+    }
     if (touchPad.stick) {
       lx = axis(touchPad.x);
       ly = axis(touchPad.y);
@@ -1822,30 +1834,37 @@ function pollInput() {
   // this until visible, while the guest remains stopped.
   if (Module.paused) { if (pauseInputPending) settlePausedInput(); return; }
   if (document.hidden || !inputFocused || Module.failed) return;
-  let pads = noGamepads, controllerUnavailable = false;
+  let pads = noGamepads, controllerUnavailable = false, hasConnected = false;
   try {
     pads = connectedPads();
-    // Keep each connected controller on its port when another disconnects.
-    // Scan the browser snapshot directly without copying or filtering it.
-    for (let port = 0; port < players.length; ++port) {
-      const player = players[port];
-      let present = false;
-      for (let i = 0; i < pads.length; ++i) {
-        const pad = pads[i];
-        if (pad && pad.connected && pad.index === player.controllerIndex) { present = true; break; }
-      }
-      if (!present) player.controllerIndex = null;
+    for (let i = 0; i < pads.length; ++i) {
+      if (pads[i]?.connected) { hasConnected = true; break; }
     }
-    for (let port = 0; port < players.length; ++port) {
-      const player = players[port];
-      if (player.controllerIndex !== null) continue;
-      for (let i = 0; i < pads.length; ++i) {
-        const pad = pads[i];
-        if (!pad || !pad.connected) continue;
-        let assigned = false;
-        for (let other = 0; other < players.length; ++other)
-          if (players[other].controllerIndex === pad.index) { assigned = true; break; }
-        if (!assigned) { player.controllerIndex = pad.index; break; }
+    if (!hasConnected) {
+      players[0].controllerIndex = players[1].controllerIndex = null;
+    } else {
+      // Keep each connected controller on its port when another disconnects.
+      // Scan the browser snapshot directly without copying or filtering it.
+      for (let port = 0; port < players.length; ++port) {
+        const player = players[port];
+        let present = false;
+        for (let i = 0; i < pads.length; ++i) {
+          const pad = pads[i];
+          if (pad && pad.connected && pad.index === player.controllerIndex) { present = true; break; }
+        }
+        if (!present) player.controllerIndex = null;
+      }
+      for (let port = 0; port < players.length; ++port) {
+        const player = players[port];
+        if (player.controllerIndex !== null) continue;
+        for (let i = 0; i < pads.length; ++i) {
+          const pad = pads[i];
+          if (!pad || !pad.connected) continue;
+          let assigned = false;
+          for (let other = 0; other < players.length; ++other)
+            if (players[other].controllerIndex === pad.index) { assigned = true; break; }
+          if (!assigned) { player.controllerIndex = pad.index; break; }
+        }
       }
     }
   }
@@ -1854,13 +1873,15 @@ function pollInput() {
     controllerUnavailable = true;
     if (!gamepadErrorShown) { note('The browser blocked controller access. Keyboard and touch controls are available.'); gamepadErrorShown = true; }
   }
-  showControllerStatus(pads, controllerUnavailable || !navigator.getGamepads);
+  showControllerStatus(hasConnected ? pads : noGamepads, controllerUnavailable || !navigator.getGamepads);
   let first = null, second = null;
-  for (let i = 0; i < pads.length; ++i) {
-    const pad = pads[i];
-    if (!pad || !pad.connected) continue;
-    if (!first && pad.index === players[0].controllerIndex) first = pad;
-    if (!second && pad.index === players[1].controllerIndex) second = pad;
+  if (hasConnected) {
+    for (let i = 0; i < pads.length; ++i) {
+      const pad = pads[i];
+      if (!pad || !pad.connected) continue;
+      if (!first && pad.index === players[0].controllerIndex) first = pad;
+      if (!second && pad.index === players[1].controllerIndex) second = pad;
+    }
   }
   pollPlayer(0, first, true);
   pollPlayer(1, second, false);
@@ -2004,7 +2025,7 @@ let lastWorkerUiFrame = 0, lastWorkerUiPresent = 0;
 const countShown = () => {
   if (Module.running) {
     pollInput();
-    if (Module.workerRuntime?.phase === 'ready' && (params.has('debug') || Module.preparing)) {
+    if (Module.workerRuntime?.phase === 'ready' && (debugMode || Module.preparing)) {
       const frame = Module._ps2web_frames(), presented = Module.workerRuntime.status('presented');
       if (frame !== lastWorkerUiFrame) { lastWorkerUiFrame = frame; Module.onFrame(false); }
       if (presented !== lastWorkerUiPresent) { lastWorkerUiPresent = presented; Module.onPresent(); }

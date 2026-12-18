@@ -9,12 +9,12 @@
 #include "ps2/state.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <stdexcept>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
-#include <map>
 #include <vector>
 
 namespace ps2::kernel {
@@ -79,11 +79,18 @@ struct Alarm {
     std::uint64_t due{};
 };
 
-std::map<int, Thread> g_threads;
-std::map<int, Semaphore> g_semas;
+constexpr int kMaxThreads = 256;
+constexpr int kMaxSemas = 256;
+constexpr int kMaxAlarms = 64;
+
+Thread g_threads[kMaxThreads];
+std::uint64_t g_thread_used[4] = {};
+Semaphore g_semas[kMaxSemas];
+std::uint64_t g_sema_used[4] = {};
 std::vector<Handler> g_intc_handlers;
 std::vector<Handler> g_dmac_handlers;
-std::map<int, Alarm> g_alarms;
+Alarm g_alarms[kMaxAlarms];
+std::uint64_t g_alarm_used = 0;
 int g_current = 0;
 int g_next_handler = 1;
 std::uint64_t g_order = 0;
@@ -94,25 +101,84 @@ std::vector<int> g_pending_alarms;
 std::uint32_t g_vsync_flag = 0, g_vsync_data = 0;
 std::uint32_t g_osd_config = 0;
 
-template <typename Map> int lowest_free(const Map &map, int limit, int first = 1) {
-    for (int id = first; id < limit; ++id)
-        if (!map.count(id)) return id;
+inline bool thread_used(int id) {
+    return static_cast<unsigned>(id) < kMaxThreads && ((g_thread_used[id >> 6] >> (id & 63)) & 1ull) != 0;
+}
+inline bool sema_used(int id) {
+    return static_cast<unsigned>(id) < kMaxSemas && ((g_sema_used[id >> 6] >> (id & 63)) & 1ull) != 0;
+}
+inline bool alarm_used(int id) {
+    return static_cast<unsigned>(id) < kMaxAlarms && ((g_alarm_used >> id) & 1ull) != 0;
+}
+
+int alloc_thread_id() {
+    for (int w = 0; w < 4; ++w) {
+        const std::uint64_t m = w == 0 ? (g_thread_used[0] | 1ull) : g_thread_used[w];
+        if (~m) return w * 64 + std::countr_one(m);
+    }
     return -1;
+}
+
+int alloc_sema_id() {
+    for (int w = 0; w < 4; ++w) {
+        if (~g_sema_used[w]) return w * 64 + std::countr_one(g_sema_used[w]);
+    }
+    return -1;
+}
+
+int alloc_alarm_id() {
+    const std::uint64_t m = g_alarm_used | 1ull;
+    return ~m ? std::countr_one(m) : -1;
+}
+
+inline void erase_thread(int id) {
+    if (static_cast<unsigned>(id) < kMaxThreads) g_thread_used[id >> 6] &= ~(1ull << (id & 63));
+}
+
+inline void erase_sema(int id) {
+    if (sema_used(id)) {
+        g_semas[id].waiters.clear();
+        g_sema_used[id >> 6] &= ~(1ull << (id & 63));
+    }
+}
+
+inline void erase_alarm(int id) {
+    if (static_cast<unsigned>(id) < kMaxAlarms) g_alarm_used &= ~(1ull << id);
+}
+
+template <typename F> inline void for_each_thread(F &&fn) {
+    for (int w = 0; w < 4; ++w) {
+        std::uint64_t mask = g_thread_used[w];
+        while (mask) {
+            const int id = w * 64 + std::countr_zero(mask);
+            mask &= mask - 1;
+            fn(id, g_threads[id]);
+        }
+    }
+}
+
+template <typename F> inline void for_each_sema(F &&fn) {
+    for (int w = 0; w < 4; ++w) {
+        std::uint64_t mask = g_sema_used[w];
+        while (mask) {
+            const int id = w * 64 + std::countr_zero(mask);
+            mask &= mask - 1;
+            fn(id, g_semas[id]);
+        }
+    }
 }
 
 std::uint32_t arg(const Cpu &c, int i) { return c.r[4 + i].w[0]; }
 void ret(Cpu &c, std::int64_t v) { c.r[2].sd[0] = v; }
 
-Thread *current() {
-    auto it = g_threads.find(g_current);
-    return it == g_threads.end() ? nullptr : &it->second;
+inline Thread *current() { return thread_used(g_current) ? &g_threads[g_current] : nullptr; }
+
+inline Thread *thread(int id) {
+    if (id == 0) return current();
+    return thread_used(id) ? &g_threads[id] : nullptr;
 }
 
-Thread *thread(int id) {
-    if (id == 0) return current();
-    auto it = g_threads.find(id);
-    return it == g_threads.end() ? nullptr : &it->second;
-}
+inline Semaphore *sema(int id) { return sema_used(id) ? &g_semas[id] : nullptr; }
 
 void make_ready(Thread &t) {
     t.status = kReady;
@@ -122,10 +188,10 @@ void make_ready(Thread &t) {
 
 Thread *best_ready() {
     Thread *best = nullptr;
-    for (auto &[id, t] : g_threads) {
-        if (t.status != kReady && t.status != kRun) continue;
+    for_each_thread([&](int, Thread &t) {
+        if (t.status != kReady && t.status != kRun) return;
         if (!best || t.priority < best->priority || (t.priority == best->priority && t.order < best->order)) best = &t;
-    }
+    });
     return best;
 }
 
@@ -274,17 +340,16 @@ void arm_alarm(int id) {
 }
 
 void fire_alarm(int id) {
-    if (g_alarms.count(id)) g_pending_alarms.push_back(id);
+    if (alarm_used(id)) g_pending_alarms.push_back(id);
 }
 
 void run_alarms(Cpu &c) {
     while (!g_pending_alarms.empty()) {
         const int id = g_pending_alarms.front();
         g_pending_alarms.erase(g_pending_alarms.begin());
-        auto it = g_alarms.find(id);
-        if (it == g_alarms.end()) continue;
-        const Alarm alarm = it->second;
-        g_alarms.erase(it);
+        if (!alarm_used(id)) continue;
+        const Alarm alarm = g_alarms[id];
+        erase_alarm(id);
         run_guest(c, alarm.callback, static_cast<std::uint32_t>(id), static_cast<std::uint32_t>(now() / hblank_cycles()), alarm.arg,
                   alarm.gp);
         g_reschedule = true;
@@ -294,7 +359,7 @@ void run_alarms(Cpu &c) {
 int create_thread(Cpu &c) {
     const std::uint32_t p = arg(c, 0);
     Thread t;
-    t.id = lowest_free(g_threads, 256);
+    t.id = alloc_thread_id();
     if (t.id < 0) return -1;
     t.status = kDormant;
     t.entry = ld32(p + 4);
@@ -306,6 +371,7 @@ int create_thread(Cpu &c) {
     t.option = ld32(p + 32);
     t.heap = current() ? current()->heap : 0;
     g_threads[t.id] = t;
+    g_thread_used[t.id >> 6] |= 1ull << (t.id & 63);
     if (g_options.trace_threads)
         std::fprintf(stderr, "[thread] create %d entry 0x%08X stack 0x%08X+0x%X prio %d\n", t.id, t.entry, t.stack, t.stack_size,
                      t.priority);
@@ -329,7 +395,7 @@ void exit_current(Cpu &c, bool remove) {
     if (!t) return;
     t->status = kDormant;
     if (remove) {
-        g_threads.erase(t->id);
+        erase_thread(t->id);
         g_current = 0;
     }
     reschedule(c);
@@ -353,12 +419,12 @@ void write_thread_status(int id, std::uint32_t p) {
 }
 
 void signal_sema(Cpu &c, int id, bool interrupt) {
-    auto it = g_semas.find(id);
-    if (it == g_semas.end()) {
+    Semaphore *sp = sema(id);
+    if (!sp) {
         ret(c, -1);
         return;
     }
-    Semaphore &s = it->second;
+    Semaphore &s = *sp;
     ret(c, id);
     if (!s.waiters.empty()) {
         const int waiter = s.waiters.front();
@@ -371,12 +437,12 @@ void signal_sema(Cpu &c, int id, bool interrupt) {
 }
 
 void wait_sema(Cpu &c, int id) {
-    auto it = g_semas.find(id);
-    if (it == g_semas.end()) {
+    Semaphore *sp = sema(id);
+    if (!sp) {
         ret(c, -1);
         return;
     }
-    Semaphore &s = it->second;
+    Semaphore &s = *sp;
     ret(c, id);
     if (s.count > 0) {
         --s.count;
@@ -396,11 +462,12 @@ const char *syscall_name(std::uint32_t n);
 } // namespace
 
 void reset() {
-    g_threads.clear();
-    g_semas.clear();
+    std::memset(g_thread_used, 0, sizeof g_thread_used);
+    for_each_sema([](int, Semaphore &s) { s.waiters.clear(); });
+    std::memset(g_sema_used, 0, sizeof g_sema_used);
     g_intc_handlers.clear();
     g_dmac_handlers.clear();
-    g_alarms.clear();
+    g_alarm_used = 0;
     g_current = 0;
     g_next_handler = 1;
     g_in_handler = g_reschedule = false;
@@ -420,6 +487,7 @@ void start_main_thread(std::uint32_t entry, std::uint32_t gp, std::uint32_t argc
     t.entry = entry;
     t.gp = gp;
     g_threads[t.id] = t;
+    g_thread_used[0] |= 1ull << t.id;
     g_current = t.id;
     Cpu &c = g_cpu;
     std::memset(&c, 0, sizeof c);
@@ -469,7 +537,7 @@ void on_vblank_start() {
 void wake_idle() { g_reschedule = true; }
 
 void dump() {
-    for (const auto &[id, t] : g_threads) {
+    for_each_thread([](int id, const Thread &t) {
         std::fprintf(stderr, "[thread] %d status %d prio %d wait %d/%d pc 0x%08X ra 0x%08X\n", id, t.status, t.priority, t.wait, t.wait_id,
                      id == g_current ? g_cpu.pc : t.context.pc, id == g_current ? g_cpu.r[31].w[0] : t.context.r[31].w[0]);
         const std::uint32_t sp = id == g_current ? g_cpu.r[29].w[0] : t.context.r[29].w[0];
@@ -479,9 +547,10 @@ void dump() {
             if (v >= 0x00100000u && v < 0x00617A14u && has_code(v) && (v & 3u) == 0) std::fprintf(stderr, " %08X", v);
         }
         std::fprintf(stderr, "\n");
-    }
-    for (const auto &[id, s] : g_semas)
+    });
+    for_each_sema([](int id, const Semaphore &s) {
         if (!s.waiters.empty()) std::fprintf(stderr, "[sema] %d count %d waiters %zu\n", id, s.count, s.waiters.size());
+    });
 }
 
 void handle_syscall(Cpu &c, std::uint32_t pc) {
@@ -523,12 +592,13 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
     case 0x1E:
     case 0xFC:
     case 0xFE: {
-        const int id = lowest_free(g_alarms, 64);
+        const int id = alloc_alarm_id();
         if (id < 0) {
             ret(c, -1);
             break;
         }
         g_alarms[id] = Alarm{arg(c, 1), arg(c, 2), c.r[28].w[0], now() + static_cast<std::uint64_t>(arg(c, 0) & 0xFFFFu) * hblank_cycles()};
+        g_alarm_used |= 1ull << id;
         arm_alarm(id);
         ret(c, id);
         break;
@@ -537,12 +607,12 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
     case 0x1F:
     case 0xFD:
     case 0xFF:
-        g_alarms.erase(static_cast<int>(arg(c, 0)));
+        erase_alarm(static_cast<int>(arg(c, 0)));
         ret(c, 0);
         break;
     case 0x20: ret(c, create_thread(c)); break;
     case 0x21:
-        g_threads.erase(static_cast<int>(arg(c, 0)));
+        erase_thread(static_cast<int>(arg(c, 0)));
         ret(c, 0);
         break;
     case 0x22: {
@@ -563,7 +633,9 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
     case 0x26: {
         Thread *t = thread(static_cast<int>(arg(c, 0)));
         if (t) {
-            for (auto &[id, s] : g_semas) s.waiters.erase(std::remove(s.waiters.begin(), s.waiters.end(), t->id), s.waiters.end());
+            for_each_sema([&](int, Semaphore &s) {
+                s.waiters.erase(std::remove(s.waiters.begin(), s.waiters.end(), t->id), s.waiters.end());
+            });
             t->status = kDormant;
             t->wait = kWaitNone;
         }
@@ -595,8 +667,9 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
             t->order = ++g_order;
         } else {
             Thread *first = nullptr;
-            for (auto &[id, x] : g_threads)
+            for_each_thread([&](int, Thread &x) {
                 if (x.status == kReady && x.priority == prio && (!first || x.order < first->order)) first = &x;
+            });
             if (first) first->order = ++g_order;
         }
         if (n == 0x2B)
@@ -609,7 +682,9 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
     case 0x2E: {
         Thread *t = thread(static_cast<int>(arg(c, 0)));
         if (t && (t->status == kWait || t->status == kWaitSuspend)) {
-            for (auto &[id, s] : g_semas) s.waiters.erase(std::remove(s.waiters.begin(), s.waiters.end(), t->id), s.waiters.end());
+            for_each_sema([&](int, Semaphore &s) {
+                s.waiters.erase(std::remove(s.waiters.begin(), s.waiters.end(), t->id), s.waiters.end());
+            });
             release(*t, -418);
             if (n == 0x2D) reschedule(c);
         }
@@ -618,10 +693,13 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
     }
     case 0x2F: ret(c, g_current); break;
     case 0x30:
-    case 0x31:
-        write_thread_status(static_cast<int>(arg(c, 0)), arg(c, 1));
-        ret(c, thread(static_cast<int>(arg(c, 0))) ? thread(static_cast<int>(arg(c, 0)))->status : -1);
+    case 0x31: {
+        const int id = static_cast<int>(arg(c, 0));
+        write_thread_status(id, arg(c, 1));
+        Thread *t = thread(id);
+        ret(c, t ? t->status : -1);
         break;
+    }
     case 0x32: {
         Thread *t = current();
         ret(c, g_current);
@@ -725,25 +803,27 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
         s.attr = ld32(p + 16);
         s.option = ld32(p + 20);
         s.count = s.init;
-        const int id = lowest_free(g_semas, 256, 0);
+        const int id = alloc_sema_id();
         if (id < 0) {
             ret(c, -1);
             break;
         }
-        g_semas[id] = s;
+        g_semas[id] = std::move(s);
+        g_sema_used[id >> 6] |= 1ull << (id & 63);
         ret(c, id);
         break;
     }
     case 0x41: {
-        auto it = g_semas.find(static_cast<int>(arg(c, 0)));
-        if (it == g_semas.end()) {
+        const int id = static_cast<int>(arg(c, 0));
+        Semaphore *sp = sema(id);
+        if (!sp) {
             ret(c, -1);
             break;
         }
-        for (int waiter : it->second.waiters)
+        for (int waiter : sp->waiters)
             if (Thread *t = thread(waiter)) release(*t, -425);
-        g_semas.erase(it);
-        ret(c, static_cast<std::int32_t>(arg(c, 0)));
+        erase_sema(id);
+        ret(c, id);
         reschedule(c);
         break;
     }
@@ -752,30 +832,32 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
     case 0x44: wait_sema(c, static_cast<int>(arg(c, 0))); break;
     case 0x45:
     case 0x46: {
-        auto it = g_semas.find(static_cast<int>(arg(c, 0)));
-        if (it == g_semas.end() || it->second.count <= 0) {
+        const int id = static_cast<int>(arg(c, 0));
+        Semaphore *sp = sema(id);
+        if (!sp || sp->count <= 0) {
             ret(c, -1);
             break;
         }
-        --it->second.count;
-        ret(c, it->first);
+        --sp->count;
+        ret(c, id);
         break;
     }
     case 0x47:
     case 0x48: {
-        auto it = g_semas.find(static_cast<int>(arg(c, 0)));
-        if (it == g_semas.end()) {
+        const int id = static_cast<int>(arg(c, 0));
+        Semaphore *sp = sema(id);
+        if (!sp) {
             ret(c, -1);
             break;
         }
         const std::uint32_t p = arg(c, 1);
-        st32(p + 0, static_cast<std::uint32_t>(it->second.count));
-        st32(p + 4, static_cast<std::uint32_t>(it->second.max));
-        st32(p + 8, static_cast<std::uint32_t>(it->second.init));
-        st32(p + 12, static_cast<std::uint32_t>(it->second.waiters.size()));
-        st32(p + 16, it->second.attr);
-        st32(p + 20, it->second.option);
-        ret(c, it->first);
+        st32(p + 0, static_cast<std::uint32_t>(sp->count));
+        st32(p + 4, static_cast<std::uint32_t>(sp->max));
+        st32(p + 8, static_cast<std::uint32_t>(sp->init));
+        st32(p + 12, static_cast<std::uint32_t>(sp->waiters.size()));
+        st32(p + 16, sp->attr);
+        st32(p + 20, sp->option);
+        ret(c, id);
         break;
     }
     case 0x4A:
@@ -973,18 +1055,85 @@ std::function<void()> alarm_action(int id) {
 void state(ps2::state::Stream &s) {
     s.tag("eekern");
     if (s.saving() && (g_in_handler || !g_guest_calls.empty())) throw std::runtime_error("the EE is inside an interrupt handler");
-    s.map(g_threads);
-    s.map(g_semas, [&s](Semaphore &v) {
-        s.pod(v.count);
-        s.pod(v.max);
-        s.pod(v.init);
-        s.pod(v.attr);
-        s.pod(v.option);
-        s.deque(v.waiters);
-    });
+    {
+        std::size_t active = 0;
+        if (s.saving())
+            for (std::uint64_t m : g_thread_used) active += static_cast<std::size_t>(std::popcount(m));
+        const std::uint32_t n = s.count(active);
+        if (s.saving()) {
+            for_each_thread([&](int id, Thread &t) {
+                int key = id;
+                s.pod(key);
+                s.pod(t);
+            });
+        } else {
+            std::memset(g_thread_used, 0, sizeof g_thread_used);
+            for (std::uint32_t i = 0; i < n; ++i) {
+                int key{};
+                s.pod(key);
+                if (static_cast<unsigned>(key) >= kMaxThreads) throw std::runtime_error("invalid EE thread id in state");
+                g_threads[key] = Thread{};
+                s.pod(g_threads[key]);
+                g_thread_used[key >> 6] |= 1ull << (key & 63);
+            }
+        }
+    }
+    {
+        auto serialize_sema = [&s](Semaphore &v) {
+            s.pod(v.count);
+            s.pod(v.max);
+            s.pod(v.init);
+            s.pod(v.attr);
+            s.pod(v.option);
+            s.deque(v.waiters);
+        };
+        std::size_t active = 0;
+        if (s.saving())
+            for (std::uint64_t m : g_sema_used) active += static_cast<std::size_t>(std::popcount(m));
+        const std::uint32_t n = s.count(active);
+        if (s.saving()) {
+            for_each_sema([&](int id, Semaphore &v) {
+                int key = id;
+                s.pod(key);
+                serialize_sema(v);
+            });
+        } else {
+            for_each_sema([](int, Semaphore &v) { v.waiters.clear(); });
+            std::memset(g_sema_used, 0, sizeof g_sema_used);
+            for (std::uint32_t i = 0; i < n; ++i) {
+                int key{};
+                s.pod(key);
+                if (static_cast<unsigned>(key) >= kMaxSemas) throw std::runtime_error("invalid EE semaphore id in state");
+                g_semas[key] = Semaphore{};
+                serialize_sema(g_semas[key]);
+                g_sema_used[key >> 6] |= 1ull << (key & 63);
+            }
+        }
+    }
     s.vec(g_intc_handlers);
     s.vec(g_dmac_handlers);
-    s.map(g_alarms);
+    {
+        const std::uint32_t n = s.count(s.saving() ? static_cast<std::size_t>(std::popcount(g_alarm_used)) : 0u);
+        if (s.saving()) {
+            std::uint64_t mask = g_alarm_used;
+            while (mask) {
+                int key = std::countr_zero(mask);
+                mask &= mask - 1;
+                s.pod(key);
+                s.pod(g_alarms[key]);
+            }
+        } else {
+            g_alarm_used = 0;
+            for (std::uint32_t i = 0; i < n; ++i) {
+                int key{};
+                s.pod(key);
+                if (static_cast<unsigned>(key) >= kMaxAlarms) throw std::runtime_error("invalid EE alarm id in state");
+                g_alarms[key] = Alarm{};
+                s.pod(g_alarms[key]);
+                g_alarm_used |= 1ull << key;
+            }
+        }
+    }
     s.pod(g_current);
     s.pod(g_next_handler);
     s.pod(g_order);

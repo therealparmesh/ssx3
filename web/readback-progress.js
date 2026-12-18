@@ -9,7 +9,7 @@
     const createBuffer = device.createBuffer,
       mapAsync = buffer.mapAsync;
     const owners = new WeakMap(),
-      queues = new Map();
+      queues = new WeakMap();
     const timers = new Set(),
       empty = Object.freeze([]);
     let stopped = false;
@@ -22,7 +22,7 @@
       if (stopped || !state.pending || state.timer !== null) return;
       const timer = scope.setTimeout(() => {
         timers.delete(timer);
-        if (stopped || queues.get(queue) !== state || state.timer !== timer) return;
+        if (stopped || state.timer !== timer || !state.pending) return;
         state.timer = null;
         try {
           queue.submit(empty);
@@ -47,7 +47,16 @@
       if (!queue) return result;
       let state = queues.get(queue);
       if (!state) {
-        state = { pending: 0, timer: null };
+        state = { pending: 0, timer: null, onDone: null };
+        state.onDone = () => {
+          if (stopped || !state.pending) return;
+          if (--state.pending) return;
+          if (state.timer !== null) {
+            scope.clearTimeout(state.timer);
+            timers.delete(state.timer);
+            state.timer = null;
+          }
+        };
         queues.set(queue, state);
       }
       ++state.pending;
@@ -55,21 +64,13 @@
       // progress submission. Outstanding reads share the original deadline.
       if (state.timer === null)
         schedule(queue, state, typeof firstPollMs === 'function' ? firstPollMs() : firstPollMs);
-      return result.finally(() => {
-        if (--state.pending || queues.get(queue) !== state) return;
-        if (state.timer !== null) {
-          scope.clearTimeout(state.timer);
-          timers.delete(state.timer);
-        }
-        queues.delete(queue);
-      });
+      return result.finally(state.onDone);
     }
     function close() {
       if (stopped) return;
       stopped = true;
       for (const timer of timers) scope.clearTimeout(timer);
       timers.clear();
-      queues.clear();
       if (device.createBuffer === create) device.createBuffer = createBuffer;
       if (buffer.mapAsync === map) buffer.mapAsync = mapAsync;
     }

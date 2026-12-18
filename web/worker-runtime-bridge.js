@@ -252,25 +252,51 @@
     const post = (value, transfer = []) => {
       if (!closed) send({ ...value, session }, transfer);
     };
-    const onMessage = async (event) => {
+    const handleNotifyError = (error) => {
+      if (options.onNotifyError) options.onNotifyError(error);
+      else post({ type: 'event', name: 'notify-error', value: serialized(error) });
+    };
+    const replySuccess = (id, result) => {
+      const transferred = result?.[transferTag];
+      post(
+        { type: 'reply', id, result: transferred ? result.value : result },
+        transferred ? result.transfer : []
+      );
+    };
+    const replyFailure = (id, error) => {
+      post({ type: 'reply', id, error: serialized(error) });
+    };
+    const onMessage = (event) => {
       const message = event.data;
-      if (closed || !message || message.session !== session || !['request', 'notify'].includes(message.type))
+      if (
+        closed ||
+        !message ||
+        message.session !== session ||
+        (message.type !== 'request' && message.type !== 'notify')
+      )
         return;
+      const isRequest = message.type === 'request';
       try {
         if (!Object.hasOwn(handlers, message.method) || typeof handlers[message.method] !== 'function')
           throw new Error('Unknown worker runtime method: ' + message.method);
-        const result = await handlers[message.method](...(message.args || []));
-        if (message.type === 'request') {
-          const transferred = result?.[transferTag];
-          post(
-            { type: 'reply', id: message.id, result: transferred ? result.value : result },
-            transferred ? result.transfer : []
-          );
+        const args = message.args;
+        const result = args ? handlers[message.method](...args) : handlers[message.method]();
+        if (result && typeof result.then === 'function') {
+          if (isRequest) {
+            const id = message.id;
+            result.then(
+              (value) => replySuccess(id, value),
+              (error) => replyFailure(id, error)
+            );
+          } else {
+            result.then(null, handleNotifyError);
+          }
+        } else if (isRequest) {
+          replySuccess(message.id, result);
         }
       } catch (error) {
-        if (message.type === 'request') post({ type: 'reply', id: message.id, error: serialized(error) });
-        else if (options.onNotifyError) options.onNotifyError(error);
-        else post({ type: 'event', name: 'notify-error', value: serialized(error) });
+        if (isRequest) replyFailure(message.id, error);
+        else handleNotifyError(error);
       }
     };
     scope.addEventListener('message', onMessage);

@@ -68,23 +68,49 @@ class RateConverter {
                 const float *c0 = tbl.c[index].data();
                 const float *cd = tbl.d[index].data();
 #ifdef __wasm_simd128__
-                const v128_t vmix = wasm_f32x4_splat(mix);
-                v128_t acc_l = wasm_f32x4_splat(0.0f);
-                v128_t acc_r = wasm_f32x4_splat(0.0f);
-                for (std::size_t tap = 0; tap < kTaps; tap += 4) {
-                    const v128_t w = wasm_f32x4_add(wasm_v128_load(c0 + tap), wasm_f32x4_mul(wasm_v128_load(cd + tap), vmix));
-                    acc_l = wasm_f32x4_add(acc_l, wasm_f32x4_mul(wasm_v128_load(wl + tap), w));
-                    acc_r = wasm_f32x4_add(acc_r, wasm_f32x4_mul(wasm_v128_load(wr + tap), w));
+                v128_t acc_l0 = wasm_f32x4_splat(0.0f);
+                v128_t acc_l1 = wasm_f32x4_splat(0.0f);
+                v128_t acc_r0 = wasm_f32x4_splat(0.0f);
+                v128_t acc_r1 = wasm_f32x4_splat(0.0f);
+                if (mix == 0.0f) {
+                    for (std::size_t tap = 0; tap < kTaps; tap += 8) {
+                        const v128_t w0 = wasm_v128_load(c0 + tap);
+                        const v128_t w1 = wasm_v128_load(c0 + tap + 4);
+                        acc_l0 = wasm_f32x4_add(acc_l0, wasm_f32x4_mul(wasm_v128_load(wl + tap), w0));
+                        acc_l1 = wasm_f32x4_add(acc_l1, wasm_f32x4_mul(wasm_v128_load(wl + tap + 4), w1));
+                        acc_r0 = wasm_f32x4_add(acc_r0, wasm_f32x4_mul(wasm_v128_load(wr + tap), w0));
+                        acc_r1 = wasm_f32x4_add(acc_r1, wasm_f32x4_mul(wasm_v128_load(wr + tap + 4), w1));
+                    }
+                } else {
+                    const v128_t vmix = wasm_f32x4_splat(mix);
+                    for (std::size_t tap = 0; tap < kTaps; tap += 8) {
+                        const v128_t w0 = wasm_f32x4_add(wasm_v128_load(c0 + tap), wasm_f32x4_mul(wasm_v128_load(cd + tap), vmix));
+                        const v128_t w1 = wasm_f32x4_add(wasm_v128_load(c0 + tap + 4), wasm_f32x4_mul(wasm_v128_load(cd + tap + 4), vmix));
+                        acc_l0 = wasm_f32x4_add(acc_l0, wasm_f32x4_mul(wasm_v128_load(wl + tap), w0));
+                        acc_l1 = wasm_f32x4_add(acc_l1, wasm_f32x4_mul(wasm_v128_load(wl + tap + 4), w1));
+                        acc_r0 = wasm_f32x4_add(acc_r0, wasm_f32x4_mul(wasm_v128_load(wr + tap), w0));
+                        acc_r1 = wasm_f32x4_add(acc_r1, wasm_f32x4_mul(wasm_v128_load(wr + tap + 4), w1));
+                    }
                 }
+                const v128_t acc_l = wasm_f32x4_add(acc_l0, acc_l1);
+                const v128_t acc_r = wasm_f32x4_add(acc_r0, acc_r1);
                 left = (wasm_f32x4_extract_lane(acc_l, 0) + wasm_f32x4_extract_lane(acc_l, 1)) +
                        (wasm_f32x4_extract_lane(acc_l, 2) + wasm_f32x4_extract_lane(acc_l, 3));
                 right = (wasm_f32x4_extract_lane(acc_r, 0) + wasm_f32x4_extract_lane(acc_r, 1)) +
                         (wasm_f32x4_extract_lane(acc_r, 2) + wasm_f32x4_extract_lane(acc_r, 3));
 #else
-                for (std::size_t tap = 0; tap < kTaps; ++tap) {
-                    const float weight = c0[tap] + cd[tap] * mix;
-                    left += wl[tap] * weight;
-                    right += wr[tap] * weight;
+                if (mix == 0.0f) {
+                    for (std::size_t tap = 0; tap < kTaps; ++tap) {
+                        const float weight = c0[tap];
+                        left += wl[tap] * weight;
+                        right += wr[tap] * weight;
+                    }
+                } else {
+                    for (std::size_t tap = 0; tap < kTaps; ++tap) {
+                        const float weight = c0[tap] + cd[tap] * mix;
+                        left += wl[tap] * weight;
+                        right += wr[tap] * weight;
+                    }
                 }
 #endif
                 emit(left, right);
@@ -96,8 +122,8 @@ class RateConverter {
 
   private:
     struct Tables {
-        std::array<std::array<float, kTaps>, kPhases + 1> c{};
-        std::array<std::array<float, kTaps>, kPhases> d{};
+        alignas(16) std::array<std::array<float, kTaps>, kPhases + 1> c{};
+        alignas(16) std::array<std::array<float, kTaps>, kPhases> d{};
     };
     static const Tables &tables() {
         static const Tables coefficients = [] {
@@ -124,8 +150,8 @@ class RateConverter {
         return coefficients;
     }
 
-    std::array<float, 2 * kHistory> history_l_{};
-    std::array<float, 2 * kHistory> history_r_{};
+    alignas(16) std::array<float, 2 * kHistory> history_l_{};
+    alignas(16) std::array<float, 2 * kHistory> history_r_{};
     std::size_t latest_ = 0;
     double ahead_ = 0;
     bool started_ = false;
@@ -148,12 +174,13 @@ class PeakLimiter {
 
     template <class Emit> bool push(float left, float right, Emit &&emit) {
         if (!std::isfinite(left) || !std::isfinite(right)) return false;
-        incoming_[incoming_count_++] = {left, right};
-        incoming_peak_ = std::max({incoming_peak_, std::abs(static_cast<double>(left)), std::abs(static_cast<double>(right))});
-        maximum_peak_ = std::max(maximum_peak_, incoming_peak_);
+        blocks_[pending_idx_ ^ 1][incoming_count_++] = {left, right};
+        const double peak = static_cast<double>(std::max(std::abs(left), std::abs(right)));
+        if (peak > incoming_peak_) incoming_peak_ = peak;
+        if (incoming_peak_ > maximum_peak_) maximum_peak_ = incoming_peak_;
         if (incoming_count_ == kBlock) {
             publish(incoming_peak_, emit);
-            pending_.swap(incoming_);
+            pending_idx_ ^= 1;
             pending_count_ = incoming_count_;
             pending_peak_ = incoming_peak_;
             incoming_count_ = 0;
@@ -165,7 +192,7 @@ class PeakLimiter {
     template <class Emit> void flush(Emit &&emit) {
         publish(incoming_peak_, emit);
         if (incoming_count_) {
-            pending_.swap(incoming_);
+            pending_idx_ ^= 1;
             pending_count_ = incoming_count_;
             pending_peak_ = incoming_peak_;
             incoming_count_ = 0;
@@ -181,6 +208,7 @@ class PeakLimiter {
   private:
     template <class Emit> void publish(double next_peak, Emit &emit) {
         if (!pending_count_) return;
+        const auto &pending = blocks_[pending_idx_];
         const double required = pending_peak_ > kCeiling ? kCeiling / pending_peak_ : 1.0;
         const double next_required = next_peak > kCeiling ? kCeiling / next_peak : 1.0;
         if (!started_) {
@@ -191,13 +219,13 @@ class PeakLimiter {
         if (end > gain_) end = std::min(end, gain_ + (1.0 - gain_) * pending_count_ / 480.0);
         minimum_gain_ = std::min({minimum_gain_, gain_, end});
         if (gain_ == 1.0 && end == 1.0) {
-            for (std::size_t i = 0; i < pending_count_; ++i) emit(pending_[i][0], pending_[i][1]);
+            for (std::size_t i = 0; i < pending_count_; ++i) emit(pending[i][0], pending[i][1]);
         } else {
             const double inv_count = 1.0 / static_cast<double>(pending_count_);
             const double step_gain = (end - gain_) * inv_count;
             for (std::size_t i = 0; i < pending_count_; ++i) {
                 const double gain = gain_ + step_gain * static_cast<double>(i + 1);
-                emit(static_cast<float>(pending_[i][0] * gain), static_cast<float>(pending_[i][1] * gain));
+                emit(static_cast<float>(pending[i][0] * gain), static_cast<float>(pending[i][1] * gain));
                 if (gain < 1.0 - 1e-8) ++limited_frames_;
             }
         }
@@ -206,7 +234,8 @@ class PeakLimiter {
         pending_peak_ = 0;
     }
 
-    std::array<std::array<float, 2>, kBlock> pending_{}, incoming_{};
+    std::array<std::array<float, 2>, kBlock> blocks_[2]{};
+    std::size_t pending_idx_ = 0;
     std::size_t pending_count_ = 0, incoming_count_ = 0;
     double pending_peak_ = 0, incoming_peak_ = 0, maximum_peak_ = 0;
     double gain_ = 1.0, minimum_gain_ = 1.0;

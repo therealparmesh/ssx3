@@ -129,7 +129,8 @@ async function startWorkerPlayer(runtimeUrl) {
   Module._ps2web_frames = () => bridge.status('frames');
   Module._ps2web_primitives = () => bridge.status('primitives');
   Module._ps2web_gpu_ms = () => bridge.status('gpuMs');
-  Module._ps2web_idle_ms = (which) => bridge.status(['eeIdleMs', 'renderIdleMs', 'vuIdleMs'][which]);
+  const idleFields = ['eeIdleMs', 'renderIdleMs', 'vuIdleMs'];
+  Module._ps2web_idle_ms = (which) => bridge.status(idleFields[which]);
   Module._ps2web_vu_interpreted = () => bridge.status('vuInterpreted');
   Module._ps2web_audio_ring = () => audioRing;
   let cachedAudioBuffer = null,

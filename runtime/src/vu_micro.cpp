@@ -693,9 +693,13 @@ void lower(Unit &u, std::uint32_t w, std::uint32_t pc, std::uint32_t &npc, bool 
         const unsigned fsf = (w >> 21) & 3u, ftf = (w >> 23) & 3u;
         switch (index) {
         case 0x30:
-            if (ft)
-                for (int i = 0; i < 4; ++i)
-                    if (dest & (8u >> i)) r.vf[ft].w[i] = r.vf[fs].w[i];
+            if (ft) {
+                if (dest == 15)
+                    r.vf[ft] = r.vf[fs];
+                else
+                    for (int i = 0; i < 4; ++i)
+                        if (dest & (8u >> i)) r.vf[ft].w[i] = r.vf[fs].w[i];
+            }
             break;
         case 0x31:
             if (ft) {
@@ -706,32 +710,46 @@ void lower(Unit &u, std::uint32_t w, std::uint32_t pc, std::uint32_t &npc, bool 
             break;
         case 0x34: {
             const std::uint8_t *q = qword(u, r.vi[is]);
-            if (ft)
-                for (int i = 0; i < 4; ++i)
-                    if (dest & (8u >> i)) std::memcpy(&r.vf[ft].w[i], q + i * 4, 4);
+            if (ft) {
+                if (dest == 15)
+                    std::memcpy(&r.vf[ft], q, 16);
+                else
+                    for (int i = 0; i < 4; ++i)
+                        if (dest & (8u >> i)) std::memcpy(&r.vf[ft].w[i], q + i * 4, 4);
+            }
             store_vi(r, is, r.vi[is] + 1u);
             break;
         }
         case 0x35: {
             std::uint8_t *q = qword(u, r.vi[it]);
-            for (int i = 0; i < 4; ++i)
-                if (dest & (8u >> i)) std::memcpy(q + i * 4, &r.vf[fs].w[i], 4);
+            if (dest == 15)
+                std::memcpy(q, &r.vf[fs], 16);
+            else
+                for (int i = 0; i < 4; ++i)
+                    if (dest & (8u >> i)) std::memcpy(q + i * 4, &r.vf[fs].w[i], 4);
             store_vi(r, it, r.vi[it] + 1u);
             break;
         }
         case 0x36: {
             store_vi(r, is, r.vi[is] - 1u);
             const std::uint8_t *q = qword(u, r.vi[is]);
-            if (ft)
-                for (int i = 0; i < 4; ++i)
-                    if (dest & (8u >> i)) std::memcpy(&r.vf[ft].w[i], q + i * 4, 4);
+            if (ft) {
+                if (dest == 15)
+                    std::memcpy(&r.vf[ft], q, 16);
+                else
+                    for (int i = 0; i < 4; ++i)
+                        if (dest & (8u >> i)) std::memcpy(&r.vf[ft].w[i], q + i * 4, 4);
+            }
             break;
         }
         case 0x37: {
             store_vi(r, it, r.vi[it] - 1u);
             std::uint8_t *q = qword(u, r.vi[it]);
-            for (int i = 0; i < 4; ++i)
-                if (dest & (8u >> i)) std::memcpy(q + i * 4, &r.vf[fs].w[i], 4);
+            if (dest == 15)
+                std::memcpy(q, &r.vf[fs], 16);
+            else
+                for (int i = 0; i < 4; ++i)
+                    if (dest & (8u >> i)) std::memcpy(q + i * 4, &r.vf[fs].w[i], 4);
             break;
         }
         case 0x38: {
@@ -843,15 +861,22 @@ void lower(Unit &u, std::uint32_t w, std::uint32_t pc, std::uint32_t &npc, bool 
     switch (w >> 25) {
     case 0x00: {
         const std::uint8_t *q = qword(u, r.vi[is] + static_cast<std::uint32_t>(imm11));
-        if (ft)
-            for (int i = 0; i < 4; ++i)
-                if (dest & (8u >> i)) std::memcpy(&r.vf[ft].w[i], q + i * 4, 4);
+        if (ft) {
+            if (dest == 15)
+                std::memcpy(&r.vf[ft], q, 16);
+            else
+                for (int i = 0; i < 4; ++i)
+                    if (dest & (8u >> i)) std::memcpy(&r.vf[ft].w[i], q + i * 4, 4);
+        }
         break;
     }
     case 0x01: {
         std::uint8_t *q = qword(u, r.vi[it] + static_cast<std::uint32_t>(imm11));
-        for (int i = 0; i < 4; ++i)
-            if (dest & (8u >> i)) std::memcpy(q + i * 4, &r.vf[fs].w[i], 4);
+        if (dest == 15)
+            std::memcpy(q, &r.vf[fs], 16);
+        else
+            for (int i = 0; i < 4; ++i)
+                if (dest & (8u >> i)) std::memcpy(q + i * 4, &r.vf[fs].w[i], 4);
         break;
     }
     case 0x04: {
@@ -1342,7 +1367,7 @@ static void run_decoded(int n, std::uint32_t address, unsigned executed) {
             }
         }
         if (out.target >= 0 && out.flags && flags) {
-            set_flags(r, out.value, out.dest);
+            vuops::flags(r, out.value, out.dest);
             pipe.set_mac(r.mac, r.status);
         }
         if (out.has_clip) {

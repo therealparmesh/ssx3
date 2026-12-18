@@ -1031,13 +1031,17 @@ std::uint32_t snapshot_batch(std::uint32_t prims, const Range &fb, const Range &
     if (g_batch_reads.empty()) return 0;
     const auto written = [&](const Range &t) { return t.overlaps(fb.lo, fb.hi) || (b.zwrite && t.overlaps(z.lo, z.hi)); };
     bool any = false;
-    for (const Range &t : g_batch_reads) any = any || written(t);
+    for (const Range &t : g_batch_reads)
+        if (written(t)) {
+            any = true;
+            break;
+        }
     if (!any) return 0;
     Range shared;
     for (std::uint32_t i = 0; i < prims; ++i) {
         const std::uint32_t *rec = b.prims.data() + i * kPrimWords;
         const std::uint32_t *setup = b.setups.data() + setup_index_of(rec) * kSetupWords;
-        if (!(setup[0] & 2u) || reads_own_word(rec, setup)) continue;
+        if (!(setup[0] & 2u) || setup[24] != 0xFFFFFFFFu || reads_own_word(rec, setup)) continue;
         const int tw = std::max(1 << (setup[15] & 0xFFu), static_cast<int>(setup[18] >> 16) + 1),
                   th = std::max(1 << (setup[15] >> 8), static_cast<int>(setup[19] >> 16) + 1);
         const Range t = read_range(rec, setup, region(setup[12], setup[13], setup[14], tw - 1, th - 1));
@@ -1085,13 +1089,15 @@ RasterGrid build_grid(std::uint32_t prims) {
     g_touched.clear();
     g_spans.clear();
     std::uint32_t total = 0;
-    for (std::uint32_t i = 0; i < prims; ++i) total += add_spans(b.prims.data() + i * kPrimWords, static_cast<std::uint16_t>(i));
+    const std::uint32_t *const prim_data = b.prims.data();
+    for (std::uint32_t i = 0; i < prims; ++i) total += add_spans(prim_data + i * kPrimWords, static_cast<std::uint16_t>(i));
     // Count in a linear scan. Keeping the scattered tile writes out of
     // span construction lets the compiler keep its inner loops compact.
+    std::uint32_t *const tile_count = g_tile_count.data();
     for (const Span &span : g_spans) {
         const auto end = span.first + span.length;
         for (auto t = span.first; t < end; ++t)
-            if (!g_tile_count[t]++) g_touched.push_back(t);
+            if (!tile_count[t]++) g_touched.push_back(t);
     }
     const std::uint32_t tiles = static_cast<std::uint32_t>(g_touched.size());
     const std::uint32_t tile_offset = static_cast<std::uint32_t>(g_arena.size());
@@ -1104,9 +1110,11 @@ RasterGrid build_grid(std::uint32_t prims) {
     const std::uint32_t list_words = (total + 1) / 2;
     std::uint32_t *grown = g_arena.grow(header_words + list_words);
     if (list_words) grown[header_words + list_words - 1] = 0;
+    std::uint32_t *__restrict__ tile_fill = g_tile_fill.data();
+    const std::uint32_t *const touched = g_touched.data();
     std::uint32_t cursor = 0;
     for (std::uint32_t i = 0; i < tiles; ++i) {
-        const std::uint32_t t = g_touched[i];
+        const std::uint32_t t = touched[i];
         if (compact) {
             grown[i] = t | (cursor << 14);
         } else {
@@ -1115,9 +1123,9 @@ RasterGrid build_grid(std::uint32_t prims) {
             grown[i * 2] = (t - row * stride) | (row << 16);
             grown[i * 2 + 1] = cursor;
         }
-        g_tile_fill[t] = cursor;
-        cursor += g_tile_count[t];
-        g_tile_count[t] = 0;
+        tile_fill[t] = cursor;
+        cursor += tile_count[t];
+        tile_count[t] = 0;
     }
     if (compact) {
         grown[tiles] = cursor << 14;
@@ -1125,9 +1133,12 @@ RasterGrid build_grid(std::uint32_t prims) {
         grown[tiles * 2] = 0;
         grown[tiles * 2 + 1] = cursor;
     }
-    auto *halves = reinterpret_cast<unsigned char *>(grown + header_words);
-    for (const Span &span : g_spans)
-        for (auto t = span.first; t < span.first + span.length; ++t) std::memcpy(halves + 2u * g_tile_fill[t]++, &span.primitive, 2);
+    unsigned char *__restrict__ halves = reinterpret_cast<unsigned char *>(grown + header_words);
+    for (const Span &span : g_spans) {
+        const auto end = span.first + span.length;
+        const std::uint16_t prim = span.primitive;
+        for (auto t = span.first; t < end; ++t) std::memcpy(halves + 2u * tile_fill[t]++, &prim, 2);
+    }
     return {tile_offset, list_offset, compact ? 1u : 0u, std::min(tiles, 1024u), (tiles + 1023) / 1024, tiles, total};
 }
 
@@ -1160,13 +1171,14 @@ void flush_batch() {
     const auto grid = build_grid(prims);
     const Range fb = pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy);
     const Range z = b.zwrite ? pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy) : Range{};
-    std::uint32_t snapshot_lo, snapshot_hi;
-    const std::uint32_t snapshot = snapshot_batch(prims, fb, z, snapshot_lo, snapshot_hi);
     const bool no_wrap = fb.hi <= kMemorySize && (!b.zwrite || z.hi <= kMemorySize);
+    const bool use_decoded = decoded && no_wrap;
+    std::uint32_t snapshot_lo = 0, snapshot_hi = 0;
+    const std::uint32_t snapshot = use_decoded ? 0u : snapshot_batch(prims, fb, z, snapshot_lo, snapshot_hi);
     const std::uint32_t param = push_params(
         {grid.origin, prim_offset, setup_offset, grid.tiles, grid.list, snapshot_lo, snapshot_hi, grid.mode | (no_wrap ? 4u : 0u), attribute_offset});
     note_raster(prims, grid.tiles, grid.entries, snapshot);
-    g_commands.push_back({(decoded && no_wrap) ? kDecodedRaster : kRaster, grid.width, grid.height, param});
+    g_commands.push_back({use_decoded ? kDecodedRaster : kRaster, grid.width, grid.height, param});
     mark_rendered(fb);
     invalidate_decoded_range(fb);
     if (g_last_clut.valid && g_last_clut.range.overlaps(fb.lo, fb.hi)) g_last_clut.valid = false;
@@ -2133,12 +2145,13 @@ void draw(const State &st, const Vertex *v, int count) {
     if (!(st.prmodecont & 1u)) attr = (st.prim & 7u) | (st.prmode & ~7ull);
     const std::uint32_t prim = static_cast<std::uint32_t>(st.prim) & 7u;
     const Context &c = st.ctx[(attr >> 9) & 1u];
+    const std::uint64_t setup_attr = attr & 0x378u;
     SetupCache &cache = g_setup_cache;
-    if (cache.generation != g_setup_generation || cache.attr != attr || cache.clut != g_clut_slot) {
+    if (cache.generation != g_setup_generation || cache.attr != setup_attr || cache.clut != g_clut_slot) {
         // Every rewrite gets a new identity, including state and CLUT changes.
         ++cache.version;
         cache.generation = g_setup_generation;
-        cache.attr = attr;
+        cache.attr = setup_attr;
         cache.clut = g_clut_slot;
         const std::uint32_t *w = cache.setup;
         cache.flags = make_setup(st, attr, cache.setup);
@@ -2209,11 +2222,12 @@ void draw(const State &st, const Vertex *v, int count) {
         break;
     }
     case 6: {
+        minx = std::max(scax0, (static_cast<int>(std::min(v[0].x, v[1].x)) - ofx + 15) >> 4);
+        maxx = std::min(scax1, (static_cast<int>(std::max(v[0].x, v[1].x)) - ofx - 1) >> 4);
+        miny = std::max(scay0, (static_cast<int>(std::min(v[0].y, v[1].y)) - ofy + 15) >> 4);
+        maxy = std::min(scay1, (static_cast<int>(std::max(v[0].y, v[1].y)) - ofy - 1) >> 4);
+        if (minx > maxx || miny > maxy) return;
         const float x0 = sx(v[0]), y0 = sy(v[0]), x1 = sx(v[1]), y1 = sy(v[1]);
-        minx = std::max(scax0, static_cast<int>(std::ceil(std::min(x0, x1))));
-        maxx = std::min(scax1, static_cast<int>(std::ceil(std::max(x0, x1))) - 1);
-        miny = std::max(scay0, static_cast<int>(std::ceil(std::min(y0, y1))));
-        maxy = std::min(scay1, static_cast<int>(std::ceil(std::max(y0, y1))) - 1);
         rec[8] = rec[9] = rec[10] = 0;
         rec[11] = 1u << 24;
         rec[4] = f2u(x0);
@@ -2326,7 +2340,11 @@ void draw(const State &st, const Vertex *v, int count) {
     if (flags & 2u) {
         if (g_batch_reads.empty() || g_batch_reads.back().lo != tex.lo || g_batch_reads.back().hi != tex.hi) {
             bool known = false;
-            for (const Range &t : g_batch_reads) known = known || (t.lo <= tex.lo && tex.hi <= t.hi);
+            for (const Range &t : g_batch_reads)
+                if (t.lo <= tex.lo && tex.hi <= t.hi) {
+                    known = true;
+                    break;
+                }
             if (!known) g_batch_reads.push_back(tex);
         }
     }
@@ -2927,11 +2945,13 @@ bool display(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::ui
     const std::uint32_t param = push_params({src.fbp, src.fbw, src.psm, src.dbx, src.dby, src.width, src.height, src.halved ? 1u : 0u});
     const std::uint32_t disp_h = src.halved ? (src.height * g_scale + 1u) / 2u : src.height * g_scale;
     g_commands.push_back({kDisplay, (src.width * g_scale + 7) / 8, (disp_h + 7) / 8, param});
-    submit();
     width = src.width * g_scale;
     height = src.height * g_scale;
     rgba.resize(static_cast<std::size_t>(width) * height);
-    return read_back(g_scratch, rgba.size() * 4, rgba.data());
+    const std::uint64_t bytes = static_cast<std::uint64_t>(rgba.size()) * 4;
+    ensure_readback_buffer(bytes);
+    submit(nullptr, g_readback, bytes, g_scratch, 0);
+    return read_back(g_scratch, bytes, rgba.data(), 0, true);
 }
 
 } // namespace ps2::gs::gpu

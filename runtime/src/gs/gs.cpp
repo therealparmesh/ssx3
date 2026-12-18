@@ -523,11 +523,12 @@ void vertex(std::uint32_t x, std::uint32_t y, std::uint32_t z, std::uint8_t f, b
 void write(std::uint32_t reg, std::uint64_t value) {
     State &s = g_state;
     if constexpr (kDiagnostics) ++g_writes[reg & 127u];
-    constexpr std::uint64_t kNonSetupRegs = (1ull << 0x01) | (1ull << 0x02) | (1ull << 0x03) | (1ull << 0x04) | (1ull << 0x05) |
-                                            (1ull << 0x0A) | (1ull << 0x0C) | (1ull << 0x0D) | (1ull << 0x0F) | (1ull << 0x3F);
-    const bool non_setup =
-        (reg < 64 && ((kNonSetupRegs >> reg) & 1u)) || (reg >= 0x50 && reg <= 0x54) || (reg >= 0x60 && reg <= 0x62);
-    if (!non_setup) ++g_setup_generation;
+    const auto set_setup = [](std::uint64_t &field, std::uint64_t v) {
+        if (field != v) {
+            field = v;
+            ++g_setup_generation;
+        }
+    };
     if constexpr (kDiagnostics) {
         static const char *seq = std::getenv("PS2_TRACE_GSSEQ");
         if (seq) {
@@ -554,11 +555,11 @@ void write(std::uint32_t reg, std::uint64_t value) {
         break;
     case 0x06:
     case 0x07:
-        s.ctx[reg - 6].tex0 = value;
+        set_setup(s.ctx[reg - 6].tex0, value);
         load_clut(value);
         break;
     case 0x08:
-    case 0x09: s.ctx[reg - 8].clamp = value; break;
+    case 0x09: set_setup(s.ctx[reg - 8].clamp, value); break;
     case 0x0A: s.fog = value; break;
     case 0x0C:
         vertex(static_cast<std::uint32_t>(value) & 0xFFFFu, static_cast<std::uint32_t>(value >> 16) & 0xFFFFu,
@@ -569,12 +570,12 @@ void write(std::uint32_t reg, std::uint64_t value) {
                static_cast<std::uint32_t>(value >> 32), static_cast<std::uint8_t>(s.fog >> 56), false);
         break;
     case 0x14:
-    case 0x15: s.ctx[reg - 0x14].tex1 = value; break;
+    case 0x15: set_setup(s.ctx[reg - 0x14].tex1, value); break;
     case 0x16:
     case 0x17: {
         Context &c = s.ctx[reg - 0x16];
         const std::uint64_t mask = 0xFFFFFFE0'03F00000ull;
-        c.tex0 = (c.tex0 & ~mask) | (value & mask);
+        set_setup(c.tex0, (c.tex0 & ~mask) | (value & mask));
         load_clut(c.tex0);
         break;
     }
@@ -583,34 +584,34 @@ void write(std::uint32_t reg, std::uint64_t value) {
     case 0x1A: s.prmodecont = value; break;
     case 0x1B: s.prmode = value; break;
     case 0x1C: s.texclut = value; break;
-    case 0x22: s.scanmsk = value; break;
+    case 0x22: set_setup(s.scanmsk, value); break;
     case 0x34:
     case 0x35: s.ctx[reg - 0x34].miptbp1 = value; break;
     case 0x36:
     case 0x37: s.ctx[reg - 0x36].miptbp2 = value; break;
-    case 0x3B: s.texa = value; break;
-    case 0x3D: s.fogcol = value; break;
+    case 0x3B: set_setup(s.texa, value); break;
+    case 0x3D: set_setup(s.fogcol, value); break;
     case 0x3F:
 #ifdef PS2_GPU
         if (gpu_on()) gpu::texflush();
 #endif
         break;
     case 0x40:
-    case 0x41: s.ctx[reg - 0x40].scissor = value; break;
+    case 0x41: set_setup(s.ctx[reg - 0x40].scissor, value); break;
     case 0x42:
-    case 0x43: s.ctx[reg - 0x42].alpha = value; break;
+    case 0x43: set_setup(s.ctx[reg - 0x42].alpha, value); break;
     case 0x44: s.dimx = value; break;
     case 0x45: s.dthe = value; break;
-    case 0x46: s.colclamp = value; break;
+    case 0x46: set_setup(s.colclamp, value); break;
     case 0x47:
-    case 0x48: s.ctx[reg - 0x47].test = value; break;
-    case 0x49: s.pabe = value; break;
+    case 0x48: set_setup(s.ctx[reg - 0x47].test, value); break;
+    case 0x49: set_setup(s.pabe, value); break;
     case 0x4A:
-    case 0x4B: s.ctx[reg - 0x4A].fba = value; break;
+    case 0x4B: set_setup(s.ctx[reg - 0x4A].fba, value); break;
     case 0x4C:
-    case 0x4D: s.ctx[reg - 0x4C].frame = value; break;
+    case 0x4D: set_setup(s.ctx[reg - 0x4C].frame, value); break;
     case 0x4E:
-    case 0x4F: s.ctx[reg - 0x4E].zbuf = value; break;
+    case 0x4F: set_setup(s.ctx[reg - 0x4E].zbuf, value); break;
     case 0x50: s.bitbltbuf = value; break;
     case 0x51: s.trxpos = value; break;
     case 0x52: s.trxreg = value; break;
@@ -675,9 +676,11 @@ void write_textured_vertices(const std::uint8_t *data, std::uint32_t count) {
     State &s = g_state;
     const std::uint32_t uv_u = static_cast<std::uint32_t>(s.uv) & 0x3FFFu;
     const std::uint32_t uv_v = static_cast<std::uint32_t>(s.uv >> 16) & 0x3FFFu;
+    const std::uint32_t prim = static_cast<std::uint32_t>(s.prim) & 7u;
+    const int needed = prim == 0 ? 1 : (prim == 1 || prim == 2 || prim == 6) ? 2 : prim == 7 ? 1 : 3;
     std::uint32_t last_rgba = 0, last_q = 0;
-    const std::uint8_t *last_st = data;
-    for (; count; --count, data += 48) {
+    const std::uint8_t *const end = data + static_cast<std::size_t>(count) * 48;
+    for (; data < end; data += 48) {
         std::uint32_t q, colour[4], xyzf[4];
         std::memcpy(&q, data + 8, 4);
         std::memcpy(colour, data + 16, 16);
@@ -685,7 +688,6 @@ void write_textured_vertices(const std::uint8_t *data, std::uint32_t count) {
         const std::uint32_t rgba = (colour[0] & 255u) | ((colour[1] & 255u) << 8) | ((colour[2] & 255u) << 16) | (colour[3] << 24);
         last_rgba = rgba;
         last_q = q;
-        last_st = data;
         if (s.count >= 3) s.count = 2;
         Vertex &v = s.queue[s.count++];
         v.x = xyzf[0] & 65535u;
@@ -698,9 +700,32 @@ void write_textured_vertices(const std::uint8_t *data, std::uint32_t count) {
         std::memcpy(&v.q, &q, 4);
         v.u = uv_u;
         v.v = uv_v;
-        kick(!(xyzf[3] & 0x8000u));
+        if (s.count < needed) continue;
+        if (!(xyzf[3] & 0x8000u)) {
+            if (cpu_raster()) raster::draw(s, s.queue, needed);
+#ifdef PS2_GPU
+            if (gpu_on()) gpu::draw(s, s.queue, needed);
+#endif
+            ++g_primitives;
+        }
+        switch (prim) {
+        case 2:
+            s.queue[0] = s.queue[1];
+            s.count = 1;
+            break;
+        case 4:
+            s.queue[0] = s.queue[1];
+            s.queue[1] = s.queue[2];
+            s.count = 2;
+            break;
+        case 5:
+            s.queue[1] = s.queue[2];
+            s.count = 2;
+            break;
+        default: s.count = 0; break;
+        }
     }
-    std::memcpy(&s.st, last_st, 8);
+    std::memcpy(&s.st, end - 48, 8);
     std::memcpy(&s.q, &last_q, 4);
     s.rgbaq = last_rgba | (static_cast<std::uint64_t>(last_q) << 32);
 }

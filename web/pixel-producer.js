@@ -86,13 +86,20 @@
         lastShown = message.shown;
         if (Number.isFinite(message.refresh) && message.refresh > 0) refresh = message.refresh;
         options.onPresent?.();
-        const index = frames.findIndex(
-          (frame) => frame.id === message.id && frame.sequence === message.sequence
-        );
+        let index = -1;
+        for (let i = 0; i < frames.length; ++i) {
+          if (frames[i].id === message.id && frames[i].sequence === message.sequence) {
+            index = i;
+            break;
+          }
+        }
         // A consumed slot can be reused before its release event is delivered.
         // Its old event must not free the newer generation a second time.
         if (index < 0) return;
-        free.push(frames.splice(index, 1)[0]);
+        const released = frames[index];
+        for (let i = index; i < frames.length - 1; ++i) frames[i] = frames[i + 1];
+        frames.pop();
+        free.push(released);
         options.onCapacity?.();
       }
     }
@@ -119,7 +126,11 @@
       free,
       clock: { refreshInterval: () => refresh },
       retains(pointer) {
-        return frames.some((frame) => frame.borrowed && frame.bytes.byteOffset === pointer);
+        for (let i = 0; i < frames.length; ++i) {
+          const frame = frames[i];
+          if (frame.borrowed && frame.bytes.byteOffset === pointer) return true;
+        }
+        return false;
       },
       get replacements() {
         return replacements;
@@ -147,15 +158,20 @@
           if (Atomics.compareExchange(state, frame.id * WORDS, FREE, WRITING) !== FREE)
             throw new Error('Presenter slot was not free.');
         } else {
-          const index = frames.findIndex((candidate) => {
+          let index = -1;
+          for (let i = 0; i < frames.length; ++i) {
+            const candidate = frames[i];
             const value = Atomics.load(state, candidate.id * WORDS);
-            if (value !== FREE && value !== READY) return false;
-            if (Atomics.compareExchange(state, candidate.id * WORDS, value, WRITING) !== value) return false;
+            if (value !== FREE && value !== READY) continue;
+            if (Atomics.compareExchange(state, candidate.id * WORDS, value, WRITING) !== value) continue;
             if (value === READY) ++replacements;
-            return true;
-          });
+            index = i;
+            break;
+          }
           if (index < 0) throw new Error('No writable presenter slot.');
-          frame = frames.splice(index, 1)[0];
+          frame = frames[index];
+          for (let i = index; i < frames.length - 1; ++i) frames[i] = frames[i + 1];
+          frames.pop();
         }
         const offset = frame.id * WORDS;
         frame.sequence = (Atomics.add(state, offset + 1, 1) + 1) >>> 0;

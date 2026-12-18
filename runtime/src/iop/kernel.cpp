@@ -64,6 +64,7 @@ int g_next_module = 1;
 
 std::map<int, Thread> g_threads;
 int g_current = 0;
+Thread *g_current_thread = nullptr;
 int g_next_thread = 1;
 std::uint64_t g_order = 0;
 bool g_switch = false;
@@ -114,10 +115,12 @@ void do_switch() {
     if (next) {
         next->status = kRun;
         g_current = next->id;
+        g_current_thread = next;
         g_cpu = next->context;
         g_suspended = next->suspended;
     } else {
         g_current = 0;
+        g_current_thread = nullptr;
         g_suspended = false;
     }
 }
@@ -266,6 +269,7 @@ void fault(const char *reason) {
     if (Thread *t = current()) {
         t->status = kDormant;
         g_current = 0;
+        g_current_thread = nullptr;
     }
     g_switch = true;
 }
@@ -300,13 +304,11 @@ void schedule(std::uint64_t at, const Job &job) {
     events.push(Event{at, ++g_event_seq, job, nullptr});
 }
 
-Thread *current() {
-    auto it = g_threads.find(g_current);
-    return it == g_threads.end() ? nullptr : &it->second;
-}
+Thread *current() { return g_current_thread; }
 
 Thread *thread(int id) {
-    if (id == 0) return current();
+    if (id == 0) return g_current_thread;
+    if (id == g_current) return g_current_thread;
     auto it = g_threads.find(id);
     return it == g_threads.end() ? nullptr : &it->second;
 }
@@ -553,6 +555,7 @@ void boot() {
     while (!g_events.empty()) g_events.pop();
     while (!g_spu_events.empty()) g_spu_events.pop();
     g_current = 0;
+    g_current_thread = nullptr;
     g_next_thread = g_next_module = 1;
     g_kernel_top = kKernelBase;
     g_now = g_target = 0;
@@ -834,7 +837,11 @@ void state(ps2::state::Stream &s) {
     s.pod(g_nested_done);
     s.pod(g_return_stub);
     s.pod(g_exit_stub);
-    if (s.loading()) relink_hle_imports();
+    if (s.loading()) {
+        auto it = g_threads.find(g_current);
+        g_current_thread = it == g_threads.end() ? nullptr : &it->second;
+        relink_hle_imports();
+    }
 }
 
 } // namespace ps2::iop::kernel

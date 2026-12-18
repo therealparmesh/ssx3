@@ -272,9 +272,12 @@ fn copy_read(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let pixel = i / n;
-    let x = (prm(3u) + pixel % w) & 0x7FFu;
-    let y = (prm(4u) + pixel / w) & 0x7FFu;
-    scratch[i] = read_sample(prm(2u), prm(0u), prm(1u), x, y, i % n);
+    let k = i - pixel * n;
+    let row = pixel / w;
+    let col = pixel - row * w;
+    let x = (prm(3u) + col) & 0x7FFu;
+    let y = (prm(4u) + row) & 0x7FFu;
+    scratch[i] = read_sample(prm(2u), prm(0u), prm(1u), x, y, k);
 }
 
 @compute @workgroup_size(64)
@@ -287,9 +290,10 @@ fn copy_write(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let dir = prm(7u);
-    let k = i % n;
-    let x = (i / n) % w;
-    let y = (i / n) / w;
+    let pixel = i / n;
+    let k = i - pixel * n;
+    let y = pixel / w;
+    let x = pixel - y * w;
     var sx = x;
     var sy = y;
     if ((dir & 1u) != 0u) {
@@ -361,7 +365,10 @@ fn display(@builtin(global_invocation_id) gid: vec3<u32>) {
     let psm = prm(2u);
     let sy = gid.y;
     let df = fmt_of(psm, prm(0u), prm(1u));
-    var c = load_at(addr(df, prm(3u) + gid.x / SCALE, prm(4u) + sy / SCALE), (sy % SCALE) * SCALE + gid.x % SCALE);
+    let px_x = gid.x / SCALE;
+    let px_y = sy / SCALE;
+    let sub = (sy - px_y * SCALE) * SCALE + (gid.x - px_x * SCALE);
+    var c = load_at(addr(df, prm(3u) + px_x, prm(4u) + px_y), sub);
     if (psm == PSMCT16 || psm == PSMCT16S) {
         c = ((c & 0x1Fu) << 3u) | ((c & 0x3E0u) << 6u) | ((c & 0x7C00u) << 9u);
     }
@@ -385,8 +392,6 @@ struct Setup {
     modes: u32,
     aref: u32,
     fix: u32,
-    tbp: u32,
-    tbw: u32,
     tpsm: u32,
     tw: u32,
     th: u32,
@@ -425,8 +430,8 @@ const F_AEM: u32 = 32768u;
 fn load_decode_setup(at: u32) -> Setup {
     var s: Setup;
     s.flags = data[at];
-    s.tbp = data[at + 12u];
-    s.tbw = data[at + 13u];
+    let tbp = data[at + 12u];
+    let tbw = data[at + 13u];
     s.tpsm = data[at + 14u];
     s.tw = data[at + 15u] & 0xFFu;
     s.cpsm = data[at + 16u];
@@ -434,7 +439,7 @@ fn load_decode_setup(at: u32) -> Setup {
     s.ta0 = data[at + 20u] & 0xFFu;
     s.ta1 = (data[at + 20u] >> 8u) & 0xFFu;
     s.clut = data[at + 22u];
-    s.tf = fmt_of(s.tpsm, s.tbp, s.tbw);
+    s.tf = fmt_of(s.tpsm, tbp, tbw);
     return s;
 }
 
@@ -472,8 +477,8 @@ fn load_setup(at: u32) -> Setup {
         }
         s.dec = data[at + 24u];
         if (!DECODED_ONLY && s.dec == 0xFFFFFFFFu) {
-            s.tbp = data[at + 12u];
-            s.tbw = data[at + 13u];
+            let tbp = data[at + 12u];
+            let tbw = data[at + 13u];
             s.tpsm = data[at + 14u];
             s.cpsm = data[at + 16u];
             s.csa = data[at + 17u];
@@ -481,7 +486,7 @@ fn load_setup(at: u32) -> Setup {
             s.ta0 = ta & 0xFFu;
             s.ta1 = (ta >> 8u) & 0xFFu;
             s.clut = data[at + 22u];
-            s.tf = fmt_of(s.tpsm, s.tbp, s.tbw);
+            s.tf = fmt_of(s.tpsm, tbp, tbw);
         }
     }
     return s;
@@ -1202,11 +1207,15 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
     }
     let sx = tile_xy.x * 16u + lid.x;
     let sy = tile_xy.y * 16u + lid.y;
-    let x = i32(sx / SCALE);
-    let y = i32(sy / SCALE);
-    let k = (sy % SCALE) * SCALE + sx % SCALE;
-    let px = f32(x) + f32(sx % SCALE) / f32(SCALE);
-    let py = f32(y) + f32(sy % SCALE) / f32(SCALE);
+    let ux = sx / SCALE;
+    let uy = sy / SCALE;
+    let rx = sx - ux * SCALE;
+    let ry = sy - uy * SCALE;
+    let x = i32(ux);
+    let y = i32(uy);
+    let k = ry * SCALE + rx;
+    let px = f32(x) + f32(rx) / f32(SCALE);
+    let py = f32(y) + f32(ry) / f32(SCALE);
     let count = end - first;
     let lists = prm(4u);
     let prims = prm(1u);
@@ -1221,6 +1230,7 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
     let fbw = data[setups + 2u];
     let ff = fmt_of(data[setups + 3u], data[setups + 1u], fbw);
     let zf = fmt_of(data[setups + 6u], data[setups + 5u], fbw);
+    let batch_zmax = data[setups + 23u];
     let fl = addr(ff, u32(x), u32(y));
     let zl = addr(zf, u32(x), u32(y));
     snapshot_lo = prm(5u);
@@ -1277,15 +1287,14 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
                 continue;
             }
             if (ztst != 1u || (s_flags & F_ZMSK) == 0u) {
-                let zmax = data[setup_at + 23u];
                 if (kind == 0u) {
                     let w2 = 1.0 - weights.x - weights.y;
-                    pz = min(z_at(p, fat(p + 8u) * weights.y + fat(p + 9u) * w2), zmax);
+                    pz = min(z_at(p, fat(p + 8u) * weights.y + fat(p + 9u) * w2), batch_zmax);
                 } else {
-                    pz = min(data[p + 1u], zmax);
+                    pz = min(data[p + 1u], batch_zmax);
                 }
                 if (ztst != 1u) {
-                    let old_z = load_z_cached(zl, k) & zmax;
+                    let old_z = load_z_cached(zl, k) & batch_zmax;
                     if ((ztst == 2u && pz < old_z) || (ztst == 3u && pz <= old_z)) {
                         continue;
                     }

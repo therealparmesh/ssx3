@@ -122,10 +122,12 @@ void decode_block(Voice &v, std::int16_t *out) {
     const int f0 = kFilter[filter][0], f1 = kFilter[filter][1];
     const unsigned flags = header >> 8;
     std::int32_t s1 = v.s1, s2 = v.s2;
+    const bool contiguous = at + 8 <= kRamWords;
     for (int w = 0; w < 7; ++w) {
-        const std::uint16_t word = g_ram[(at + 1 + w) & kRamMask];
+        std::uint16_t word = contiguous ? g_ram[at + 1 + w] : g_ram[(at + 1 + w) & kRamMask];
         for (int b = 0; b < 4; ++b) {
-            std::int32_t sample = static_cast<std::int16_t>(((word >> (b * 4)) & 0xF) << 12) >> shift;
+            std::int32_t sample = static_cast<std::int16_t>((word & 0xFu) << 12) >> shift;
+            word >>= 4;
             sample += (s1 * f0 + s2 * f1 + 32) >> 6;
             sample = std::clamp(sample, -32768, 32767);
             s2 = s1;
@@ -196,21 +198,105 @@ void render_voice(Voice &v, std::int32_t (*dry)[2], std::int32_t (*wet)[2], unsi
     const bool sweep_l = v.voll & 0x8000u, sweep_r = v.volr & 0x8000u;
     const std::int32_t fixed_l = static_cast<std::int16_t>(v.voll << 1), fixed_r = static_cast<std::int16_t>(v.volr << 1);
     std::uint32_t position = v.position;
+    if (!sweep_l && !sweep_r && !raw && v.phase == kSustain) {
+        const int rate = (v.adsr2 >> 6) & 0x7F;
+        const int shift = rate >> 2;
+        int cycles = 1 << std::max(0, shift - 11);
+        const bool decrease = (v.adsr2 & 0x4000u) != 0;
+        const bool exponential = (v.adsr2 & 0x8000u) != 0;
+        if (exponential && !decrease && v.env.level > 0x6000) cycles *= 4;
+        if (v.env.counter + static_cast<int>(kBatch) < cycles) {
+            const std::int32_t env_level = v.env.level;
+            const auto advance_block = [&](unsigned n) -> bool {
+                if ((position >> 12) >= 28) [[unlikely]] {
+                    do {
+                        position -= 28u << 12;
+                        std::memcpy(v.buffer, v.buffer + 28, 28 * sizeof(std::int16_t));
+                        v.end |= block_end(v)[0];
+                        v.block[0] = v.block[1];
+                        block_end(v)[0] = block_end(v)[1];
+                        v.position = position;
+                        check_irq(v.block[0], 8);
+                        decode_block(v, v.buffer + 28);
+                    } while ((position >> 12) >= 28);
+                    if (v.phase != kSustain) {
+                        v.env.counter += static_cast<int>(n);
+                        update_envelope(v);
+                        v.position = position;
+                        return false;
+                    }
+                }
+                return true;
+            };
+            if (env_level == 0 || routes == 0) {
+                for (unsigned n = 0; n < kBatch; ++n) {
+                    position += step;
+                    if (!advance_block(n)) return;
+                }
+            } else if (routes == 3) {
+                for (unsigned n = 0; n < kBatch; ++n) {
+                    const std::uint32_t index = position >> 12, frac = position & 0xFFFu;
+                    const std::int32_t sample =
+                        (v.buffer[index] * static_cast<std::int32_t>(0x1000 - frac) + v.buffer[index + 1] * static_cast<std::int32_t>(frac)) >> 12;
+                    position += step;
+                    if (!advance_block(n)) return;
+                    const std::int32_t out = (sample * env_level) >> 15;
+                    dry[n][0] += (out * fixed_l) >> 15;
+                    dry[n][1] += (out * fixed_r) >> 15;
+                }
+            } else if (routes == 15) {
+                for (unsigned n = 0; n < kBatch; ++n) {
+                    const std::uint32_t index = position >> 12, frac = position & 0xFFFu;
+                    const std::int32_t sample =
+                        (v.buffer[index] * static_cast<std::int32_t>(0x1000 - frac) + v.buffer[index + 1] * static_cast<std::int32_t>(frac)) >> 12;
+                    position += step;
+                    if (!advance_block(n)) return;
+                    const std::int32_t out = (sample * env_level) >> 15;
+                    const std::int32_t left = (out * fixed_l) >> 15;
+                    const std::int32_t right = (out * fixed_r) >> 15;
+                    dry[n][0] += left;
+                    dry[n][1] += right;
+                    wet[n][0] += left;
+                    wet[n][1] += right;
+                }
+            } else {
+                for (unsigned n = 0; n < kBatch; ++n) {
+                    const std::uint32_t index = position >> 12, frac = position & 0xFFFu;
+                    const std::int32_t sample =
+                        (v.buffer[index] * static_cast<std::int32_t>(0x1000 - frac) + v.buffer[index + 1] * static_cast<std::int32_t>(frac)) >> 12;
+                    position += step;
+                    if (!advance_block(n)) return;
+                    const std::int32_t out = (sample * env_level) >> 15;
+                    const std::int32_t left = (out * fixed_l) >> 15;
+                    const std::int32_t right = (out * fixed_r) >> 15;
+                    if (routes & 1) dry[n][0] += left;
+                    if (routes & 2) dry[n][1] += right;
+                    if (routes & 4) wet[n][0] += left;
+                    if (routes & 8) wet[n][1] += right;
+                }
+            }
+            v.env.counter += static_cast<int>(kBatch);
+            v.position = position;
+            return;
+        }
+    }
     for (unsigned n = 0; n < kBatch; ++n) {
         if (v.phase == kOff) break;
         const std::uint32_t index = position >> 12, frac = position & 0xFFFu;
         const std::int32_t sample =
             (v.buffer[index] * static_cast<std::int32_t>(0x1000 - frac) + v.buffer[index + 1] * static_cast<std::int32_t>(frac)) >> 12;
         position += step;
-        while ((position >> 12) >= 28) {
-            position -= 28u << 12;
-            std::memcpy(v.buffer, v.buffer + 28, 28 * sizeof(std::int16_t));
-            v.end |= block_end(v)[0];
-            v.block[0] = v.block[1];
-            block_end(v)[0] = block_end(v)[1];
-            v.position = position;
-            check_irq(v.block[0], 8);
-            decode_block(v, v.buffer + 28);
+        if ((position >> 12) >= 28) [[unlikely]] {
+            do {
+                position -= 28u << 12;
+                std::memcpy(v.buffer, v.buffer + 28, 28 * sizeof(std::int16_t));
+                v.end |= block_end(v)[0];
+                v.block[0] = v.block[1];
+                block_end(v)[0] = block_end(v)[1];
+                v.position = position;
+                check_irq(v.block[0], 8);
+                decode_block(v, v.buffer + 28);
+            } while ((position >> 12) >= 28);
         }
         update_envelope(v);
         const std::int32_t out = sample * v.env.level >> 15;
@@ -348,17 +434,19 @@ void render_effect(int core, const EffectPlan &p, const std::int32_t input[2], s
     const bool check_reverb_irq = p.check_irq;
     {
         const unsigned ch = k.effect_sample & 1;
+        const std::int32_t len = static_cast<std::int32_t>(length);
+        const std::int32_t pos = static_cast<std::int32_t>(k.effect_position >= length ? k.effect_position % length : k.effect_position);
         const auto address = [&](std::int32_t offset) {
             // Most taps stay inside the delay line or wrap just once.
             // Preserve full wrapping for short lines and restored positions.
-            auto relative = static_cast<std::int64_t>(k.effect_position) + offset;
+            std::int32_t relative = pos + offset;
             if (relative < 0)
-                relative += length;
-            else if (relative >= length)
-                relative -= length;
-            if (relative < 0 || relative >= length) {
-                relative %= length;
-                if (relative < 0) relative += length;
+                relative += len;
+            else if (relative >= len)
+                relative -= len;
+            if (relative < 0 || relative >= len) [[unlikely]] {
+                relative %= len;
+                if (relative < 0) relative += len;
             }
             return start + static_cast<std::uint32_t>(relative);
         };

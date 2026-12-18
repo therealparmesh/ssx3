@@ -206,10 +206,15 @@ void run_normal(int ch) {
     } else if ((c.chcr & 1u) || ch == 2 || ch == 0 || ch == 9) {
         deliver(ch, c.madr, c.qwc);
     } else if (ch == 1) {
-        for (std::uint32_t i = 0, n = 1; i < c.qwc; i += n, n = 1) {
-            while (i + n < c.qwc && target(c.madr + (i + n) * 16) == target(c.madr + i * 16) + n * 16) ++n;
-            gs::read_image(target(c.madr + i * 16), n);
-            watch_span(c.madr + i * 16, n * 16, "dma:gs_read_image");
+        std::uint32_t done = 0;
+        while (done < c.qwc) {
+            const std::uint32_t addr = c.madr + done * 16;
+            const std::uint32_t room = (addr & 0x80000000u) ? ((kScratchpadSize - (addr & (kScratchpadSize - 1))) >> 4)
+                                                            : ((kRamSize - (addr & (kRamSize - 16))) >> 4);
+            const std::uint32_t n = std::min(c.qwc - done, std::max<std::uint32_t>(1u, room));
+            gs::read_image(target(addr), n);
+            watch_span(addr, n * 16, "dma:gs_read_image");
+            done += n;
         }
     } else {
         std::fprintf(stderr, "[dma] channel %d reads from a device (not emulated)\n", ch);

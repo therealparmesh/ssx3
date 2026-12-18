@@ -61,17 +61,26 @@ std::uint64_t timer_divider(const Timer &t) {
     }
 }
 
+inline std::uint64_t timer_ticks(const Timer &t, std::uint64_t delta) {
+    switch (t.mode & 3u) {
+    case 0: return delta >> 1;
+    case 1: return delta >> 5;
+    case 2: return delta >> 9;
+    default: return delta / hblank_cycles();
+    }
+}
+
 std::uint32_t timer_count(int n) {
     const Timer &t = g_timers[n];
     if (!(t.mode & 0x80u)) return t.frozen;
-    return static_cast<std::uint32_t>(((now() - t.base) / timer_divider(t)) & 0xFFFFu);
+    return static_cast<std::uint32_t>(timer_ticks(t, now() - t.base) & 0xFFFFu);
 }
 
 std::uint32_t timer_read(int n) {
     const std::uint64_t due = scheduled_at(kEventTimer0 + n);
     if (due > now()) return timer_count(n);
     const Timer &t = g_timers[n];
-    return static_cast<std::uint32_t>(((due - 1 - t.base) / timer_divider(t)) & 0xFFFFu);
+    return static_cast<std::uint32_t>(timer_ticks(t, due - 1 - t.base) & 0xFFFFu);
 }
 
 void timer_set_count(int n, std::uint32_t value) {
@@ -85,7 +94,7 @@ void timer_schedule(int n);
 void timer_event(int n, std::uint64_t at) {
     Timer &t = g_timers[n];
     if (!(t.mode & 0x80u)) return;
-    const std::uint32_t count = static_cast<std::uint32_t>(((at - t.base) / timer_divider(t)) & 0xFFFFu);
+    const std::uint32_t count = static_cast<std::uint32_t>(timer_ticks(t, at - t.base) & 0xFFFFu);
     if (count == (t.comp & 0xFFFFu)) {
         t.mode |= 0x400u;
         if (t.mode & 0x100u) intc_raise(9u + static_cast<unsigned>(n));
@@ -112,7 +121,7 @@ void timer_schedule(int n) {
     if ((t.mode & 0x200u) && to_overflow < ticks) ticks = to_overflow;
     if (!(t.mode & 0x100u)) ticks = to_overflow;
     const std::uint64_t div = timer_divider(t);
-    const std::uint64_t at = t.base + ((now() - t.base) / div + ticks) * div;
+    const std::uint64_t at = t.base + (timer_ticks(t, now() - t.base) + ticks) * div;
     schedule(kEventTimer0 + n, at, [n, at] { timer_event(n, at); });
 }
 
