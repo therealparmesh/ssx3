@@ -50,11 +50,12 @@ template <typename T, bool RamAliases = false> inline T *fast(std::uint32_t a) {
     if (a < kRamSize) [[likely]]
         return reinterpret_cast<T *>(g_ram + a);
 #if defined(__EMSCRIPTEN__) && !defined(PS2_DEVELOPER_TOOLS)
-    // Large stores dominate uncached RAM traffic; leave other helpers compact.
+    // Large stores/loads dominate uncached RAM traffic; leave other helpers compact.
     if constexpr (RamAliases)
         if ((a & 0xE0000000u) == 0x20000000u) return reinterpret_cast<T *>(g_ram + (a & (kRamSize - 1)));
-#endif
+#else
     if ((a >> 14) == (kScratchpadBase >> 14)) return reinterpret_cast<T *>(g_spr + (a & (kScratchpadSize - 1)));
+#endif
     return nullptr;
 }
 
@@ -66,27 +67,33 @@ template <typename T> inline T load(const void *p) {
 
 template <typename T> inline void store(void *p, T v) { std::memcpy(p, &v, sizeof v); }
 
-inline std::uint8_t ld8(std::uint32_t a) {
+#ifdef __EMSCRIPTEN__
+#define PS2_MEM_HELPER __attribute__((noinline)) inline
+#else
+#define PS2_MEM_HELPER inline
+#endif
+
+PS2_MEM_HELPER std::uint8_t ld8(std::uint32_t a) {
     if (auto *p = fast<std::uint8_t>(a)) return *p;
     return slow_ld8(a);
 }
 
-inline std::uint16_t ld16(std::uint32_t a) {
+PS2_MEM_HELPER std::uint16_t ld16(std::uint32_t a) {
     if (auto *p = fast<std::uint8_t>(a)) return load<std::uint16_t>(p);
     return slow_ld16(a);
 }
 
-inline std::uint32_t ld32(std::uint32_t a) {
+PS2_MEM_HELPER std::uint32_t ld32(std::uint32_t a) {
     if (auto *p = fast<std::uint8_t>(a)) return load<std::uint32_t>(p);
     return slow_ld32(a);
 }
 
-inline std::uint64_t ld64(std::uint32_t a) {
+PS2_MEM_HELPER std::uint64_t ld64(std::uint32_t a) {
     if (auto *p = fast<std::uint8_t, true>(a)) return load<std::uint64_t>(p);
     return slow_ld64(a);
 }
 
-inline void ld128(std::uint32_t a, Reg128 &out) {
+PS2_MEM_HELPER void ld128(std::uint32_t a, Reg128 &out) {
     if (auto *p = fast<std::uint8_t, true>(a)) {
         std::memcpy(&out, p, 16);
         return;
@@ -94,7 +101,7 @@ inline void ld128(std::uint32_t a, Reg128 &out) {
     slow_ld128(a, out);
 }
 
-inline void st8(std::uint32_t a, std::uint8_t v) {
+PS2_MEM_HELPER void st8(std::uint32_t a, std::uint8_t v) {
     watched<std::uint8_t>(a, v);
     if (auto *p = fast<std::uint8_t>(a)) {
         *p = v;
@@ -103,7 +110,7 @@ inline void st8(std::uint32_t a, std::uint8_t v) {
     slow_st8(a, v);
 }
 
-inline void st16(std::uint32_t a, std::uint16_t v) {
+PS2_MEM_HELPER void st16(std::uint32_t a, std::uint16_t v) {
     watched<std::uint16_t>(a, v);
     if (auto *p = fast<std::uint8_t>(a)) {
         store(p, v);
@@ -112,7 +119,7 @@ inline void st16(std::uint32_t a, std::uint16_t v) {
     slow_st16(a, v);
 }
 
-inline void st32(std::uint32_t a, std::uint32_t v) {
+PS2_MEM_HELPER void st32(std::uint32_t a, std::uint32_t v) {
     watched<std::uint32_t>(a, v);
     if (auto *p = fast<std::uint8_t>(a)) {
         store(p, v);
@@ -121,7 +128,7 @@ inline void st32(std::uint32_t a, std::uint32_t v) {
     slow_st32(a, v);
 }
 
-inline void st64(std::uint32_t a, std::uint64_t v) {
+PS2_MEM_HELPER void st64(std::uint32_t a, std::uint64_t v) {
     watched<std::uint32_t>(a, static_cast<std::uint32_t>(v));
     if (auto *p = fast<std::uint8_t, true>(a)) {
         store(p, v);
@@ -130,7 +137,7 @@ inline void st64(std::uint32_t a, std::uint64_t v) {
     slow_st64(a, v);
 }
 
-inline void st128(std::uint32_t a, const Reg128 &v) {
+PS2_MEM_HELPER void st128(std::uint32_t a, const Reg128 &v) {
     watched<std::uint32_t>(a, v.w[0]);
     if (auto *p = fast<std::uint8_t, true>(a)) {
         std::memcpy(p, &v, 16);
@@ -138,6 +145,7 @@ inline void st128(std::uint32_t a, const Reg128 &v) {
     }
     slow_st128(a, v);
 }
+#undef PS2_MEM_HELPER
 
 inline std::uint64_t mask_below(std::uint32_t bits) { return bits >= 64 ? ~0ull : (1ull << bits) - 1; }
 

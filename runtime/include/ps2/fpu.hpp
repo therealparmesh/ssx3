@@ -21,6 +21,26 @@ inline std::uint32_t pack(std::uint32_t sign, int e, std::uint32_t m) {
     return sign | (static_cast<std::uint32_t>(e) << 23) | (m & 0x7FFFFFu);
 }
 
+#if defined(__EMSCRIPTEN__) && !defined(PS2_FPU_EXACT)
+inline float to_f32(std::uint32_t x) {
+    const std::uint32_t e = x & 0x7F800000u;
+    if (!e) return std::bit_cast<float>(x & kSign);
+    if (e == 0x7F800000u) return std::bit_cast<float>((x & kSign) | 0x7F7FFFFFu);
+    return std::bit_cast<float>(x);
+}
+
+inline std::uint32_t from_f32(float f) {
+    const std::uint32_t x = std::bit_cast<std::uint32_t>(f);
+    const std::uint32_t e = x & 0x7F800000u;
+    if (!e) return x & kSign;
+    if (e == 0x7F800000u) return (x & kSign) | kAbs;
+    return x;
+}
+
+inline std::uint32_t add(std::uint32_t a, std::uint32_t b) { return from_f32(to_f32(a) + to_f32(b)); }
+inline std::uint32_t sub(std::uint32_t a, std::uint32_t b) { return from_f32(to_f32(a) - to_f32(b)); }
+inline std::uint32_t mul(std::uint32_t a, std::uint32_t b) { return from_f32(to_f32(a) * to_f32(b)); }
+#else
 inline std::uint32_t add(std::uint32_t a, std::uint32_t b) {
     // Subnormals act as signed zero. Only two zero operands need
     // their signs combined, and only two negative zeros give -0.
@@ -63,6 +83,7 @@ inline std::uint32_t mul(std::uint32_t a, std::uint32_t b) {
     const int carry = static_cast<int>(m >> 47);
     return pack(sign, ea + eb - 127 + carry, static_cast<std::uint32_t>(m >> (23 + carry)));
 }
+#endif
 
 inline double to_double(std::uint32_t x) {
     if (!exponent(x)) return (x & kSign) ? -0.0 : 0.0;
@@ -91,13 +112,21 @@ inline Result div(std::uint32_t a, std::uint32_t b) {
     const std::uint32_t sign = (a ^ b) & kSign;
     if (!(b & kAbs)) return {sign | kAbs, true};
     if (!(a & kAbs)) return {sign, false};
+#if defined(__EMSCRIPTEN__) && !defined(PS2_FPU_EXACT)
+    return {from_f32(to_f32(a) / to_f32(b)), false};
+#else
     return {from_double(to_double(a) / to_double(b)), false};
+#endif
 }
 
 inline std::uint32_t sqrt(std::uint32_t a) {
     a = flush(a) & kAbs;
     if (!a) return 0;
+#if defined(__EMSCRIPTEN__) && !defined(PS2_FPU_EXACT)
+    return from_f32(std::sqrt(to_f32(a)));
+#else
     return from_double(std::sqrt(to_double(a)));
+#endif
 }
 
 inline Result rsqrt(std::uint32_t a, std::uint32_t b) {
@@ -105,7 +134,11 @@ inline Result rsqrt(std::uint32_t a, std::uint32_t b) {
     b = flush(b) & kAbs;
     if (!b) return {(a & kSign) | kAbs, true};
     if (!(a & kAbs)) return {a & kSign, false};
+#if defined(__EMSCRIPTEN__) && !defined(PS2_FPU_EXACT)
+    return {from_f32(to_f32(a) / std::sqrt(to_f32(b))), false};
+#else
     return {from_double(to_double(a) / std::sqrt(to_double(b))), false};
+#endif
 }
 
 inline std::int32_t key(std::uint32_t x) {

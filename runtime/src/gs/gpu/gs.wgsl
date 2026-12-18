@@ -317,7 +317,8 @@ fn load_clut(@builtin(local_invocation_index) k: u32) {
         }
         if (k < entries) {
             if (csm != 0u) {
-                clut[dst + ((csa * 16u + k) & 511u)] = read_pixel(cpsm, cbp, data[r + 7u], data[r + 8u] * 16u + k, data[r + 9u]);
+                let cf = fmt_of(cpsm, cbp, data[r + 7u]);
+                clut[dst + ((csa * 16u + k) & 511u)] = load_at(addr(cf, data[r + 8u] * 16u + k, data[r + 9u]), 0u);
             } else {
                 var x = k & 7u;
                 var y = k >> 3u;
@@ -328,7 +329,8 @@ fn load_clut(@builtin(local_invocation_index) k: u32) {
                     y = j >> 4u;
                     slot = k;
                 }
-                clut[dst + slot] = read_pixel(cpsm, cbp, 1u, x, y);
+                let cf = fmt_of(cpsm, cbp, 1u);
+                clut[dst + slot] = load_at(addr(cf, x, y), 0u);
             }
         }
         storageBarrier();
@@ -398,6 +400,22 @@ const F_FBA: u32 = 4096u;
 const F_TCC: u32 = 8192u;
 const F_BILINEAR: u32 = 16384u;
 const F_AEM: u32 = 32768u;
+
+fn load_decode_setup(at: u32) -> Setup {
+    var s: Setup;
+    s.flags = data[at];
+    s.tbp = data[at + 12u];
+    s.tbw = data[at + 13u];
+    s.tpsm = data[at + 14u];
+    s.tw = data[at + 15u] & 0xFFu;
+    s.cpsm = data[at + 16u];
+    s.csa = data[at + 17u];
+    s.ta0 = data[at + 20u] & 0xFFu;
+    s.ta1 = (data[at + 20u] >> 8u) & 0xFFu;
+    s.clut = data[at + 22u];
+    s.tf = fmt_of(s.tpsm, s.tbp, s.tbw);
+    return s;
+}
 
 fn load_setup(at: u32) -> Setup {
     var s: Setup;
@@ -666,8 +684,9 @@ fn plot(s: Setup, y: i32, k: u32, at: Attr, fl: Loc, zl: Loc) {
             if (q == 0.0) {
                 q = 1.0;
             }
-            u = at.s / q * f32(1u << s.tw);
-            v = at.t / q * f32(1u << s.th);
+            let inv_q = 1.0 / q;
+            u = at.s * inv_q * f32(1u << s.tw);
+            v = at.t * inv_q * f32(1u << s.th);
         }
         let t = sample(s, u, v, k);
         let tr = i32(t & 0xFFu);
@@ -990,7 +1009,7 @@ fn decode(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let rec = records + lo * 4u;
     let local_i = i - data[rec + 3u];
-    let s = load_setup(data[rec]);
+    let s = load_decode_setup(data[rec]);
     let x = local_i & ((1u << s.tw) - 1u);
     let y = local_i >> s.tw;
     decoded[data[rec + 1u] + local_i] = convert(s, load_at(addr(s.tf, x, y), 0u));

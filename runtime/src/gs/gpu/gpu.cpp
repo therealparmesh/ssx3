@@ -480,11 +480,20 @@ struct AttributeTable {
     unsigned previous_count = 0, previous_width = 0;
 
     template <unsigned Width> std::array<std::uint32_t, 3> append(const VertexAttributes *vertices, unsigned count) {
+        if (words.capacity() < capacity) words.reserve(capacity);
         std::array<std::uint32_t, 3> indices{};
         const unsigned available = previous_width == Width ? previous_count : 0;
+        const std::uint32_t *base = words.data();
         for (unsigned v = 0; v < count; ++v) {
+            const auto &vert = vertices[v];
             const auto matches = [&](std::uint32_t offset) {
-                return std::memcmp(words.data() + offset, vertices[v].data(), Width * sizeof(std::uint32_t)) == 0;
+                const std::uint32_t *p = base + offset;
+                if constexpr (Width == 1)
+                    return p[0] == vert[0];
+                else if constexpr (Width == 2)
+                    return p[0] == vert[0] && p[1] == vert[1];
+                else
+                    return p[0] == vert[0] && p[1] == vert[1] && p[2] == vert[2] && p[3] == vert[3];
             };
             unsigned i = 0;
             while (i < available && !matches(previous[i])) ++i;
@@ -499,7 +508,7 @@ struct AttributeTable {
             } else {
                 assert(words.size() + Width <= capacity);
                 indices[v] = static_cast<std::uint32_t>(words.size());
-                words.insert(words.end(), vertices[v].begin(), vertices[v].begin() + Width);
+                for (unsigned k = 0; k < Width; ++k) words.push_back(vert[k]);
             }
         }
         previous = indices;

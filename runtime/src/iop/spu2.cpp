@@ -198,7 +198,7 @@ void render_voice(Voice &v, std::int32_t (*dry)[2], std::int32_t (*wet)[2], unsi
         position += step;
         while ((position >> 12) >= 28) {
             position -= 28u << 12;
-            std::memmove(v.buffer, v.buffer + 28, 28 * sizeof(std::int16_t));
+            std::memcpy(v.buffer, v.buffer + 28, 28 * sizeof(std::int16_t));
             v.end |= block_end(v)[0];
             v.block[0] = v.block[1];
             block_end(v)[0] = block_end(v)[1];
@@ -247,15 +247,29 @@ void feed_input(int core) {
     }
 }
 
-void render_input(int core, std::int16_t &raw_l, std::int16_t &raw_r) {
+void render_input_batch(int core, std::int16_t out[kBatch][2], std::int16_t *ring_l, std::int16_t *ring_r) {
     Core &k = g_cores[core];
-    if (!k.input_count) return;
-    const unsigned slot = k.input_read;
-    check_irq(kInputBase[core] + slot, 1);
-    raw_l = k.input[slot][0];
-    raw_r = k.input[slot][1];
-    k.input_read = (k.input_read + 1) % kInputFrames;
-    --k.input_count;
+    const unsigned count = std::min(k.input_count, kBatch);
+    if (!count) return;
+    unsigned done = 0;
+    while (done < count) {
+        const unsigned slot = k.input_read;
+        const unsigned take = std::min(count - done, kInputFrames - slot);
+        check_irq(kInputBase[core] + slot, take);
+        for (unsigned i = 0; i < take; ++i) {
+            const std::int16_t l = k.input[slot + i][0];
+            const std::int16_t r = k.input[slot + i][1];
+            out[done + i][0] = l;
+            out[done + i][1] = r;
+            if (ring_l) {
+                ring_l[done + i] = l;
+                ring_r[done + i] = r;
+            }
+        }
+        k.input_read = (slot + take) & (kInputFrames - 1);
+        done += take;
+    }
+    k.input_count -= count;
 }
 
 std::int32_t master(std::uint16_t reg) { return reg & 0x8000u ? 0x7FFF : static_cast<std::int16_t>(reg << 1); }
@@ -406,13 +420,7 @@ void tick() {
             rings[c][6][n] = clamp16(wet[c][n][0]);
             rings[c][7][n] = clamp16(wet[c][n][1]);
         }
-        for (unsigned n = 0; n < kBatch; ++n) {
-            render_input(c, inputs[c][n][0], inputs[c][n][1]);
-            if (!c) {
-                rings[0][0][n] = inputs[0][n][0];
-                rings[0][1][n] = inputs[0][n][1];
-            }
-        }
+        render_input_batch(c, inputs[c], c ? nullptr : rings[0][0], c ? nullptr : rings[0][1]);
     }
     for (unsigned n = 0; n < kBatch; ++n) {
         std::int32_t previous[2] = {};
