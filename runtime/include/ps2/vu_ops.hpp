@@ -423,7 +423,7 @@ PS2_VU_INLINE v4u vsplat(std::uint32_t x) { return v4u{x, x, x, x}; }
 PS2_VU_INLINE v4u vsel(v4u old, v4u now, v4u mask) { return (now & mask) | (old & ~mask); }
 PS2_VU_INLINE v4u vfix(v4u x) {
     const v4i clamped = __builtin_elementwise_min((v4i)(x & 0x7FFFFFFFu), (v4i){0x7F7FFFFF, 0x7F7FFFFF, 0x7F7FFFFF, 0x7F7FFFFF});
-    const v4i normal = (v4f)clamped >= (v4f)(v4i){0x00800000, 0x00800000, 0x00800000, 0x00800000};
+    const v4i normal = clamped >= (v4i){0x00800000, 0x00800000, 0x00800000, 0x00800000};
     return (x & 0x80000000u) | (v4u)(clamped & normal);
 }
 PS2_VU_INLINE v4f vin(v4u x) { return (v4f)vfix(x); }
@@ -442,10 +442,9 @@ PS2_VU_INLINE v4u vmadd(v4u acc, v4u a, v4u b) { return vmaddn(vfix(acc), vfix(a
 PS2_VU_INLINE v4u vmsub(v4u acc, v4u a, v4u b) { return vmsubn(vfix(acc), vfix(a), vfix(b)); }
 PS2_VU_INLINE v4i vkey(v4u x) {
     const v4u zero = (v4u)((x & 0x7F800000u) == 0u);
-    const v4u f = (x & ~zero) | (x & 0x80000000u & zero);
-    const v4i m = (v4i)(f & 0x7FFFFFFFu);
-    const v4i negative = (v4i)((f & 0x80000000u) != 0u);
-    return (m & ~negative) | (-m & negative);
+    const v4i m = (v4i)((x & 0x7FFFFFFFu) & ~zero);
+    const v4i neg = (v4i)x >> 31;
+    return (m ^ neg) - neg;
 }
 PS2_VU_INLINE v4u vmax(v4u a, v4u b) {
     const v4u ge = (v4u)(vkey(a) >= vkey(b));
@@ -508,26 +507,31 @@ PS2_VU_INLINE void flags(Vu0Regs &r, const Reg128 &v, unsigned dest) {
     r.status = (status & ~0x30u) | (r.status & 0x30u);
 }
 
-PS2_VU_INLINE std::uint32_t clip_value(const Vu0Regs &r, const Reg128 &s, std::uint32_t w) {
+PS2_VU_INLINE std::uint32_t clip_bits(const Reg128 &s, std::uint32_t w) {
     const std::int32_t lim = fp::key(w & fp::kAbs);
+#ifdef __wasm_simd128__
+    static constexpr std::uint8_t kScatter[8] = {0, 1, 4, 5, 16, 17, 20, 21};
+    const v128_t k = (v128_t)vkey(vload(s));
+    const std::uint32_t gt = wasm_i32x4_bitmask(wasm_i32x4_gt(k, wasm_i32x4_splat(lim))) & 7u;
+    const std::uint32_t lt = wasm_i32x4_bitmask(wasm_i32x4_lt(k, wasm_i32x4_splat(-lim))) & 7u;
+    return kScatter[gt] | (static_cast<std::uint32_t>(kScatter[lt]) << 1);
+#else
     std::uint32_t f = 0;
     for (int i = 0; i < 3; ++i) {
         const std::int32_t x = fp::key(s.w[i]);
         if (x > lim) f |= 1u << (i * 2);
         if (x < -lim) f |= 2u << (i * 2);
     }
-    return ((r.clip << 6) | f) & 0xFFFFFFu;
+    return f;
+#endif
+}
+
+PS2_VU_INLINE std::uint32_t clip_value(const Vu0Regs &r, const Reg128 &s, std::uint32_t w) {
+    return ((r.clip << 6) | clip_bits(s, w)) & 0xFFFFFFu;
 }
 
 PS2_VU_INLINE void clip(Vu0Regs &r, const Reg128 &s, std::uint32_t w) {
-    const std::int32_t lim = fp::key(w & fp::kAbs);
-    std::uint32_t f = 0;
-    for (int i = 0; i < 3; ++i) {
-        const std::int32_t x = fp::key(s.w[i]);
-        if (x > lim) f |= 1u << (i * 2);
-        if (x < -lim) f |= 2u << (i * 2);
-    }
-    r.clip = ((r.clip << 6) | f) & 0xFFFFFFu;
+    r.clip = ((r.clip << 6) | clip_bits(s, w)) & 0xFFFFFFu;
 }
 
 struct FlagPipe {

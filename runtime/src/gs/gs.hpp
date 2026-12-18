@@ -33,7 +33,12 @@ enum Psm : std::uint32_t {
 
 struct Vertex {
     std::uint32_t x, y, z;
-    std::uint8_t r, g, b, a;
+    union {
+        std::uint32_t rgba;
+        struct {
+            std::uint8_t r, g, b, a;
+        };
+    };
     float q, s, t;
     std::uint32_t u, v;
     std::uint8_t f;

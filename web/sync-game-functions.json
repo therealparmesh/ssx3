@@ -14,10 +14,15 @@
   "ps2::vif::*",
   "ps2::iop::*",
   "ps2::ipu::*",
+  "ps2::dmac::*",
+  "ps2::kernel::*",
+  "ps2::hw::*",
+  "ps2::sif::*",
   "ps2::dispatch*",
   "ps2::call*",
   "ps2::gs::vertex*",
   "ps2::gs::gpu::draw*",
   "ps2::gs::gpu::(anonymous namespace)::emit_all*",
-  "ps2::gs::gpu::(anonymous namespace)::queue_upload*"
+  "ps2::gs::gpu::(anonymous namespace)::queue_upload*",
+  "ps2::gs::gpu::(anonymous namespace)::cache_insert*"
 ]

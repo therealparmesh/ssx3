@@ -54,6 +54,14 @@ class UnitIndex {
 };
 
 UnitIndex g_units;
+struct StaticCacheEntry {
+    std::uint32_t pc = ~0u;
+    UnitFn function = nullptr;
+    std::uint16_t entry = 0;
+};
+constexpr std::uint32_t kStaticCacheMask = 4095u;
+StaticCacheEntry g_static_cache[kStaticCacheMask + 1];
+std::vector<UnitIndex> g_module_indices;
 std::set<std::uint32_t> g_misses;
 std::set<std::string> g_module_misses;
 
@@ -87,7 +95,8 @@ std::uint32_t g_spot_cursor = 0;
 
 const Instance *in_place(const Instance &i) {
     static const bool full = std::getenv("PS2_WINDOW_FULL") != nullptr;
-    if (full || !i.module->fixed_base) return loaded_at(*i.module, i.base) ? &i : nullptr;
+    if (full) return loaded_at(*i.module, i.base) ? &i : nullptr;
+    if (!i.module->fixed_base && (ld32(i.base) != kModuleMagic || ld32(i.base + 0x2Cu) != i.module->size)) return nullptr;
     if (!i.module->check_count) return &i;
     const std::uint32_t c = g_spot_cursor++ % i.module->check_count;
     return ld32(i.base + i.module->checks[2 * c]) == i.module->checks[2 * c + 1] ? &i : nullptr;
@@ -128,6 +137,8 @@ const Instance *instance_for(std::uint32_t pc) {
 }
 
 const UnitInfo *module_unit(const ModuleInfo &m, std::uint32_t offset) {
+    if (g_modules && &m >= g_modules && static_cast<std::size_t>(&m - g_modules) < g_module_indices.size())
+        return g_module_indices[static_cast<std::size_t>(&m - g_modules)].find(offset);
     for (std::uint32_t k = 0; k < m.count; ++k)
         if (offset - m.units[k].base < m.units[k].size) return &m.units[k];
     return nullptr;
@@ -140,9 +151,14 @@ struct Target {
 };
 
 Target resolve(std::uint32_t pc) {
+    StaticCacheEntry &slot = g_static_cache[(pc >> 2) & kStaticCacheMask];
+    if (slot.pc == pc) return {slot.function, slot.entry};
     if (const auto *unit = g_units.find(pc)) {
         const auto entry = unit->entries[(pc - unit->base) >> 2];
-        if (entry) return {unit->function, entry};
+        if (entry) {
+            slot = {pc, unit->function, entry};
+            return {unit->function, entry};
+        }
     }
     if (const auto *instance = instance_for(pc)) {
         const auto offset = pc - instance->base;
@@ -168,14 +184,22 @@ void record_miss(std::uint32_t pc) {
 
 } // namespace
 
-void register_units(const UnitInfo *units, std::uint32_t count) { g_units.reset(units, count); }
+void register_units(const UnitInfo *units, std::uint32_t count) {
+    g_units.reset(units, count);
+    for (auto &slot : g_static_cache) slot = {};
+}
 
 void register_modules(const ModuleInfo *modules, std::uint32_t count) {
     g_modules = modules;
     g_module_count = count;
     g_instances.clear();
+    g_module_indices.clear();
+    g_module_indices.resize(count);
     g_module_span = 0;
-    for (std::uint32_t k = 0; k < count; ++k) g_module_span = std::max(g_module_span, modules[k].size);
+    for (std::uint32_t k = 0; k < count; ++k) {
+        g_module_span = std::max(g_module_span, modules[k].size);
+        g_module_indices[k].reset(modules[k].units, modules[k].count);
+    }
 }
 
 bool has_code(std::uint32_t pc) { return resolve(pc).entry != 0; }

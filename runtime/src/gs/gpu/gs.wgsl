@@ -169,12 +169,7 @@ fn load_at(l: Loc, k: u32) -> u32 {
 }
 
 fn read_sample(psm: u32, bp: u32, bw: u32, x: u32, y: u32, k: u32) -> u32 {
-    let l = locate(psm, bp, bw, x, y);
-    return (atomicLoad(&vram[l.word * SCALE * SCALE + k]) >> l.shift) & l.mask;
-}
-
-fn read_pixel(psm: u32, bp: u32, bw: u32, x: u32, y: u32) -> u32 {
-    return read_sample(psm, bp, bw, x, y, 0u);
+    return load_at(addr(fmt_of(psm, bp, bw), x, y), k);
 }
 
 fn store(l: Loc, k: u32, value: u32) {
@@ -188,11 +183,11 @@ fn store(l: Loc, k: u32, value: u32) {
 }
 
 fn write_sample(psm: u32, bp: u32, bw: u32, x: u32, y: u32, k: u32, value: u32) {
-    store(locate(psm, bp, bw, x, y), k, value);
+    store(addr(fmt_of(psm, bp, bw), x, y), k, value);
 }
 
 fn write_pixel(psm: u32, bp: u32, bw: u32, x: u32, y: u32, value: u32) {
-    let l = locate(psm, bp, bw, x, y);
+    let l = addr(fmt_of(psm, bp, bw), x, y);
     for (var k = 0u; k < SCALE * SCALE; k = k + 1u) {
         store(l, k, value);
     }
@@ -246,8 +241,9 @@ fn upload(@builtin(global_invocation_id) gid: vec3<u32>) {
     let k = i - data[r + 11u];
     let rrw = data[r + 5u];
     let p = data[r + 6u] + k;
-    let x = (data[r + 3u] + p % rrw) & 0x7FFu;
-    let y = (data[r + 4u] + p / rrw) & 0x7FFu;
+    let row = p / rrw;
+    let x = (data[r + 3u] + (p - row * rrw)) & 0x7FFu;
+    let y = (data[r + 4u] + row) & 0x7FFu;
     let bpp = data[r + 10u] & 0xFFu;
     var v = 0u;
     if ((data[r + 10u] & 0x80000000u) != 0u) {
@@ -341,20 +337,29 @@ fn load_clut(@builtin(local_invocation_index) k: u32) {
 fn display(@builtin(global_invocation_id) gid: vec3<u32>) {
     let w = prm(5u) * SCALE;
     let h = prm(6u) * SCALE;
-    if (gid.x >= w || gid.y >= h) {
+    let halved = prm(7u) != 0u;
+    let limit_y = select(h, (h + 1u) / 2u, halved);
+    if (gid.x >= w || gid.y >= limit_y) {
         return;
     }
     let psm = prm(2u);
-    var sy = gid.y;
-    if (prm(7u) != 0u) {
-        sy = gid.y / 2u;
-    }
+    let sy = gid.y;
     let df = fmt_of(psm, prm(0u), prm(1u));
     var c = load_at(addr(df, prm(3u) + gid.x / SCALE, prm(4u) + sy / SCALE), (sy % SCALE) * SCALE + gid.x % SCALE);
     if (psm == PSMCT16 || psm == PSMCT16S) {
         c = ((c & 0x1Fu) << 3u) | ((c & 0x3E0u) << 6u) | ((c & 0x7C00u) << 9u);
     }
-    scratch[prm(8u) + gid.y * w + gid.x] = c | 0xFF000000u;
+    let out = c | 0xFF000000u;
+    let base = prm(8u);
+    if (halved) {
+        let oy = gid.y * 2u;
+        scratch[base + oy * w + gid.x] = out;
+        if (oy + 1u < h) {
+            scratch[base + (oy + 1u) * w + gid.x] = out;
+        }
+    } else {
+        scratch[base + gid.y * w + gid.x] = out;
+    }
 }
 
 struct Setup {
@@ -500,6 +505,38 @@ fn texel_y(s: Setup, yi: i32) -> u32 {
 
 var<private> snapshot_lo: u32 = 0u;
 var<private> snapshot_hi: u32 = 0u;
+var<private> fb_cache_on: bool = false;
+var<private> z_cache_on: bool = false;
+var<private> fb_loaded: bool = false;
+var<private> fb_dirty: bool = false;
+var<private> fb_word: u32 = 0u;
+var<private> z_loaded: bool = false;
+var<private> z_dirty: bool = false;
+var<private> z_word: u32 = 0u;
+var<private> fl_idx: u32 = 0u;
+var<private> zl_idx: u32 = 0u;
+
+fn load_fb_cached(l: Loc, k: u32) -> u32 {
+    if (DECODED_ONLY && fb_cache_on) {
+        if (!fb_loaded) {
+            fb_word = atomicLoad(&vram[fl_idx]);
+            fb_loaded = true;
+        }
+        return fb_word & l.mask;
+    }
+    return load_at(l, k);
+}
+
+fn load_z_cached(l: Loc, k: u32) -> u32 {
+    if (DECODED_ONLY && z_cache_on) {
+        if (!z_loaded) {
+            z_word = atomicLoad(&vram[zl_idx]);
+            z_loaded = true;
+        }
+        return z_word & l.mask;
+    }
+    return load_at(l, k);
+}
 
 fn load_texel(l: Loc, k: u32) -> u32 {
     if (l.word >= snapshot_lo && l.word < snapshot_hi) {
@@ -560,7 +597,25 @@ fn sample(s: Setup, uin: f32, vin: f32, k: u32) -> u32 {
     let v = vin - 0.5;
     let x0 = i32(floor(u));
     let y0 = i32(floor(v));
-    return blend4(fetch(s, x0, y0, k), fetch(s, x0 + 1, y0, k), fetch(s, x0, y0 + 1, k), fetch(s, x0 + 1, y0 + 1, k), u - f32(x0), v - f32(y0));
+    let tx0 = texel_x(s, x0);
+    let tx1 = texel_x(s, x0 + 1);
+    let ty0 = texel_y(s, y0);
+    let ty1 = texel_y(s, y0 + 1);
+    let fx = u - f32(x0);
+    let fy = v - f32(y0);
+    if (DECODED_ONLY || s.dec != 0xFFFFFFFFu) {
+        let r0 = s.dec + (ty0 << s.tw);
+        let r1 = s.dec + (ty1 << s.tw);
+        return blend4(decoded[r0 + tx0], decoded[r0 + tx1], decoded[r1 + tx0], decoded[r1 + tx1], fx, fy);
+    }
+    return blend4(
+        convert(s, load_texel(addr(s.tf, tx0, ty0), k)),
+        convert(s, load_texel(addr(s.tf, tx1, ty0), k)),
+        convert(s, load_texel(addr(s.tf, tx0, ty1), k)),
+        convert(s, load_texel(addr(s.tf, tx1, ty1), k)),
+        fx,
+        fy,
+    );
 }
 
 fn blend4(c00: u32, c10: u32, c01: u32, c11: u32, fx: f32, fy: f32) -> u32 {
@@ -570,7 +625,7 @@ fn blend4(c00: u32, c10: u32, c01: u32, c11: u32, fx: f32, fy: f32) -> u32 {
 }
 
 fn read_frame(s: Setup, l: Loc, k: u32) -> u32 {
-    let raw = load_at(l, k);
+    let raw = load_fb_cached(l, k);
     switch s.fpsm {
         case 0x01u {
             return raw | 0x80000000u;
@@ -597,6 +652,27 @@ fn pack16(v: u32) -> u32 {
 }
 
 fn write_frame(s: Setup, l: Loc, k: u32, c: u32, mask: u32) {
+    if (DECODED_ONLY && fb_cache_on) {
+        if (s.fpsm == 0x01u) {
+            if (!fb_loaded) {
+                fb_word = atomicLoad(&vram[fl_idx]);
+                fb_loaded = true;
+            }
+            let m = mask | 0xFF000000u;
+            fb_word = (c & ~m) | (fb_word & m);
+        } else if (mask != 0u) {
+            if (!fb_loaded) {
+                fb_word = atomicLoad(&vram[fl_idx]);
+                fb_loaded = true;
+            }
+            fb_word = (c & ~mask) | (fb_word & mask);
+        } else {
+            fb_word = c;
+            fb_loaded = true;
+        }
+        fb_dirty = true;
+        return;
+    }
     switch s.fpsm {
         case 0x02u, 0x0Au {
             let old = load_at(l, k);
@@ -662,7 +738,7 @@ fn plot(s: Setup, y: i32, k: u32, at: Attr, fl: Loc, zl: Loc) {
             return;
         }
         if (ztst != 1u) {
-            let old = load_at(zl, k) & s.zmax;
+            let old = load_z_cached(zl, k) & s.zmax;
             if ((ztst == 2u && z < old) || (ztst == 3u && z <= old)) {
                 return;
             }
@@ -800,7 +876,19 @@ fn plot(s: Setup, y: i32, k: u32, at: Attr, fl: Loc, zl: Loc) {
         write_frame(s, fl, k, u32(r) | (u32(g) << 8u) | (u32(b) << 16u) | (out_a << 24u), mask);
     }
     if (write_z && zte) {
-        if (zl.mask == 0xFFFFFFu) {
+        if (DECODED_ONLY && z_cache_on) {
+            if (zl.mask == 0xFFFFFFu) {
+                if (!z_loaded) {
+                    z_word = atomicLoad(&vram[zl_idx]);
+                    z_loaded = true;
+                }
+                z_word = (z_word & 0xFF000000u) | (z & 0xFFFFFFu);
+            } else {
+                z_word = z;
+                z_loaded = true;
+            }
+            z_dirty = true;
+        } else if (zl.mask == 0xFFFFFFu) {
             let wi = zl.word * SCALE * SCALE + k;
             let old = atomicLoad(&vram[wi]);
             atomicStore(&vram[wi], (old & 0xFF000000u) | (z & 0xFFFFFFu));
@@ -882,11 +970,19 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32, kind: u3
             let w0 = weights.x;
             let w1 = weights.y;
             let w2 = 1.0 - w0 - w1;
-            let a = vertex_attr(vertices.x);
-            let b = vertex_attr(vertices.y);
-            let last = vertex_attr(vertices.z);
-            let c = constant_color(a, b, last, a * w0 + b * w1 + last * w2);
-            let t = vertex_tex(vertices.x, fog, format) * w0 + vertex_tex(vertices.y, fog >> 8u, format) * w1 + vertex_tex(vertices.z, fog >> 16u, format) * w2;
+            var c: vec4<f32>;
+            if (has(s, F_IIP)) {
+                let a = vertex_attr(vertices.x);
+                let b = vertex_attr(vertices.y);
+                let last = vertex_attr(vertices.z);
+                c = constant_color(a, b, last, a * w0 + b * w1 + last * w2);
+            } else {
+                c = vertex_attr(vertices.z);
+            }
+            var t = vec4f(0.0, 0.0, 1.0, 0.0);
+            if (has(s, F_TME) || has(s, F_FGE)) {
+                t = vertex_tex(vertices.x, fog, format) * w0 + vertex_tex(vertices.y, fog >> 8u, format) * w1 + vertex_tex(vertices.z, fog >> 16u, format) * w2;
+            }
             at = Attr(c.x, c.y, c.z, c.w, t.x, t.y, t.z, t.w, z_at(p, fat(p + 8u) * w1 + fat(p + 9u) * w2));
         }
         case 1u {
@@ -1086,6 +1182,14 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
     let zl = addr(zf, u32(x), u32(y));
     snapshot_lo = prm(5u);
     snapshot_hi = prm(6u);
+    fl_idx = fl.word * SCALE * SCALE + k;
+    zl_idx = zl.word * SCALE * SCALE + k;
+    fb_cache_on = DECODED_ONLY && fl.mask >= 0xFFFFFFu && fl.word != zl.word;
+    z_cache_on = DECODED_ONLY && zl.mask >= 0xFFFFFFu && fl.word != zl.word;
+    fb_loaded = false;
+    fb_dirty = false;
+    z_loaded = false;
+    z_dirty = false;
     for (var i = 0u; i < count; i = i + 1u) {
         let h = first + i;
         var p = prims;
@@ -1114,9 +1218,44 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
             }
         }
         let packed = data[p];
+        let setup_at = setups + (packed & 65535u) * SETUP_WORDS;
+        let s_flags = data[setup_at];
+        let s_modes = data[setup_at + 7u];
+        let scanmsk = (s_modes >> 28u) & 3u;
+        if ((scanmsk == 2u && (y & 1) == 0) || (scanmsk == 3u && (y & 1) != 0)) {
+            continue;
+        }
+        if ((s_flags & F_ZTE) != 0u && kind != 2u) {
+            let ztst = (s_modes >> 8u) & 3u;
+            if (ztst == 0u) {
+                continue;
+            }
+            if (ztst != 1u) {
+                let zmax = data[setup_at + 23u];
+                var pz: u32;
+                if (kind == 0u) {
+                    let w2 = 1.0 - weights.x - weights.y;
+                    pz = min(z_at(p, fat(p + 8u) * weights.y + fat(p + 9u) * w2), zmax);
+                } else {
+                    pz = min(data[p + 1u], zmax);
+                }
+                let old_z = load_z_cached(zl, k) & zmax;
+                if ((ztst == 2u && pz < old_z) || (ztst == 3u && pz <= old_z)) {
+                    continue;
+                }
+            }
+        }
         let s = load_setup(setups + (packed & 65535u) * SETUP_WORDS);
         let pair = data[p + 12u];
         let vertices = vec3u(attributes) + vec3u(pair & 65535u, pair >> 16u, packed >> 16u);
         shade_at(p, s, x, y, k, px, py, kind, weights, fl, zl, vertices, flags);
+    }
+    if (DECODED_ONLY) {
+        if (fb_dirty) {
+            atomicStore(&vram[fl_idx], fb_word);
+        }
+        if (z_dirty) {
+            atomicStore(&vram[zl_idx], z_word);
+        }
     }
 }

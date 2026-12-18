@@ -208,26 +208,38 @@ std::uint32_t run_guest(Cpu &c, std::uint32_t address, std::uint32_t a0, std::ui
     return result;
 }
 
+void run_handlers(Cpu &c, const std::vector<Handler> &list, unsigned cause) {
+    Handler matched[8];
+    std::size_t count = 0;
+    std::vector<Handler> overflow;
+    for (const Handler &h : list) {
+        if (h.cause != cause) continue;
+        if (count < 8)
+            matched[count++] = h;
+        else
+            overflow.push_back(h);
+    }
+    for (std::size_t i = 0; i < count; ++i) {
+        const Handler &h = matched[i];
+        const std::int32_t result = static_cast<std::int32_t>(run_guest(c, h.address, cause, h.arg, 0, h.gp));
+        if (result < 0) return;
+    }
+    for (const Handler &h : overflow) {
+        const std::int32_t result = static_cast<std::int32_t>(run_guest(c, h.address, cause, h.arg, 0, h.gp));
+        if (result < 0) return;
+    }
+}
+
 void run_intc(Cpu &c, unsigned cause) {
     hw::intc_ack(cause);
-    const std::vector<Handler> handlers = g_intc_handlers;
-    for (const Handler &h : handlers) {
-        if (h.cause != cause) continue;
-        const std::int32_t result = static_cast<std::int32_t>(run_guest(c, h.address, cause, h.arg, 0, h.gp));
-        if (result < 0) break;
-    }
+    run_handlers(c, g_intc_handlers, cause);
 }
 
 void run_dmac(Cpu &c, unsigned channel) {
     hw::dmac_ack(channel);
     static const bool trace = kDiagnostics && std::getenv("PS2_TRACE_DMA") != nullptr;
     if (trace) std::fprintf(stderr, "[dmac] interrupt ch%u thread %d\n", channel, g_current);
-    const std::vector<Handler> handlers = g_dmac_handlers;
-    for (const Handler &h : handlers) {
-        if (h.cause != channel) continue;
-        const std::int32_t result = static_cast<std::int32_t>(run_guest(c, h.address, channel, h.arg, 0, h.gp));
-        if (result < 0) break;
-    }
+    run_handlers(c, g_dmac_handlers, channel);
 }
 
 bool interrupts_enabled() {

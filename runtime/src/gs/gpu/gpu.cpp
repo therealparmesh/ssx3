@@ -475,15 +475,16 @@ using VertexAttributes = std::array<std::uint32_t, 4>;
 
 struct AttributeTable {
     static constexpr std::size_t capacity = 1u << 16;
-    std::vector<std::uint32_t> words;
+    std::unique_ptr<std::uint32_t[]> words;
+    std::uint32_t used = 0;
     std::array<std::uint32_t, 3> previous{};
     unsigned previous_count = 0, previous_width = 0;
 
     template <unsigned Width> std::array<std::uint32_t, 3> append(const VertexAttributes *vertices, unsigned count) {
-        if (words.capacity() < capacity) words.reserve(capacity);
+        if (!words) words = std::make_unique<std::uint32_t[]>(capacity);
         std::array<std::uint32_t, 3> indices{};
         const unsigned available = previous_width == Width ? previous_count : 0;
-        const std::uint32_t *base = words.data();
+        std::uint32_t *base = words.get();
         for (unsigned v = 0; v < count; ++v) {
             const auto &vert = vertices[v];
             const auto matches = [&](std::uint32_t offset) {
@@ -506,9 +507,21 @@ struct AttributeTable {
             if (i < v) {
                 indices[v] = indices[i];
             } else {
-                assert(words.size() + Width <= capacity);
-                indices[v] = static_cast<std::uint32_t>(words.size());
-                for (unsigned k = 0; k < Width; ++k) words.push_back(vert[k]);
+                assert(used + Width <= capacity);
+                indices[v] = used;
+                std::uint32_t *dst = base + used;
+                if constexpr (Width == 1) {
+                    dst[0] = vert[0];
+                } else if constexpr (Width == 2) {
+                    dst[0] = vert[0];
+                    dst[1] = vert[1];
+                } else {
+                    dst[0] = vert[0];
+                    dst[1] = vert[1];
+                    dst[2] = vert[2];
+                    dst[3] = vert[3];
+                }
+                used += Width;
             }
         }
         previous = indices;
@@ -518,7 +531,7 @@ struct AttributeTable {
     }
 
     void clear() {
-        words.clear();
+        used = 0;
         previous_count = 0;
     }
 };
@@ -533,6 +546,7 @@ struct Batch {
     bool zte = false, zwrite = false;
     std::uint32_t texflushes = 0;
     int rx0 = -2, ry0 = -2, rx1 = -2, ry1 = -2;
+    bool rz = false;
     Range fb_range, z_range;
 } g_batch;
 
@@ -650,9 +664,8 @@ std::uint32_t f2u(float f) {
 }
 
 std::uint32_t push_params(const Params &values) {
-    std::array<std::uint32_t, kParamStride / 4> record{};
+    auto &record = g_param_records.emplace_back();
     std::memcpy(record.data(), values.data(), sizeof(Params));
-    g_param_records.push_back(record);
     return static_cast<std::uint32_t>(g_param_records.size() - 1);
 }
 
@@ -823,8 +836,14 @@ unsigned add_spans(const std::uint32_t *rec, std::uint16_t primitive) {
             return total;
         }
         kind[e] = ca > 0.0f ? 1 : ca < 0.0f ? -1 : 0;
-        m[e] = kind[e] ? -cb / ca : cb;
-        q[e] = kind[e] ? -cc / ca : cc;
+        if (kind[e]) {
+            const float inv_ca = -1.0f / ca;
+            m[e] = cb * inv_ca;
+            q[e] = cc * inv_ca;
+        } else {
+            m[e] = cb;
+            q[e] = cc;
+        }
     }
     const float span = 16.0f / static_cast<float>(sc);
     const float inv_span = static_cast<float>(sc) * 0.0625f;
@@ -833,13 +852,16 @@ unsigned add_spans(const std::uint32_t *rec, std::uint16_t primitive) {
         float left = -1e30f, right = 1e30f;
         bool empty = false;
         for (int e = 0; e < 3; ++e) {
-            const float a0 = m[e] * y0, a1 = m[e] * y1;
-            if (kind[e] == 0)
-                empty = empty || std::max(a0, a1) + q[e] < 0.0f;
-            else if (kind[e] > 0)
-                left = std::max(left, std::min(a0, a1) + q[e]);
-            else
-                right = std::min(right, std::max(a0, a1) + q[e]);
+            if (kind[e] == 0) {
+                const float hi_a = m[e] >= 0.0f ? m[e] * y1 : m[e] * y0;
+                empty = empty || hi_a + q[e] < 0.0f;
+            } else if (kind[e] > 0) {
+                const float lo_a = m[e] >= 0.0f ? m[e] * y0 : m[e] * y1;
+                left = std::max(left, lo_a + q[e]);
+            } else {
+                const float hi_a = m[e] >= 0.0f ? m[e] * y1 : m[e] * y0;
+                right = std::min(right, hi_a + q[e]);
+            }
         }
         left -= 1.0f;
         right += 1.0f;
@@ -908,12 +930,22 @@ struct Decode {
     std::uint32_t setup, offset, words;
 };
 struct CachedDecode {
+    std::uint64_t hash;
     std::uint32_t key[9];
     std::uint32_t offset;
     Range range;
 };
 std::vector<Decode> g_decodes;
 std::vector<CachedDecode> g_decoded_cache;
+
+std::uint64_t hash_decode_key(const std::uint32_t (&key)[9]) {
+    std::uint64_t h = 14695981039346656037ull;
+    for (std::uint32_t v : key) {
+        h ^= v;
+        h *= 1099511628211ull;
+    }
+    return h;
+}
 
 void invalidate_decoded_range(const Range &r) {
     if (g_decoded_cache.empty() || r.lo >= r.hi) return;
@@ -949,9 +981,10 @@ bool plan_decodes(std::uint32_t prims) {
         std::uint32_t key[9];
         key[0] = w[0] & 32768u;
         for (int j = 0; j < 8; ++j) key[j + 1] = w[kKey[j]];
+        const std::uint64_t h = hash_decode_key(key);
         bool shared = false;
         for (const CachedDecode &c : g_decoded_cache) {
-            if (std::memcmp(c.key, key, sizeof key) == 0) {
+            if (c.hash == h && std::memcmp(c.key, key, sizeof key) == 0) {
                 w[24] = c.offset;
                 ++reused;
                 shared = true;
@@ -968,6 +1001,7 @@ bool plan_decodes(std::uint32_t prims) {
         w[24] = g_decoded_used;
         g_decodes.push_back({i, g_decoded_used, words});
         CachedDecode entry{};
+        entry.hash = h;
         std::memcpy(entry.key, key, sizeof key);
         entry.offset = g_decoded_used;
         entry.range = tex_range;
@@ -1110,7 +1144,7 @@ void flush_batch() {
         }
         dispatch_linear(kDecode, total, push_params({records_offset, count, total}));
     }
-    const auto attribute_offset = arena_append(b.attributes.words.data(), b.attributes.words.size() * sizeof(std::uint32_t));
+    const auto attribute_offset = arena_append(b.attributes.words.get(), b.attributes.used * sizeof(std::uint32_t));
     const auto grid = build_grid(prims);
     const Range fb = pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy);
     const Range z = b.zwrite ? pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy) : Range{};
@@ -1119,7 +1153,8 @@ void flush_batch() {
     const std::uint32_t param =
         push_params({grid.origin, prim_offset, setup_offset, grid.tiles, grid.list, snapshot_lo, snapshot_hi, grid.mode, attribute_offset});
     note_raster(prims, grid.tiles, grid.entries, snapshot);
-    g_commands.push_back({decoded ? kDecodedRaster : kRaster, grid.width, grid.height, param});
+    const bool no_wrap = fb.hi <= kMemorySize && (!b.zwrite || z.hi <= kMemorySize);
+    g_commands.push_back({(decoded && no_wrap) ? kDecodedRaster : kRaster, grid.width, grid.height, param});
     mark_rendered(fb);
     invalidate_decoded_range(fb);
     if (b.zwrite) {
@@ -1143,13 +1178,20 @@ void flush_batch() {
 
 void batch_ranges() {
     Batch &b = g_batch;
-    if (b.rx0 == b.minx && b.ry0 == b.miny && b.rx1 == b.maxx && b.ry1 == b.maxy) return;
-    b.rx0 = b.minx;
-    b.ry0 = b.miny;
-    b.rx1 = b.maxx;
-    b.ry1 = b.maxy;
-    b.fb_range = pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy);
-    b.z_range = pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy);
+    const bool same_box = b.rx0 == b.minx && b.ry0 == b.miny && b.rx1 == b.maxx && b.ry1 == b.maxy;
+    if (same_box && (!b.zte || b.rz)) return;
+    if (!same_box) {
+        b.rx0 = b.minx;
+        b.ry0 = b.miny;
+        b.rx1 = b.maxx;
+        b.ry1 = b.maxy;
+        b.fb_range = pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy);
+        b.rz = false;
+    }
+    if (b.zte && !b.rz) {
+        b.z_range = pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy);
+        b.rz = true;
+    }
 }
 
 bool batch_conflict(const Range &r, bool clut) {
@@ -1657,8 +1699,14 @@ void submit(WGPUTextureView present_view = nullptr, WGPUBuffer copy_target = nul
     ++g_serial;
     g_param_records.clear();
     g_arena.clear();
-    g_decoded_used = 0;
-    g_decoded_cache.clear();
+    bool reset_decoded = g_decoded_used > (kDecodedWords * 3u) / 4u;
+#ifdef __EMSCRIPTEN__
+    if (recovery.enabled && capture) reset_decoded = true;
+#endif
+    if (reset_decoded) {
+        g_decoded_used = 0;
+        g_decoded_cache.clear();
+    }
     g_clut_loads = 0;
 }
 
@@ -1840,8 +1888,7 @@ bool drawn_under(const Batch &b, const int rect[4]) {
 
 void attributes(std::uint32_t *rec, VertexAttributes &out, int n, const Vertex &v, bool textured, bool fst, const Vertex *color) {
     const Vertex &c = color ? *color : v;
-    out[0] =
-        c.r | (static_cast<std::uint32_t>(c.g) << 8) | (static_cast<std::uint32_t>(c.b) << 16) | (static_cast<std::uint32_t>(c.a) << 24);
+    out[0] = c.rgba;
     if (textured) {
         if (fst) {
             out[1] = v.u | (v.v << 16);
@@ -2089,7 +2136,7 @@ void draw(const State &st, const Vertex *v, int count) {
     const int scay0 = static_cast<int>(setup[11] & 0xFFFFu), scay1 = static_cast<int>(setup[11] >> 16);
     const auto sx = [&](const Vertex &p) { return (static_cast<float>(p.x) - static_cast<float>(ofx)) / 16.0f; };
     const auto sy = [&](const Vertex &p) { return (static_cast<float>(p.y) - static_cast<float>(ofy)) / 16.0f; };
-    std::uint32_t rec[kPrimWords] = {};
+    std::uint32_t rec[kPrimWords];
     VertexAttributes vertex_attributes[3];
     unsigned attribute_count;
     int minx, miny, maxx, maxy;
@@ -2098,9 +2145,12 @@ void draw(const State &st, const Vertex *v, int count) {
     case 4:
     case 5: {
         if (count < 3) return;
-        const float x0 = sx(v[0]), y0 = sy(v[0]), x1 = sx(v[1]), y1 = sy(v[1]), x2 = sx(v[2]), y2 = sy(v[2]);
-        const float area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
-        if (area == 0.0f) return;
+        const std::int64_t dx1 = static_cast<int>(v[1].x) - static_cast<int>(v[0].x);
+        const std::int64_t dy1 = static_cast<int>(v[1].y) - static_cast<int>(v[0].y);
+        const std::int64_t dx2 = static_cast<int>(v[2].x) - static_cast<int>(v[0].x);
+        const std::int64_t dy2 = static_cast<int>(v[2].y) - static_cast<int>(v[0].y);
+        const std::int64_t area256 = dx1 * dy2 - dx2 * dy1;
+        if (!area256) return;
         // GS positions and offsets are unsigned 12.4 fixed point. For a
         // signed difference d, floor(ceil(d * scale / 16) / scale) equals
         // (d + floor(15 / scale)) >> 4. The upper bound is exclusive.
@@ -2120,14 +2170,14 @@ void draw(const State &st, const Vertex *v, int count) {
         // Subtract after unpacking so negative positions need no truncation.
         for (int i = 0; i < 3; ++i) rec[4 + i] = v[i].x | (v[i].y << 16);
         rec[7] = static_cast<unsigned>(ofx) | (static_cast<unsigned>(ofy) << 16);
-        rec[10] = f2u(1.0f / area);
+        rec[10] = f2u(256.0f / static_cast<float>(area256));
         // Translation and positive scaling preserve the edge order. Pack
         // the 12.4 coordinates by increasing Y, breaking ties by decreasing X.
         // A nonzero area excludes ties between complete vertex positions.
         const auto edge_key = [](const Vertex &p) { return (p.y << 16) | (p.x ^ 0xffffu); };
         const auto a = edge_key(v[0]), b = edge_key(v[1]), c = edge_key(v[2]);
         const unsigned edges = (b > c ? 1u : 0u) | (c > a ? 2u : 0u) | (a > b ? 4u : 0u);
-        rec[11] = (area > 0.0f ? edges : edges ^ 7u) << 26;
+        rec[11] = (area256 > 0 ? edges : edges ^ 7u) << 26;
         attribute_count = 3;
         for (int i = 0; i < 3; ++i) attributes(rec, vertex_attributes[i], i, v[i], textured, fst, iip ? nullptr : &v[2]);
         rec[1] = v[0].z;
@@ -2141,6 +2191,7 @@ void draw(const State &st, const Vertex *v, int count) {
         maxx = std::min(scax1, static_cast<int>(std::ceil(std::max(x0, x1))) - 1);
         miny = std::max(scay0, static_cast<int>(std::ceil(std::min(y0, y1))));
         maxy = std::min(scay1, static_cast<int>(std::ceil(std::max(y0, y1))) - 1);
+        rec[8] = rec[9] = rec[10] = 0;
         rec[11] = 1u << 24;
         rec[4] = f2u(x0);
         rec[5] = f2u(y0);
@@ -2160,6 +2211,7 @@ void draw(const State &st, const Vertex *v, int count) {
         maxx = std::min(scax1, static_cast<int>(std::ceil(std::max(x0, x1))) + 1);
         miny = std::max(scay0, static_cast<int>(std::floor(std::min(y0, y1))) - 1);
         maxy = std::min(scay1, static_cast<int>(std::ceil(std::max(y0, y1))) + 1);
+        rec[10] = 0;
         rec[11] = 2u << 24;
         rec[4] = f2u(x0);
         rec[5] = f2u(y0);
@@ -2178,6 +2230,7 @@ void draw(const State &st, const Vertex *v, int count) {
         minx = maxx = x;
         miny = maxy = y;
         if (x < scax0 || x > scax1 || y < scay0 || y > scay1) return;
+        rec[6] = rec[7] = rec[8] = rec[9] = rec[10] = 0;
         rec[11] = 3u << 24;
         rec[4] = static_cast<std::uint32_t>(x);
         rec[5] = static_cast<std::uint32_t>(y);
@@ -2198,7 +2251,7 @@ void draw(const State &st, const Vertex *v, int count) {
     const bool zte = flags & 512u;
     const std::uint64_t key = cache.key;
     const unsigned attribute_width = textured ? (fst ? 2 : 4) : 1;
-    if ((b.key != ~0ull && b.key != key) || b.attributes.words.size() + attribute_width * attribute_count > AttributeTable::capacity)
+    if ((b.key != ~0ull && b.key != key) || b.attributes.used + attribute_width * attribute_count > AttributeTable::capacity)
         emit_all();
     const Range &tex = cache.tex;
     if (flags & 2u) {
@@ -2346,6 +2399,8 @@ void load_clut(std::uint64_t tex0, std::uint64_t texclut) {
     std::memcpy(op.rec, rec, sizeof rec);
     op.range = csm ? region(cbp, cbw, cpsm, static_cast<int>(cou * 16 + 255), static_cast<int>(cov)) : region(cbp, 1, cpsm, 15, 15);
     queue_pre(op);
+    if (!g_decoded_cache.empty())
+        std::erase_if(g_decoded_cache, [next](const CachedDecode &c) { return c.key[8] == next; });
     g_clut_slot = next;
     ++g_clut_loads;
 }
@@ -2413,6 +2468,8 @@ void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, co
     if (recovery.enabled) recovery.dirty.bits = ~0ull;
 #endif
     g_readback_cache.clear();
+    g_decoded_used = 0;
+    g_decoded_cache.clear();
     const std::size_t words = kMemorySize / 4;
     const std::uint32_t from = scale * scale, to = g_scale * g_scale;
     std::fill(std::begin(g_rendered), std::end(g_rendered), from == to && to > 1);
@@ -2565,7 +2622,8 @@ bool present(const DisplaySource &src) {
     const bool blend = src.halved && g_have_previous && g_last_width == src.width && g_last_height == src.height && !weave_off;
     const std::uint32_t param =
         push_params({src.fbp, src.fbw, src.psm, src.dbx, src.dby, src.width, src.height, src.halved ? 1u : 0u, current});
-    g_commands.push_back({kDisplay, (src.width * g_scale + 7) / 8, (src.height * g_scale + 7) / 8, param});
+    const std::uint32_t disp_h = src.halved ? (src.height * g_scale + 1u) / 2u : src.height * g_scale;
+    g_commands.push_back({kDisplay, (src.width * g_scale + 7) / 8, (disp_h + 7) / 8, param});
     ++g_field;
     g_have_previous = true;
     g_last_width = src.width;
@@ -2663,6 +2721,8 @@ bool restore_device() {
     wgpuInstanceRelease(g_instance);
     if (!init(g_mode)) return fail();
     g_readback_cache.clear();
+    g_decoded_used = 0;
+    g_decoded_cache.clear();
     if (r.have_snapshot) {
         wgpuQueueWriteBuffer(g_queue, g_vram, 0, r.snapshot.get(), g_copy_words * 4);
         wgpuQueueWriteBuffer(g_queue, g_clut, r.slot * kClutEntries * 4, r.snapshot.get() + g_copy_words, kClutEntries * 4);
@@ -2784,7 +2844,8 @@ bool display_async(const DisplaySource &src, std::vector<std::uint32_t> &rgba, s
         }
         flush_all();
         const std::uint32_t param = push_params({src.fbp, src.fbw, src.psm, src.dbx, src.dby, src.width, src.height, src.halved ? 1u : 0u});
-        g_commands.push_back({kDisplay, (src.width * g_scale + 7) / 8, (src.height * g_scale + 7) / 8, param});
+        const std::uint32_t disp_h = src.halved ? (src.height * g_scale + 1u) / 2u : src.height * g_scale;
+        g_commands.push_back({kDisplay, (src.width * g_scale + 7) / 8, (disp_h + 7) / 8, param});
         submit(nullptr, slot->buffer, bytes);
         slot->busy = true;
         slot->complete = false;
@@ -2815,7 +2876,8 @@ bool display_async(const DisplaySource &src, std::vector<std::uint32_t> &rgba, s
 bool display(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) {
     flush_all();
     const std::uint32_t param = push_params({src.fbp, src.fbw, src.psm, src.dbx, src.dby, src.width, src.height, src.halved ? 1u : 0u});
-    g_commands.push_back({kDisplay, (src.width * g_scale + 7) / 8, (src.height * g_scale + 7) / 8, param});
+    const std::uint32_t disp_h = src.halved ? (src.height * g_scale + 1u) / 2u : src.height * g_scale;
+    g_commands.push_back({kDisplay, (src.width * g_scale + 7) / 8, (disp_h + 7) / 8, param});
     submit();
     width = src.width * g_scale;
     height = src.height * g_scale;

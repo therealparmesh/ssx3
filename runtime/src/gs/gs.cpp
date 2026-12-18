@@ -509,10 +509,7 @@ void vertex(std::uint32_t x, std::uint32_t y, std::uint32_t z, std::uint8_t f, b
     v.y = y;
     v.z = z;
     v.f = f;
-    v.r = static_cast<std::uint8_t>(s.rgbaq);
-    v.g = static_cast<std::uint8_t>(s.rgbaq >> 8);
-    v.b = static_cast<std::uint8_t>(s.rgbaq >> 16);
-    v.a = static_cast<std::uint8_t>(s.rgbaq >> 24);
+    v.rgba = static_cast<std::uint32_t>(s.rgbaq);
     std::uint32_t qbits = static_cast<std::uint32_t>(s.rgbaq >> 32), sbits = static_cast<std::uint32_t>(s.st),
                   tbits = static_cast<std::uint32_t>(s.st >> 32);
     std::memcpy(&v.q, &qbits, 4);
@@ -674,19 +671,38 @@ void signal(std::uint32_t reg, std::uint64_t value) {
 // registers never invalidate setup or initiate a transfer. Decode directly
 // into the same live state, including Q and the no-draw ADC bit.
 void write_textured_vertices(const std::uint8_t *data, std::uint32_t count) {
+    if (!count) return;
     State &s = g_state;
+    const std::uint32_t uv_u = static_cast<std::uint32_t>(s.uv) & 0x3FFFu;
+    const std::uint32_t uv_v = static_cast<std::uint32_t>(s.uv >> 16) & 0x3FFFu;
+    std::uint32_t last_rgba = 0, last_q = 0;
+    const std::uint8_t *last_st = data;
     for (; count; --count, data += 48) {
         std::uint32_t q, colour[4], xyzf[4];
-        std::memcpy(&s.st, data, 8);
         std::memcpy(&q, data + 8, 4);
-        std::memcpy(&s.q, &q, 4);
         std::memcpy(colour, data + 16, 16);
         std::memcpy(xyzf, data + 32, 16);
-        s.rgbaq = (colour[0] & 255u) | ((colour[1] & 255u) << 8) | ((colour[2] & 255u) << 16) | (colour[3] << 24) |
-                  (static_cast<std::uint64_t>(q) << 32);
-        vertex(xyzf[0] & 65535u, xyzf[1] & 65535u, (xyzf[2] >> 4) & 0xffffffu, static_cast<std::uint8_t>(xyzf[3] >> 4),
-               !(xyzf[3] & 0x8000u));
+        const std::uint32_t rgba = (colour[0] & 255u) | ((colour[1] & 255u) << 8) | ((colour[2] & 255u) << 16) | (colour[3] << 24);
+        last_rgba = rgba;
+        last_q = q;
+        last_st = data;
+        if (s.count >= 3) s.count = 2;
+        Vertex &v = s.queue[s.count++];
+        v.x = xyzf[0] & 65535u;
+        v.y = xyzf[1] & 65535u;
+        v.z = (xyzf[2] >> 4) & 0xffffffu;
+        v.f = static_cast<std::uint8_t>(xyzf[3] >> 4);
+        v.rgba = rgba;
+        std::memcpy(&v.s, data, 4);
+        std::memcpy(&v.t, data + 4, 4);
+        std::memcpy(&v.q, &q, 4);
+        v.u = uv_u;
+        v.v = uv_v;
+        kick(!(xyzf[3] & 0x8000u));
     }
+    std::memcpy(&s.st, last_st, 8);
+    std::memcpy(&s.q, &last_q, 4);
+    s.rgbaq = last_rgba | (static_cast<std::uint64_t>(last_q) << 32);
 }
 
 void write_packed(std::uint32_t reg, const Reg128 &q) {
@@ -713,27 +729,19 @@ void write_packed(std::uint32_t reg, const Reg128 &q) {
         std::memcpy(&s.q, &q.w[2], 4);
         break;
     case 0x3: s.uv = (q.w[0] & 0x3FFFu) | ((q.w[1] & 0x3FFFu) << 16); break;
-    case 0x4: {
-        const std::uint64_t v = (q.w[0] & 0xFFFFu) | (static_cast<std::uint64_t>(q.w[1] & 0xFFFFu) << 16) |
-                                (static_cast<std::uint64_t>((q.w[2] >> 4) & 0xFFFFFFu) << 32) |
-                                (static_cast<std::uint64_t>((q.w[3] >> 4) & 0xFFu) << 56);
-        write(((q.d[1] >> 47) & 1u) ? 0x0C : 0x04, v);
+    case 0x4:
+        vertex(q.w[0] & 0xFFFFu, q.w[1] & 0xFFFFu, (q.w[2] >> 4) & 0xFFFFFFu, static_cast<std::uint8_t>(q.w[3] >> 4),
+               !((q.d[1] >> 47) & 1u));
         break;
-    }
-    case 0x5: {
-        const std::uint64_t v =
-            (q.w[0] & 0xFFFFu) | (static_cast<std::uint64_t>(q.w[1] & 0xFFFFu) << 16) | (static_cast<std::uint64_t>(q.w[2]) << 32);
-        write(((q.d[1] >> 47) & 1u) ? 0x0D : 0x05, v);
+    case 0x5:
+        vertex(q.w[0] & 0xFFFFu, q.w[1] & 0xFFFFu, q.w[2], static_cast<std::uint8_t>(s.fog >> 56), !((q.d[1] >> 47) & 1u));
         break;
-    }
     case 0xA: s.fog = static_cast<std::uint64_t>((q.w[3] >> 4) & 0xFFu) << 56; break;
     case 0xC:
-        write(0x0C, (q.w[0] & 0xFFFFu) | (static_cast<std::uint64_t>(q.w[1] & 0xFFFFu) << 16) |
-                        (static_cast<std::uint64_t>((q.w[2] >> 4) & 0xFFFFFFu) << 32) |
-                        (static_cast<std::uint64_t>((q.w[3] >> 4) & 0xFFu) << 56));
+        vertex(q.w[0] & 0xFFFFu, q.w[1] & 0xFFFFu, (q.w[2] >> 4) & 0xFFFFFFu, static_cast<std::uint8_t>(q.w[3] >> 4), false);
         break;
     case 0xD:
-        write(0x0D, (q.w[0] & 0xFFFFu) | (static_cast<std::uint64_t>(q.w[1] & 0xFFFFu) << 16) | (static_cast<std::uint64_t>(q.w[2]) << 32));
+        vertex(q.w[0] & 0xFFFFu, q.w[1] & 0xFFFFu, q.w[2], static_cast<std::uint8_t>(s.fog >> 56), false);
         break;
     case 0xE: write(static_cast<std::uint32_t>(q.d[1] & 0xFFu), q.d[0]); break;
     case 0xF: break;

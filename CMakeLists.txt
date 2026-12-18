@@ -14,7 +14,7 @@ option(PS2_GPU_TESTS "Build browser WebGPU regression fixtures without game asse
 # host/runtime sections that have no references; playthrough coverage alone
 # cannot prove that a game function is dead.
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
-    add_compile_options(-ffunction-sections -fdata-sections)
+    add_compile_options(-ffunction-sections -fdata-sections -fno-rtti)
     if(EMSCRIPTEN OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_link_options(-Wl,--gc-sections)
     endif()
@@ -175,7 +175,7 @@ if(PS2_GENERATED)
     add_library(ps2game STATIC ${PS2_UNITS})
     target_include_directories(ps2game PRIVATE "${PS2_GENERATED}")
     target_link_libraries(ps2game PUBLIC ps2runtime)
-    target_compile_options(ps2game PRIVATE -Wno-unused-label -Wno-unused-variable)
+    target_compile_options(ps2game PRIVATE -Wno-unused-label -Wno-unused-variable -fno-exceptions)
 
     if(EMSCRIPTEN)
         set(PS2_WEB_ELF "" CACHE FILEPATH "Game executable preloaded as /game/core.elf")

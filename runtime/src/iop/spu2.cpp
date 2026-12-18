@@ -308,8 +308,11 @@ void render_effect(int core, const std::int32_t input[2], std::int16_t output[2]
     const auto irq_in_range = [&](const Core &other) {
         return (other.attr & 0x40u) && !other.irq && other.irqa >= start && other.irqa <= end;
     };
-    if (!writes && k.evol[0] == 0 && k.evol[1] == 0 && !irq_in_range(g_cores[0]) && !irq_in_range(g_cores[1])) {
-        if (k.effect_sample & 1u) k.effect_position = (k.effect_position + 1) % length;
+    const bool check_reverb_irq = irq_in_range(g_cores[0]) || irq_in_range(g_cores[1]);
+    if (!writes && k.evol[0] == 0 && k.evol[1] == 0 && !check_reverb_irq) {
+        if (k.effect_sample & 1u) {
+            if (++k.effect_position >= length) k.effect_position = k.effect_position % length;
+        }
         output[0] = output[1] = 0;
         ++k.effect_sample;
         return;
@@ -332,12 +335,12 @@ void render_effect(int core, const std::int32_t input[2], std::int16_t output[2]
         };
         const auto load = [&](std::int32_t offset) -> std::int32_t {
             const auto index = address(offset);
-            check_irq(index, 1);
+            if (check_reverb_irq) check_irq(index, 1);
             return static_cast<std::int16_t>(g_ram[index]);
         };
         const auto store = [&](std::int32_t offset, std::int32_t value) {
             const auto index = address(offset);
-            check_irq(index, 1);
+            if (check_reverb_irq) check_irq(index, 1);
             g_ram[index] = static_cast<std::uint16_t>(clamp16(value));
         };
         const auto offset = [&](unsigned index) { return static_cast<std::int32_t>(effect_address(k, 0x2E4 + index * 4) & kRamMask); };
@@ -374,9 +377,11 @@ void render_effect(int core, const std::int32_t input[2], std::int16_t output[2]
             k.effect_output[ch][at] = value;
         }
         // Alternate L/R at 48 kHz, advancing each delay line at 24 kHz.
-        if (ch) k.effect_position = (k.effect_position + 1) % length;
+        if (ch) {
+            if (++k.effect_position >= length) k.effect_position = k.effect_position % length;
+        }
     }
-    for (unsigned ch = 0; ch < 2; ++ch) output[ch] = effect_filter(k.effect_output[ch], at, true);
+    for (unsigned ch = 0; ch < 2; ++ch) output[ch] = k.evol[ch] ? effect_filter(k.effect_output[ch], at, true) : 0;
     ++k.effect_sample;
 }
 

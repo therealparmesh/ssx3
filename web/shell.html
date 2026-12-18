@@ -1559,8 +1559,6 @@ function pollPlayer(port, gamepad, own) {
     return;
   }
   let buttons = 0, lx = 128, ly = 128, rx = 128, ry = 128;
-  const pressure = player.values;
-  pressure.fill(255);
   if (own) {
     buttons |= touchPad.buttons;
     for (const k of keys) if (k in keyMap) buttons |= 1 << keyMap[k];
@@ -1575,7 +1573,10 @@ function pollPlayer(port, gamepad, own) {
     }
   }
   const full = buttons;
+  let pressureChanged = false;
   if (gamepad) {
+    const pressure = player.values;
+    pressure.fill(255);
     for (let i = 0; i < padButtons.length; ++i) {
       const index = padButtons[i][0], bit = padButtons[i][1];
       const b = gamepad.buttons[index];
@@ -1591,22 +1592,23 @@ function pollPlayer(port, gamepad, own) {
       if (rx === 128) rx = stickAxis(gamepad.axes[2]);
       if (ry === 128) ry = stickAxis(gamepad.axes[3]);
     }
+    for (let i = 0; i < 4; ++i) {
+      const packed = pressure[i * 4] | (pressure[i * 4 + 1] << 8) | (pressure[i * 4 + 2] << 16) | (pressure[i * 4 + 3] << 24);
+      if (packed !== player.pressure[i]) { player.pressure[i] = packed; pressureChanged = true; }
+    }
+  } else {
+    for (let i = 0; i < 4; ++i) {
+      if (player.pressure[i] !== -1) { player.pressure[i] = -1; pressureChanged = true; }
+    }
   }
   const state = buttons + lx * 65536 + ly * 16777216 + rx * 4294967296 + ry * 1099511627776;
   if (state !== player.pad) {
     player.pad = state;
     Module._ps2web_pad(port, buttons, lx, ly, rx, ry);
   }
-  let pressureChanged = false;
-  for (let i = 0; i < 4; ++i) {
-    const packed = pressure[i * 4] | (pressure[i * 4 + 1] << 8) | (pressure[i * 4 + 2] << 16) | (pressure[i * 4 + 3] << 24);
-    if (packed !== player.pressure[i]) { player.pressure[i] = packed; pressureChanged = true; }
-  }
   if (pressureChanged) {
     Module._ps2web_pressure(port, player.pressure[0], player.pressure[1], player.pressure[2], player.pressure[3]);
   }
-  const rumble = Module._ps2web_rumble(port), now = performance.now();
-  const strong = motorStrength(rumble >> 8), weak = rumble & 1;
   const actuator = gamepad && gamepad.vibrationActuator;
   const rumbleController = actuator ? gamepad.index : null;
   if (rumbleController !== player.rumbleController) {
@@ -1614,6 +1616,9 @@ function pollPlayer(port, gamepad, own) {
     player.rumblePending = null; player.rumbleUnavailable = false;
     player.strong = player.weak = 0; player.rumbleAt = 0;
   }
+  if (!actuator) return;
+  const rumble = Module._ps2web_rumble(port), now = performance.now();
+  const strong = motorStrength(rumble >> 8), weak = rumble & 1;
   // A slow or stuck platform haptics call must not accumulate promises while
   // buttons are held. Input continues independently of optional vibration.
   if (actuator && !player.rumblePending && !player.rumbleUnavailable && (Math.abs(strong - player.strong) > 0.08 || weak !== player.weak || ((strong || weak) && now - player.rumbleAt > 100))) {
@@ -1865,7 +1870,7 @@ let lastWorkerUiFrame = 0, lastWorkerUiPresent = 0;
 const countShown = () => {
   if (Module.running) {
     pollInput();
-    if (Module.workerRuntime?.phase === 'ready') {
+    if (Module.workerRuntime?.phase === 'ready' && (params.has('debug') || Module.preparing)) {
       const frame = Module._ps2web_frames(), presented = Module.workerRuntime.status('presented');
       if (frame !== lastWorkerUiFrame) { lastWorkerUiFrame = frame; Module.onFrame(false); }
       if (presented !== lastWorkerUiPresent) { lastWorkerUiPresent = presented; Module.onPresent(); }
