@@ -438,7 +438,12 @@ bool sets_flags(std::uint32_t hi) {
 std::vector<int> shadow_reads(std::uint32_t hi) {
     const Up u = decode_upper(hi);
     std::vector<int> regs;
-    if (!active(u, true) || !normalized(u.kind)) return regs;
+    if (!active(u, true)) return regs;
+    if (u.kind == Ftoi) {
+        if (u.fs) regs.push_back(static_cast<int>(u.fs));
+        return regs;
+    }
+    if (!normalized(u.kind)) return regs;
     if ((u.src == Vec || u.src == Bc) && u.ft) regs.push_back(static_cast<int>(u.ft));
     if (u.fs) regs.push_back(static_cast<int>(u.fs));
     if (u.kind == Madd || u.kind == Msub || u.kind == Opmsub) regs.push_back(kAcc);
@@ -574,6 +579,8 @@ class Translator {
     int delay_mode_ = 0;
     unsigned delay_reg_ = 0;
     bool any_status_ = false, any_flags_ = false, any_clip_read_ = false, any_q_write_ = false, needs_t_ = false;
+    bool acc_written_ = false;
+    std::uint32_t acc_local_ = 0;
 
     std::uint32_t word(std::uint32_t at) const {
         std::uint32_t v;
@@ -701,7 +708,7 @@ class Translator {
         c_.tee(kV1);
         c_.get(kV1);
         c_.vsplatc(0x00800000u);
-        c_.simd(kF32x4Ge);
+        c_.simd(kI32x4GeS);
         c_.simd(kVAnd);
         c_.get(kV0);
         c_.vsplatc(0x80000000u);
@@ -806,6 +813,13 @@ class Translator {
             c_.get(kVi0 + i);
             c_.store16(vi_off(i));
         }
+    }
+
+    void write_back_acc() {
+        if (!acc_written_) return;
+        c_.get(kR);
+        c_.get(acc_local_);
+        c_.vstore(reg_off(kAcc));
     }
 
     template <typename F> void qword(F index) {
@@ -1204,8 +1218,7 @@ void Translator::itof(const Up &u) {
 }
 
 void Translator::ftoi(const Up &u) {
-    raw_vec(u.fs);
-    vfix();
+    shadow_vec(u.fs);
     if (u.frac) {
         c_.vsplatc((127u + static_cast<std::uint32_t>(u.frac)) << 23);
         c_.simd(kF32x4Mul);
@@ -1384,6 +1397,20 @@ void Translator::upper_post(const Up &u, bool flags_live) {
     if (u.target == 0) {
         c_.get(kUv);
         flags_inline(u.dest);
+        return;
+    }
+    if (u.target == kAcc) {
+        c_.get(kUv);
+        if (u.dest != 0xF) {
+            c_.get(acc_local_);
+            lane_mask(u.dest);
+            c_.simd(kVBitselect);
+        }
+        c_.set(acc_local_);
+        if (u.flags && flags_live) {
+            c_.get(kUv);
+            flags_inline(u.dest);
+        }
         return;
     }
     const std::uint32_t dst = reg_off(u.target);
@@ -1910,8 +1937,8 @@ bool Translator::lower(std::uint32_t w, std::uint32_t pc) {
     case 0x24:
     case 0x25:
         vi(is);
-        c_.i32c(8);
-        c_.op(kOpMul);
+        c_.i32c(3);
+        c_.op(kOpShl);
         c_.i32c(kMask);
         c_.op(kOpAnd);
         c_.set(kJpc);
@@ -2123,11 +2150,20 @@ void Translator::prologue() {
         c_.load16(vi_off(i));
         c_.set(kVi0 + i);
     }
+    if (acc_written_) {
+        c_.get(kR);
+        c_.vload(reg_off(kAcc));
+        c_.set(acc_local_);
+    }
     const std::uint64_t live = shadow_in_[entry_ >> 3];
     for (const auto &[reg, local] : shadow_) {
         if (!((live >> reg) & 1u)) continue;
-        c_.get(kR);
-        c_.vload(reg_off(reg));
+        if (reg == kAcc && acc_written_) {
+            c_.get(acc_local_);
+        } else {
+            c_.get(kR);
+            c_.vload(reg_off(reg));
+        }
         vfix();
         c_.set(local);
     }
@@ -2195,10 +2231,15 @@ bool Translator::run(std::vector<std::uint8_t> &out) {
     }
 
     std::set<int> shadowed;
-    for (std::uint32_t pc : pcs_)
-        for (int reg : shadow_reads(word(pc + 4))) shadowed.insert(reg);
+    for (std::uint32_t pc : pcs_) {
+        const std::uint32_t hi = word(pc + 4);
+        for (int reg : shadow_reads(hi)) shadowed.insert(reg);
+        const Up u = decode_upper(hi);
+        if (active(u, true) && u.target == kAcc) acc_written_ = true;
+    }
     std::uint32_t next_local = kShadow0;
     for (int reg : shadowed) shadow_[reg] = next_local++;
+    if (acc_written_) acc_local_ = next_local++;
     std::vector<std::uint64_t> uses(2048, 0), defs(2048, 0);
     for (std::uint32_t pc : pcs_) {
         const std::uint32_t hi = word(pc + 4), at = pc >> 3;
@@ -2254,12 +2295,14 @@ bool Translator::run(std::vector<std::uint8_t> &out) {
     }
     c_.byte(0x0B);
     write_back_vi();
+    write_back_acc();
     c_.get(kR);
     c_.get(kExit);
     c_.tail(kInterpret);
     c_.byte(0x0B);
     c_.byte(0x0B);
     write_back_vi();
+    write_back_acc();
     if (any_q_write_) flush_q();
     c_.get(kR);
     c_.get(kExit);
@@ -2335,7 +2378,7 @@ bool Translator::run(std::vector<std::uint8_t> &out) {
     body.byte(0x7F);
     body.u32(1);
     body.byte(0x7E);
-    body.u32(kVecTemps + static_cast<std::uint32_t>(shadow_.size()));
+    body.u32(kVecTemps + static_cast<std::uint32_t>(shadow_.size()) + (acc_written_ ? 1u : 0u));
     body.byte(0x7B);
     body.b.insert(body.b.end(), c_.b.begin(), c_.b.end());
     Out cs;

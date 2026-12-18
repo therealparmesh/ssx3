@@ -387,7 +387,6 @@ fn display(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 struct Setup {
     flags: u32,
-    fpsm: u32,
     fbmsk: u32,
     modes: u32,
     aref: u32,
@@ -405,7 +404,6 @@ struct Setup {
     ta1: u32,
     fogcol: u32,
     clut: u32,
-    zmax: u32,
     dec: u32,
     tf: Fmt,
 }
@@ -445,10 +443,9 @@ fn load_decode_setup(at: u32) -> Setup {
 
 fn load_setup(at: u32) -> Setup {
     var s: Setup;
-    s.flags = data[at];
-    s.fpsm = data[at + 3u];
-    s.fbmsk = data[at + 4u];
-    s.modes = data[at + 7u];
+    s.flags = cur_s_flags;
+    s.fbmsk = cur_s_fbmsk;
+    s.modes = cur_s_modes;
     if ((s.flags & F_ATE) != 0u) {
         s.aref = data[at + 8u];
     }
@@ -457,9 +454,6 @@ fn load_setup(at: u32) -> Setup {
     }
     if ((s.flags & F_FGE) != 0u) {
         s.fogcol = data[at + 21u];
-    }
-    if ((s.flags & F_ZTE) != 0u) {
-        s.zmax = data[at + 23u];
     }
     if ((s.flags & F_TME) != 0u) {
         let twh = data[at + 15u];
@@ -534,6 +528,24 @@ fn wrap_coord(v: i32, size: i32, m: u32, mn: u32, mx: u32) -> i32 {
     }
 }
 
+fn wrap_coord2(v0: i32, v1: i32, size: i32, m: u32, mn: u32, mx: u32) -> vec2u {
+    let v = vec2i(v0, v1);
+    switch m {
+        case 0u {
+            return vec2u(v & vec2i(size - 1));
+        }
+        case 1u {
+            return vec2u(clamp(v, vec2i(0), vec2i(size - 1)));
+        }
+        case 2u {
+            return vec2u(clamp(v, vec2i(i32(mn)), vec2i(i32(mx))));
+        }
+        default {
+            return (vec2u(v) & vec2u(mn)) | vec2u(mx);
+        }
+    }
+}
+
 fn texel_x(s: Setup, xi: i32) -> u32 {
     return u32(wrap_coord(xi, 1 << s.tw, mode(s, 24u, 2u), s.minu, s.maxu));
 }
@@ -544,6 +556,11 @@ fn texel_y(s: Setup, yi: i32) -> u32 {
 
 var<private> snapshot_lo: u32 = 0u;
 var<private> snapshot_hi: u32 = 0u;
+var<private> batch_fpsm: u32 = 0u;
+var<private> batch_zmax: u32 = 0u;
+var<private> cur_s_flags: u32 = 0u;
+var<private> cur_s_modes: u32 = 0u;
+var<private> cur_s_fbmsk: u32 = 0u;
 var<private> fb_cache_on: bool = false;
 var<private> z_cache_on: bool = false;
 var<private> fb_loaded: bool = false;
@@ -640,10 +657,12 @@ fn sample(s: Setup, uin: f32, vin: f32, k: u32) -> u32 {
     let v = vin - 0.5;
     let x0 = i32(floor(u));
     let y0 = i32(floor(v));
-    let tx0 = texel_x(s, x0);
-    let tx1 = texel_x(s, x0 + 1);
-    let ty0 = texel_y(s, y0);
-    let ty1 = texel_y(s, y0 + 1);
+    let tx = wrap_coord2(x0, x0 + 1, 1 << s.tw, mode(s, 24u, 2u), s.minu, s.maxu);
+    let ty = wrap_coord2(y0, y0 + 1, 1 << s.th, mode(s, 26u, 2u), s.minv, s.maxv);
+    let tx0 = tx.x;
+    let tx1 = tx.y;
+    let ty0 = ty.x;
+    let ty1 = ty.y;
     let fx = u - f32(x0);
     let fy = v - f32(y0);
     if (DECODED_ONLY || s.dec != 0xFFFFFFFFu) {
@@ -669,7 +688,7 @@ fn blend4(c00: u32, c10: u32, c01: u32, c11: u32, fx: f32, fy: f32) -> u32 {
 
 fn read_frame(s: Setup, l: Loc, k: u32) -> u32 {
     let raw = load_fb_cached(l, k);
-    switch s.fpsm {
+    switch batch_fpsm {
         case 0x01u {
             return raw | 0x80000000u;
         }
@@ -696,7 +715,7 @@ fn pack16(v: u32) -> u32 {
 
 fn write_frame(s: Setup, l: Loc, k: u32, c: u32, mask: u32) {
     if (fb_cache_on) {
-        if (s.fpsm == 0x01u) {
+        if (batch_fpsm == 0x01u) {
             if (!fb_loaded) {
                 fb_word = atomicLoad(&vram[fl_idx]);
                 fb_loaded = true;
@@ -716,7 +735,7 @@ fn write_frame(s: Setup, l: Loc, k: u32, c: u32, mask: u32) {
         fb_dirty = true;
         return;
     }
-    switch s.fpsm {
+    switch batch_fpsm {
         case 0x02u, 0x0Au {
             let old = load_at(l, k);
             var m16 = pack16(mask);
@@ -755,7 +774,7 @@ struct Attr {
 }
 
 fn plot(s: Setup, y: i32, k: u32, at: Attr, fl: Loc, zl: Loc, z_tested: bool) {
-    let z = min(at.z, s.zmax);
+    let z = min(at.z, batch_zmax);
 
     var dst = 0u;
     var have_dst = false;
@@ -774,7 +793,7 @@ fn plot(s: Setup, y: i32, k: u32, at: Attr, fl: Loc, zl: Loc, z_tested: bool) {
             return;
         }
         if (ztst != 1u) {
-            let old = load_z_cached(zl, k) & s.zmax;
+            let old = load_z_cached(zl, k) & batch_zmax;
             if ((ztst == 2u && z < old) || (ztst == 3u && z <= old)) {
                 return;
             }
@@ -1012,20 +1031,23 @@ fn triangle_weights(sp: u32, slot: u32, sx: u32, sy: u32, px: f32, py: f32) -> v
 fn shade_at(sp: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32, kind: u32, weights: vec3f, fl: Loc, zl: Loc,
             vertices: vec3u, fog: u32, pz: u32, z_tested: bool) {
     let format = select(0u, select(2u, 1u, has(s, F_FST)), has(s, F_TME));
+    let need_color = !(has(s, F_TME) && mode(s, 20u, 2u) == 1u && has(s, F_TCC));
     var at: Attr;
     switch kind {
         case 0u {
             let w0 = weights.x;
             let w1 = weights.y;
             let w2 = 1.0 - w0 - w1;
-            var c: vec4<f32>;
-            if (has(s, F_IIP)) {
-                let a = vertex_attr(vertices.x);
-                let b = vertex_attr(vertices.y);
-                let last = vertex_attr(vertices.z);
-                c = constant_color(a, b, last, a * w0 + b * w1 + last * w2);
-            } else {
-                c = vertex_attr(vertices.z);
+            var c = vec4<f32>(0.0);
+            if (need_color) {
+                if (has(s, F_IIP)) {
+                    let a = vertex_attr(vertices.x);
+                    let b = vertex_attr(vertices.y);
+                    let last = vertex_attr(vertices.z);
+                    c = constant_color(a, b, last, a * w0 + b * w1 + last * w2);
+                } else {
+                    c = vertex_attr(vertices.z);
+                }
             }
             var t = vec4f(0.0, 0.0, 1.0, 0.0);
             if (has(s, F_TME) || has(s, F_FGE)) {
@@ -1045,7 +1067,10 @@ fn shade_at(sp: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32, kind: u
                     return;
                 }
             }
-            let c = vertex_attr(vertices.y);
+            var c = vec4<f32>(0.0);
+            if (need_color) {
+                c = vertex_attr(vertices.y);
+            }
             if (!has(s, F_TME)) {
                 at = Attr(c.x, c.y, c.z, c.w, 0.0, 0.0, 1.0, f32((fog >> 8u) & 255u), pz);
             } else {
@@ -1243,9 +1268,10 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
     // gpu::draw ends the batch when the frame or depth target changes.
     // Only addresses are invariant. Read the current values for each hit.
     let fbw = data[setups + 2u];
-    let ff = fmt_of(data[setups + 3u], data[setups + 1u], fbw);
+    batch_fpsm = data[setups + 3u];
+    let ff = fmt_of(batch_fpsm, data[setups + 1u], fbw);
     let zf = fmt_of(data[setups + 6u], data[setups + 5u], fbw);
-    let batch_zmax = data[setups + 23u];
+    batch_zmax = data[setups + 23u];
     let fl = addr(ff, u32(x), u32(y));
     let zl = addr(zf, u32(x), u32(y));
     snapshot_lo = prm(5u);
@@ -1283,12 +1309,10 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
                         wg_vxy[s * 3u + (lid.x - 4u)] = vec2f(vx, vy);
                     }
                 }
-            } else if (lid.x == 13u) {
+            } else {
                 let setup_at = setups + (data[p] & 65535u) * SETUP_WORDS;
-                wg_prim[dst + 13u] = data[setup_at];
-            } else if (lid.x == 14u) {
-                let setup_at = setups + (data[p] & 65535u) * SETUP_WORDS;
-                wg_prim[dst + 14u] = data[setup_at + 7u];
+                let off = select(select(0u, 7u, lid.x == 14u), 4u, lid.x == 15u);
+                wg_prim[dst + lid.x] = data[setup_at + off];
             }
         }
         workgroupBarrier();
@@ -1342,6 +1366,9 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
                     }
                 }
             }
+            cur_s_flags = s_flags;
+            cur_s_modes = s_modes;
+            cur_s_fbmsk = wg_prim[sp + 15u];
             let s = load_setup(setups + (packed & 65535u) * SETUP_WORDS);
             let pair = wg_prim[sp + 12u];
             let vertices = vec3u(attributes) + vec3u(pair & 65535u, pair >> 16u, packed >> 16u);

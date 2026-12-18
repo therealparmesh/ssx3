@@ -245,6 +245,26 @@ EM_ASYNC_JS(void, ps2web_wait_shown, (int capacity_only), {
     if (Module.shownPending && (!frames || frames.length >= 2))
         await new Promise((resolve) => Module.shownWaiters.push(resolve));
 });
+EM_JS(int, ps2web_should_wait_shown, (double audio_ms), {
+    if (Module.paused || Module.failed || Module.stoppedForReload) return 0;
+    const frames = Module.bufferedSurface || !Module.prepareCopyFrames ? Module.surfaceFrames : Module.blitFrames;
+    if (frames?.length === 3) {
+        if (!Module.bufferedSurface && Module.prepareCopyFrames) {
+            const refresh = Module.blitClock?.refreshInterval();
+            if (Number.isFinite(refresh) && refresh > 0 &&
+                (refresh <= 1000 / 60 + 0.25 || (Module.pixelProducer && refresh < 20 && audio_ms >= 40)))
+                return 1;
+        } else if (Module.bufferedSurface) {
+            const surface_refresh = Module.surfaceClock?.refreshInterval();
+            if (typeof Module._ps2web_audio_rate_stats === 'function' &&
+                Number.isFinite(surface_refresh) && surface_refresh > 0 && surface_refresh <= 1000 / 60 + 0.25)
+                return 1;
+            if (Module.yieldForBufferedFrames && Math.abs(surface_refresh - 1000 / 60) <= 0.25)
+                return 1;
+        }
+    }
+    return Module.shownPending && (!frames || frames.length >= 2) ? 1 : 0;
+});
 EM_JS(void, ps2web_release_presenter, (), {
     // A hidden document may receive no more RAF callbacks. Retire each waiter
     // before waking it, without consuming the pending refresh's bookkeeping.
@@ -284,9 +304,11 @@ EM_JS(void, ps2web_blit, (const std::uint32_t *rgba, int width, int height, int 
                     let source = frame.source;
                     if (sx > 1 || sy > 1) {
                         const sharpWidth = frame.image.width * sx, sharpHeight = frame.image.height * sy;
-                        if (!Module.blitSharp || Module.blitSharp.width !== sharpWidth || Module.blitSharp.height !== sharpHeight)
+                        if (!Module.blitSharp || Module.blitSharp.width !== sharpWidth || Module.blitSharp.height !== sharpHeight) {
                             Module.blitSharp = new OffscreenCanvas(sharpWidth, sharpHeight);
-                        const sharp = Module.blitSharp.getContext('2d');
+                            Module.blitSharpCtx = Module.blitSharp.getContext('2d');
+                        }
+                        const sharp = Module.blitSharpCtx;
                         sharp.imageSmoothingEnabled = false;
                         sharp.drawImage(source, 0, 0, sharpWidth, sharpHeight);
                         source = Module.blitSharp;
@@ -313,9 +335,10 @@ EM_JS(void, ps2web_blit, (const std::uint32_t *rgba, int width, int height, int 
     if (!frame.image || frame.image.width !== width || frame.image.height !== height) {
         frame.image = new ImageData(width, height);
         frame.source = new OffscreenCanvas(width, height);
+        frame.ctx = frame.source.getContext('2d');
     }
     frame.image.data.set(HEAPU8.subarray(rgba, rgba + width * height * 4));
-    frame.source.getContext('2d').putImageData(frame.image, 0, 0);
+    frame.ctx.putImageData(frame.image, 0, 0);
     frame.wide = wide;
     Module.blitFrames.push(frame);
 });
@@ -1015,12 +1038,13 @@ int main(int argc, char **argv) {
     };
     const std::function<void(const std::uint32_t *, std::uint32_t, std::uint32_t)> none;
     const std::function<void()> wait_shown = [] {
-        const double start = emscripten_get_now();
         // Audio consumption clocks the EE worker. With low reserve, only
         // wait to release a full queue if the expected refresh leaves headroom.
         const double audio_ms = audio_queued_ms();
         const bool capacity_only = g_audio.active.load() && audio_ms < 40.0;
         if (capacity_only && !ps2web_wait_capacity_safe(audio_ms)) return;
+        if (!capacity_only && !ps2web_should_wait_shown(audio_ms)) return;
+        const double start = emscripten_get_now();
         const bool full = g_share_display && audio_ms >= 80 && ps2web_wait_capacity_safe(audio_ms);
         if (full) g_display_wait.fetch_add(1);
         ps2web_wait_shown(capacity_only ? 1 : 0);

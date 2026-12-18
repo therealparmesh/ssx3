@@ -70,6 +70,8 @@
   function createBridge(worker, options = {}) {
     const session = options.session || 'runtime-' + ++serial;
     const pending = new Map();
+    const emptyTransfer = [];
+    const notifyMessage = { type: 'notify', session, method: '', args: null };
     let phase = 'connecting',
       started = false,
       nextId = 0,
@@ -209,9 +211,15 @@
           }
         });
       },
-      notify(method, args = [], transfer = []) {
+      notify(method, args, transfer) {
         if (phase !== 'ready') return false;
-        worker.postMessage({ type: 'notify', session, method, args }, transfer);
+        notifyMessage.method = method;
+        notifyMessage.args = args === undefined ? emptyTransfer : args;
+        try {
+          worker.postMessage(notifyMessage, transfer === undefined ? emptyTransfer : transfer);
+        } finally {
+          notifyMessage.args = null;
+        }
         return true;
       },
       status(name) {

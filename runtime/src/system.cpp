@@ -96,7 +96,8 @@ void run_due_events() {
             return;
         }
         auto action = std::move(it->action);
-        g_events.erase(it);
+        if (it + 1 != g_events.end()) *it = std::move(g_events.back());
+        g_events.pop_back();
         refresh_next_event();
         action();
     }
@@ -256,17 +257,32 @@ void set_budget(Cpu &c, std::int64_t cycles) {
 }
 
 void schedule(int event, std::uint64_t at, std::function<void()> action) {
-    bool replaced = false;
+    if (at == UINT64_MAX) {
+        for (auto it = g_events.begin(); it != g_events.end(); ++it) {
+            if (it->id == event) {
+                const bool was_min = it->at == g_next_event;
+                if (it + 1 != g_events.end()) *it = std::move(g_events.back());
+                g_events.pop_back();
+                if (was_min) refresh_next_event();
+                break;
+            }
+        }
+        return;
+    }
     for (Event &e : g_events) {
         if (e.id == event) {
+            const std::uint64_t prev = e.at;
             e.at = at;
             e.action = std::move(action);
-            replaced = true;
-            break;
+            if (at < g_next_event)
+                g_next_event = at;
+            else if (prev == g_next_event && at > prev)
+                refresh_next_event();
+            return;
         }
     }
-    if (!replaced) g_events.push_back({event, at, std::move(action)});
-    refresh_next_event();
+    g_events.push_back({event, at, std::move(action)});
+    if (at < g_next_event) g_next_event = at;
 }
 
 std::uint64_t scheduled_at(int event) {

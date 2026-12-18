@@ -136,6 +136,7 @@ struct MacroblockCache {
     std::size_t bit = 0, resume_bit = 0;
     unsigned cbp = 0, next = 0;
     std::int16_t initial_dc[3]{}, resume_dc[3]{};
+    std::uint8_t counts[6]{};
     int coefficients[6][64];
 };
 MacroblockCache g_macroblock;
@@ -286,8 +287,7 @@ bool read_coefficient(const DctLookup &l, int &run, int &level, unsigned eob_bit
 
 void idct(const int *in, std::int16_t *out) { detail::inverse_dct(in, out, tables().cosines_by_frequency); }
 
-void decode_coefficients(int *coef, int channel, bool intra) {
-    std::fill(coef, coef + 64, 0);
+int decode_coefficients(int *coef, int channel, bool intra) {
     int index = 0;
     const DctLookup &table = intra && intra_vlc_one() ? tables().dct1 : tables().dct0;
     const bool table_one = &table == &tables().dct1;
@@ -302,35 +302,38 @@ void decode_coefficients(int *coef, int channel, bool intra) {
     for (;;) {
         int run = 0, level = 0;
         if (!read_coefficient(table, run, level, index ? (table_one ? 4u : 2u) : 0u)) break;
-        index += run;
-        if (index >= 64) throw BadCode{};
+        if (index + run >= 64) throw BadCode{};
+        for (int i = 0; i < run; ++i) coef[index++] = 0;
         coef[index++] = level;
     }
+    return index;
 }
 
-void reconstruct_block(const int *coef, std::int16_t *out, bool intra, std::uint32_t qsc) {
+void reconstruct_block(const int *coef, int count, std::int16_t *out, bool intra, std::uint32_t qsc) {
     const std::uint8_t *scan = alternate_scan() ? kAlternate : kZigzag;
     const std::uint8_t *weights = intra ? g_intra_iq : g_nonintra_iq;
-    const int scale = mpeg1() || !nonlinear_q() ? static_cast<int>(qsc) * 2 : kNonLinearScale[qsc & 31u];
-    int f[64] = {};
+    const bool is_mpeg1 = mpeg1();
+    const int scale = is_mpeg1 || !nonlinear_q() ? static_cast<int>(qsc) * 2 : kNonLinearScale[qsc & 31u];
+    const int dc_mult = 8 >> dc_precision();
+    alignas(16) int f[64] = {};
     int sum = 0;
-    for (int k = 0; k < 64; ++k) {
+    for (int k = 0; k < count; ++k) {
         const int v = coef[k];
         const int r = scan[k];
         int x;
         if (intra && k == 0) {
-            x = v * (8 >> dc_precision());
+            x = v * dc_mult;
         } else {
             if (!v) continue;
             const int sign = v > 0 ? 1 : -1;
             x = intra ? (v * weights[r] * scale * 2) / 32 : ((2 * v + sign) * weights[r] * scale) / 32;
-            if (mpeg1() && x && !(x & 1)) x -= sign;
+            if (is_mpeg1 && x && !(x & 1)) x -= sign;
         }
         x = std::clamp(x, -2048, 2047);
         f[r] = x;
         sum += x;
     }
-    if (!mpeg1() && !(sum & 1)) f[63] += f[63] & 1 ? -1 : 1;
+    if (!is_mpeg1 && !(sum & 1)) f[63] += f[63] & 1 ? -1 : 1;
     idct(f, out);
 }
 
@@ -360,14 +363,14 @@ void decode_macroblock(std::int16_t *raw, bool intra, bool field, bool dc_reset,
         std::copy(cached.resume_dc, cached.resume_dc + 3, g_dc);
     }
     for (unsigned b = cached.next; b < 6; ++b) {
-        if (cbp & (32u >> b)) decode_coefficients(cached.coefficients[b], b < 4 ? 0 : b - 3, intra);
+        if (cbp & (32u >> b)) cached.counts[b] = static_cast<std::uint8_t>(decode_coefficients(cached.coefficients[b], b < 4 ? 0 : b - 3, intra));
         cached.next = b + 1;
         cached.resume_bit = g_bit;
         std::copy(g_dc, g_dc + 3, cached.resume_dc);
     }
     std::int16_t blocks[6][64] = {};
     for (int b = 0; b < 6; ++b)
-        if (cbp & (32u >> b)) reconstruct_block(cached.coefficients[b], blocks[b], intra, qsc);
+        if (cbp & (32u >> b)) reconstruct_block(cached.coefficients[b], cached.counts[b], blocks[b], intra, qsc);
     for (int i = 0; i < 8; ++i) {
         const int top = field ? 2 * i : i, bottom = field ? 2 * i + 1 : i + 8;
         std::memcpy(raw + top * 16, blocks[0] + i * 8, 16);

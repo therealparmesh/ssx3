@@ -228,36 +228,69 @@ void render_voice(Voice &v, std::int32_t (*dry)[2], std::int32_t (*wet)[2], unsi
                 }
                 return true;
             };
+            const bool no_wrap = position < (28u << 12) && (28u << 12) - position > step * kBatch;
             if (env_level == 0 || routes == 0) {
-                for (unsigned n = 0; n < kBatch; ++n) {
-                    position += step;
-                    if (!advance_block(n)) return;
+                if (no_wrap) {
+                    position += step * kBatch;
+                } else {
+                    for (unsigned n = 0; n < kBatch; ++n) {
+                        position += step;
+                        if (!advance_block(n)) return;
+                    }
                 }
             } else if (routes == 3) {
-                for (unsigned n = 0; n < kBatch; ++n) {
-                    const std::uint32_t index = position >> 12, frac = position & 0xFFFu;
-                    const std::int32_t sample =
-                        (v.buffer[index] * static_cast<std::int32_t>(0x1000 - frac) + v.buffer[index + 1] * static_cast<std::int32_t>(frac)) >> 12;
-                    position += step;
-                    if (!advance_block(n)) return;
-                    const std::int32_t out = (sample * env_level) >> 15;
-                    dry[n][0] += (out * fixed_l) >> 15;
-                    dry[n][1] += (out * fixed_r) >> 15;
+                if (no_wrap) {
+                    for (unsigned n = 0; n < kBatch; ++n) {
+                        const std::uint32_t index = position >> 12, frac = position & 0xFFFu;
+                        const std::int32_t sample =
+                            (v.buffer[index] * static_cast<std::int32_t>(0x1000 - frac) + v.buffer[index + 1] * static_cast<std::int32_t>(frac)) >> 12;
+                        position += step;
+                        const std::int32_t out = (sample * env_level) >> 15;
+                        dry[n][0] += (out * fixed_l) >> 15;
+                        dry[n][1] += (out * fixed_r) >> 15;
+                    }
+                } else {
+                    for (unsigned n = 0; n < kBatch; ++n) {
+                        const std::uint32_t index = position >> 12, frac = position & 0xFFFu;
+                        const std::int32_t sample =
+                            (v.buffer[index] * static_cast<std::int32_t>(0x1000 - frac) + v.buffer[index + 1] * static_cast<std::int32_t>(frac)) >> 12;
+                        position += step;
+                        if (!advance_block(n)) return;
+                        const std::int32_t out = (sample * env_level) >> 15;
+                        dry[n][0] += (out * fixed_l) >> 15;
+                        dry[n][1] += (out * fixed_r) >> 15;
+                    }
                 }
             } else if (routes == 15) {
-                for (unsigned n = 0; n < kBatch; ++n) {
-                    const std::uint32_t index = position >> 12, frac = position & 0xFFFu;
-                    const std::int32_t sample =
-                        (v.buffer[index] * static_cast<std::int32_t>(0x1000 - frac) + v.buffer[index + 1] * static_cast<std::int32_t>(frac)) >> 12;
-                    position += step;
-                    if (!advance_block(n)) return;
-                    const std::int32_t out = (sample * env_level) >> 15;
-                    const std::int32_t left = (out * fixed_l) >> 15;
-                    const std::int32_t right = (out * fixed_r) >> 15;
-                    dry[n][0] += left;
-                    dry[n][1] += right;
-                    wet[n][0] += left;
-                    wet[n][1] += right;
+                if (no_wrap) {
+                    for (unsigned n = 0; n < kBatch; ++n) {
+                        const std::uint32_t index = position >> 12, frac = position & 0xFFFu;
+                        const std::int32_t sample =
+                            (v.buffer[index] * static_cast<std::int32_t>(0x1000 - frac) + v.buffer[index + 1] * static_cast<std::int32_t>(frac)) >> 12;
+                        position += step;
+                        const std::int32_t out = (sample * env_level) >> 15;
+                        const std::int32_t left = (out * fixed_l) >> 15;
+                        const std::int32_t right = (out * fixed_r) >> 15;
+                        dry[n][0] += left;
+                        dry[n][1] += right;
+                        wet[n][0] += left;
+                        wet[n][1] += right;
+                    }
+                } else {
+                    for (unsigned n = 0; n < kBatch; ++n) {
+                        const std::uint32_t index = position >> 12, frac = position & 0xFFFu;
+                        const std::int32_t sample =
+                            (v.buffer[index] * static_cast<std::int32_t>(0x1000 - frac) + v.buffer[index + 1] * static_cast<std::int32_t>(frac)) >> 12;
+                        position += step;
+                        if (!advance_block(n)) return;
+                        const std::int32_t out = (sample * env_level) >> 15;
+                        const std::int32_t left = (out * fixed_l) >> 15;
+                        const std::int32_t right = (out * fixed_r) >> 15;
+                        dry[n][0] += left;
+                        dry[n][1] += right;
+                        wet[n][0] += left;
+                        wet[n][1] += right;
+                    }
                 }
             } else {
                 for (unsigned n = 0; n < kBatch; ++n) {

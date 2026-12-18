@@ -23,7 +23,6 @@
 #include <deque>
 #include <memory>
 #include <string>
-#include <unordered_map>
 
 #ifdef __EMSCRIPTEN__
 EM_JS_DEPS(ps2_webgpu_futures, "$WebGPU");
@@ -263,7 +262,7 @@ bool g_buffered_surface = false;
 #ifdef __EMSCRIPTEN__
 bool g_staged_uploads = false;
 #endif
-std::uint32_t g_scale = 1, g_copy_words = 1u << 20, g_field_words = 1u << 19;
+std::uint32_t g_scale = 1, g_scale_bias = 15, g_copy_words = 1u << 20, g_field_words = 1u << 19;
 
 std::uint32_t field_base(std::uint32_t field) { return g_copy_words + (field & (g_buffered_surface ? 3u : 1u)) * g_field_words; }
 
@@ -481,7 +480,7 @@ struct AttributeTable {
     unsigned previous_count = 0, previous_width = 0;
 
     template <unsigned Width> std::array<std::uint32_t, 3> append(const VertexAttributes *vertices, unsigned count) {
-        if (!words) words = std::make_unique<std::uint32_t[]>(capacity);
+        if (!words) words = std::make_unique_for_overwrite<std::uint32_t[]>(capacity);
         std::array<std::uint32_t, 3> indices{};
         const unsigned available = previous_width == Width ? previous_count : 0;
         std::uint32_t *base = words.get();
@@ -540,6 +539,7 @@ struct Batch {
     PrimitiveRun prims;
     AttributeTable attributes;
     std::vector<std::uint32_t> setups;
+    std::uint32_t setup_count = 0;
     std::uint64_t key = ~0ull, setup_version = 0;
     int minx = 1 << 30, miny = 1 << 30, maxx = -1, maxy = -1;
     std::uint32_t fbp = 0, fbw = 0, fpsm = 0, zbp = 0, zpsm = 0;
@@ -687,10 +687,71 @@ struct CacheEntry {
     std::uint64_t used;
 };
 
+struct CacheIndex {
+    struct Slot {
+        std::uint64_t key = 0;
+        CacheEntry *entry = nullptr;
+    };
+    std::vector<Slot> slots;
+    std::size_t count = 0;
+
+    void clear() {
+        slots.clear();
+        count = 0;
+    }
+
+    static std::size_t bucket(std::uint64_t key, std::size_t mask) { return static_cast<std::size_t>(key ^ (key >> 33)) & mask; }
+
+    void grow() {
+        const std::size_t next = slots.empty() ? 1024 : slots.size() * 2;
+        const std::size_t mask = next - 1;
+        std::vector<Slot> fresh(next);
+        for (const Slot &s : slots) {
+            if (!s.entry) continue;
+            std::size_t i = bucket(s.key, mask);
+            while (fresh[i].entry) i = (i + 1) & mask;
+            fresh[i] = s;
+        }
+        slots.swap(fresh);
+    }
+
+    void insert(std::uint64_t key, CacheEntry *entry) {
+        if (slots.empty() || (count + 1) * 2 > slots.size()) grow();
+        const std::size_t mask = slots.size() - 1;
+        std::size_t i = bucket(key, mask);
+        while (slots[i].entry) i = (i + 1) & mask;
+        slots[i] = {key, entry};
+        ++count;
+    }
+
+    void erase(std::uint64_t key, const CacheEntry *entry) {
+        if (slots.empty()) return;
+        const std::size_t mask = slots.size() - 1;
+        std::size_t i = bucket(key, mask);
+        while (slots[i].entry) {
+            if (slots[i].key == key && slots[i].entry == entry) {
+                --count;
+                std::size_t j = (i + 1) & mask;
+                while (slots[j].entry) {
+                    const std::size_t natural = bucket(slots[j].key, mask);
+                    if (((i - natural) & mask) < ((j - natural) & mask)) {
+                        slots[i] = slots[j];
+                        i = j;
+                    }
+                    j = (j + 1) & mask;
+                }
+                slots[i].entry = nullptr;
+                return;
+            }
+            i = (i + 1) & mask;
+        }
+    }
+};
+
 WGPUBuffer g_cache = nullptr;
 std::unique_ptr<std::uint32_t[]> g_cache_copy;
 std::deque<CacheEntry> g_cache_ring;
-std::unordered_multimap<std::uint64_t, CacheEntry *> g_cache_index;
+CacheIndex g_cache_index;
 UploadHistory<> g_cache_seen;
 std::uint32_t g_cache_head = 0, g_cache_flushed = 0;
 
@@ -723,9 +784,11 @@ std::uint64_t content_key(const std::uint8_t *p, std::size_t n) {
 }
 
 bool cache_find(std::uint64_t key, const std::uint8_t *bytes, std::size_t n, std::uint32_t &offset) {
-    const auto [first, last] = g_cache_index.equal_range(key);
-    for (auto it = first; it != last; ++it) {
-        CacheEntry &e = *it->second;
+    if (g_cache_index.slots.empty()) return false;
+    const std::size_t mask = g_cache_index.slots.size() - 1;
+    for (std::size_t i = CacheIndex::bucket(key, mask); g_cache_index.slots[i].entry; i = (i + 1) & mask) {
+        if (g_cache_index.slots[i].key != key) continue;
+        CacheEntry &e = *g_cache_index.slots[i].entry;
         if (e.bytes != n || std::memcmp(g_cache_copy.get() + e.offset, bytes, n) != 0) continue;
         e.used = g_serial;
         offset = e.offset;
@@ -740,12 +803,7 @@ bool cache_insert(std::uint64_t key, const std::uint8_t *bytes, std::size_t n, s
     const auto evict_front = [] {
         CacheEntry &front = g_cache_ring.front();
         if (front.used == g_serial) return false;
-        const auto [first, last] = g_cache_index.equal_range(front.key);
-        for (auto it = first; it != last; ++it)
-            if (it->second == &front) {
-                g_cache_index.erase(it);
-                break;
-            }
+        g_cache_index.erase(front.key, &front);
         g_cache_ring.pop_front();
         return true;
     };
@@ -770,7 +828,7 @@ bool cache_insert(std::uint64_t key, const std::uint8_t *bytes, std::size_t n, s
     to[words - 2] = 0;
     std::memcpy(to, bytes, n);
     g_cache_ring.push_back({key, offset, words, n, g_serial});
-    g_cache_index.emplace(key, &g_cache_ring.back());
+    g_cache_index.insert(key, &g_cache_ring.back());
     g_cache_head += words;
     if (g_cache_head - g_cache_flushed >= (64u << 10)) flush_cache_writes();
     return true;
@@ -810,8 +868,9 @@ unsigned add_spans(const std::uint32_t *rec, std::uint16_t primitive) {
         total += length;
     };
     const int sc = static_cast<int>(g_scale);
-    const int tx0 = static_cast<int>(lo & 0xFFFFu) * sc / 16, ty0 = static_cast<int>(lo >> 16) * sc / 16;
-    const int tx1 = (static_cast<int>(hi & 0xFFFFu) * sc + sc - 1) / 16, ty1 = (static_cast<int>(hi >> 16) * sc + sc - 1) / 16;
+    const int tx0 = static_cast<int>((lo & 0xFFFFu) * g_scale) >> 4, ty0 = static_cast<int>((lo >> 16) * g_scale) >> 4;
+    const int tx1 = static_cast<int>((hi & 0xFFFFu) * g_scale + g_scale - 1u) >> 4,
+              ty1 = static_cast<int>((hi >> 16) * g_scale + g_scale - 1u) >> 4;
     const auto whole = [&] {
         for (int ty = ty0; ty <= ty1; ++ty) append(ty, tx0, tx1);
     };
@@ -959,7 +1018,14 @@ void invalidate_decoded_range(const Range &r) {
         g_decoded_cache.clear();
         return;
     }
-    std::erase_if(g_decoded_cache, [&](const CachedDecode &c) { return c.range.hi > kMemorySize || c.range.overlaps(r.lo, r.hi); });
+    for (std::size_t i = 0; i < g_decoded_cache.size();) {
+        if (g_decoded_cache[i].range.hi > kMemorySize || g_decoded_cache[i].range.overlaps(r.lo, r.hi)) {
+            g_decoded_cache[i] = g_decoded_cache.back();
+            g_decoded_cache.pop_back();
+        } else {
+            ++i;
+        }
+    }
 }
 
 bool plan_decodes(std::uint32_t prims) {
@@ -1038,13 +1104,20 @@ std::uint32_t snapshot_batch(std::uint32_t prims, const Range &fb, const Range &
         }
     if (!any) return 0;
     Range shared;
+    std::uint32_t last_setup = ~0u;
+    Range last_whole{};
     for (std::uint32_t i = 0; i < prims; ++i) {
         const std::uint32_t *rec = b.prims.data() + i * kPrimWords;
-        const std::uint32_t *setup = b.setups.data() + setup_index_of(rec) * kSetupWords;
+        const std::uint32_t si = setup_index_of(rec);
+        const std::uint32_t *setup = b.setups.data() + si * kSetupWords;
         if (!(setup[0] & 2u) || setup[24] != 0xFFFFFFFFu || reads_own_word(rec, setup)) continue;
-        const int tw = std::max(1 << (setup[15] & 0xFFu), static_cast<int>(setup[18] >> 16) + 1),
-                  th = std::max(1 << (setup[15] >> 8), static_cast<int>(setup[19] >> 16) + 1);
-        const Range t = read_range(rec, setup, region(setup[12], setup[13], setup[14], tw - 1, th - 1));
+        if (si != last_setup) {
+            last_setup = si;
+            const int tw = std::max(1 << (setup[15] & 0xFFu), static_cast<int>(setup[18] >> 16) + 1),
+                      th = std::max(1 << (setup[15] >> 8), static_cast<int>(setup[19] >> 16) + 1);
+            last_whole = region(setup[12], setup[13], setup[14], tw - 1, th - 1);
+        }
+        const Range t = read_range(rec, setup, last_whole);
         for (const Range *w : {&fb, b.zwrite ? &z : nullptr})
             if (w && t.overlaps(w->lo, w->hi)) shared.add(std::max(t.lo, w->lo), std::min(t.hi, w->hi));
     }
@@ -1113,23 +1186,26 @@ RasterGrid build_grid(std::uint32_t prims) {
     std::uint32_t *__restrict__ tile_fill = g_tile_fill.data();
     const std::uint32_t *const touched = g_touched.data();
     std::uint32_t cursor = 0;
-    for (std::uint32_t i = 0; i < tiles; ++i) {
-        const std::uint32_t t = touched[i];
-        if (compact) {
-            grown[i] = t | (cursor << 14);
-        } else {
-            const auto stride = static_cast<std::uint32_t>(g_tiles_per_row);
-            const auto row = stride == 128 ? t >> 7 : t / stride;
-            grown[i * 2] = (t - row * stride) | (row << 16);
-            grown[i * 2 + 1] = cursor;
-        }
-        tile_fill[t] = cursor;
-        cursor += tile_count[t];
-        tile_count[t] = 0;
-    }
     if (compact) {
+        for (std::uint32_t i = 0; i < tiles; ++i) {
+            const std::uint32_t t = touched[i];
+            grown[i] = t | (cursor << 14);
+            tile_fill[t] = cursor;
+            cursor += tile_count[t];
+            tile_count[t] = 0;
+        }
         grown[tiles] = cursor << 14;
     } else {
+        const auto stride = static_cast<std::uint32_t>(g_tiles_per_row);
+        for (std::uint32_t i = 0; i < tiles; ++i) {
+            const std::uint32_t t = touched[i];
+            const std::uint32_t row = stride == 128 ? (t >> 7) : stride == 256 ? (t >> 8) : stride == 384 ? ((t >> 7) / 3u) : (t / stride);
+            grown[i * 2] = (t - row * stride) | (row << 16);
+            grown[i * 2 + 1] = cursor;
+            tile_fill[t] = cursor;
+            cursor += tile_count[t];
+            tile_count[t] = 0;
+        }
         grown[tiles * 2] = 0;
         grown[tiles * 2 + 1] = cursor;
     }
@@ -1196,6 +1272,7 @@ void flush_batch() {
     b.prims.words = 0;
     b.attributes.clear();
     b.setups.clear();
+    b.setup_count = 0;
     g_batch_reads.clear();
     b.key = ~0ull;
     b.minx = b.miny = 1 << 30;
@@ -2049,6 +2126,7 @@ bool init(Mode m) {
     }
     if (const char *scale = std::getenv("PS2_SCALE"))
         g_scale = std::clamp<std::uint32_t>(static_cast<std::uint32_t>(std::atoi(scale)), 1u, 3u);
+    g_scale_bias = 15u / g_scale;
     g_copy_words = (1u << 20) * g_scale * g_scale;
     g_tiles_per_row = (2048 * static_cast<int>(g_scale) + 15) / 16;
     g_tile_count.assign(static_cast<std::size_t>(g_tiles_per_row) * g_tiles_per_row, 0);
@@ -2190,7 +2268,7 @@ void draw(const State &st, const Vertex *v, int count) {
         // GS positions and offsets are unsigned 12.4 fixed point. For a
         // signed difference d, floor(ceil(d * scale / 16) / scale) equals
         // (d + floor(15 / scale)) >> 4. The upper bound is exclusive.
-        const int bias = 15 / static_cast<int>(g_scale);
+        const int bias = static_cast<int>(g_scale_bias);
         const auto low = [bias](unsigned a, unsigned b, unsigned c, int offset) {
             return (static_cast<int>(std::min({a, b, c})) - offset + bias) >> 4;
         };
@@ -2327,14 +2405,15 @@ void draw(const State &st, const Vertex *v, int count) {
     }
     b.zte = b.zte || zte;
     b.zwrite = b.zwrite || (zte && !(flags & 32u));
-    const std::size_t setups = b.setups.size() / kSetupWords;
+    const std::uint32_t setups = b.setup_count;
     const bool same_setup = setups && b.setup_version == cache.version;
     std::uint32_t setup_index;
-    if (same_setup || (setups && std::memcmp(b.setups.data() + (setups - 1) * kSetupWords, setup, kSetupWords * 4) == 0)) {
-        setup_index = static_cast<std::uint32_t>(setups - 1);
+    if (same_setup || (setups && std::memcmp(b.setups.data() + static_cast<std::size_t>(setups - 1) * kSetupWords, setup, kSetupWords * 4) == 0)) {
+        setup_index = setups - 1;
     } else {
-        setup_index = static_cast<std::uint32_t>(setups);
+        setup_index = setups;
         b.setups.insert(b.setups.end(), setup, setup + kSetupWords);
+        ++b.setup_count;
     }
     b.setup_version = cache.version;
     if ((flags & 2u) && !same_setup) {
@@ -2446,8 +2525,14 @@ void load_clut(std::uint64_t tex0, std::uint64_t texclut) {
     g_last_clut.valid = true;
     std::memcpy(g_last_clut.params, rec + 2, sizeof g_last_clut.params);
     g_last_clut.range = op.range;
-    if (!g_decoded_cache.empty())
-        std::erase_if(g_decoded_cache, [next](const CachedDecode &c) { return c.key[8] == next; });
+    for (std::size_t i = 0; i < g_decoded_cache.size();) {
+        if (g_decoded_cache[i].key[8] == next) {
+            g_decoded_cache[i] = g_decoded_cache.back();
+            g_decoded_cache.pop_back();
+        } else {
+            ++i;
+        }
+    }
     g_clut_slot = next;
     ++g_clut_loads;
 }

@@ -46,9 +46,10 @@ struct GsSink;
 
 template <typename Sink> void walk(Path &p, const std::uint8_t *data, std::uint32_t qwc, Sink &sink) {
     for (std::uint32_t i = 0; i < qwc; ++i) {
-        Reg128 q;
-        std::memcpy(&q, data + static_cast<std::size_t>(i) * 16, 16);
+        const std::uint8_t *const at = data + static_cast<std::size_t>(i) * 16;
         if (!p.active) {
+            Reg128 q;
+            std::memcpy(&q, at, 16);
             p.nloop = static_cast<std::uint32_t>(q.d[0]) & 0x7FFFu;
             p.eop = (q.d[0] >> 15) & 1u;
             p.flg = static_cast<std::uint32_t>(q.d[0] >> 58) & 3u;
@@ -66,7 +67,7 @@ template <typename Sink> void walk(Path &p, const std::uint8_t *data, std::uint3
             if constexpr (!kDiagnostics && std::is_same_v<Sink, GsSink>) {
                 if (p.reg == 0 && p.nreg == 3 && (p.regs & 0xfffu) == 0x412 && qwc - i >= 3) {
                     const auto run = std::min(p.nloop - p.loop, (qwc - i) / 3);
-                    gs::write_textured_vertices(data + static_cast<std::size_t>(i) * 16, run);
+                    gs::write_textured_vertices(at, run);
                     i += 3 * run - 1;
                     p.loop += run;
                     p.active = p.loop < p.nloop;
@@ -74,11 +75,11 @@ template <typename Sink> void walk(Path &p, const std::uint8_t *data, std::uint3
                 }
                 if (p.nreg == 1 && (p.regs & 0xFu) == 0xEu) {
                     const auto run = std::min(p.nloop - p.loop, qwc - i);
-                    const std::uint8_t *at = data + static_cast<std::size_t>(i) * 16;
-                    for (std::uint32_t k = 0; k < run; ++k, at += 16) {
+                    const std::uint8_t *cur = at;
+                    for (std::uint32_t k = 0; k < run; ++k, cur += 16) {
                         std::uint64_t lo, hi;
-                        std::memcpy(&lo, at, 8);
-                        std::memcpy(&hi, at + 8, 8);
+                        std::memcpy(&lo, cur, 8);
+                        std::memcpy(&hi, cur + 8, 8);
                         gs::write(static_cast<std::uint32_t>(hi & 0xFFu), lo);
                     }
                     i += run - 1;
@@ -87,13 +88,19 @@ template <typename Sink> void walk(Path &p, const std::uint8_t *data, std::uint3
                     break;
                 }
             }
-            sink.packed(static_cast<std::uint32_t>(p.regs >> (p.reg * 4)) & 0xFu, q);
+            {
+                Reg128 q;
+                std::memcpy(&q, at, 16);
+                sink.packed(static_cast<std::uint32_t>(p.regs >> (p.reg * 4)) & 0xFu, q);
+            }
             if (++p.reg >= p.nreg) {
                 p.reg = 0;
                 if (++p.loop >= p.nloop) p.active = false;
             }
             break;
-        case 1:
+        case 1: {
+            Reg128 q;
+            std::memcpy(&q, at, 16);
             for (int half = 0; half < 2 && p.active; ++half) {
                 sink.reglist(static_cast<std::uint32_t>(p.regs >> (p.reg * 4)) & 0xFu, q.d[half]);
                 if (++p.reg >= p.nreg) {
@@ -102,9 +109,10 @@ template <typename Sink> void walk(Path &p, const std::uint8_t *data, std::uint3
                 }
             }
             break;
+        }
         default: {
             const std::uint32_t run = std::min(qwc - i, p.nloop - p.loop);
-            sink.image(data + static_cast<std::size_t>(i) * 16, run);
+            sink.image(at, run);
             p.loop += run;
             i += run - 1;
             if (p.loop >= p.nloop) p.active = false;

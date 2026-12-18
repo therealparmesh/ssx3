@@ -125,14 +125,14 @@ if (self.name !== 'em-pthread')
           pauseSequence = sequence;
           publish();
         },
-        pad(...args) {
-          Module._ps2web_pad(...args);
+        pad(port, buttons, lx, ly, rx, ry) {
+          Module._ps2web_pad(port, buttons, lx, ly, rx, ry);
         },
-        connected(...args) {
-          Module._ps2web_pad_connected(...args);
+        connected(port, value) {
+          Module._ps2web_pad_connected(port, value);
         },
-        pressure(...args) {
-          Module._ps2web_pressure(...args);
+        pressure(port, a, b, c, d) {
+          Module._ps2web_pressure(port, a, b, c, d);
         },
         presentationFailed(message) {
           failure(new Error(String(message)));

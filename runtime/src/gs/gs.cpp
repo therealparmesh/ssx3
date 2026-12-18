@@ -678,7 +678,6 @@ void write_textured_vertices(const std::uint8_t *data, std::uint32_t count) {
     const std::uint32_t uv_v = static_cast<std::uint32_t>(s.uv >> 16) & 0x3FFFu;
     const std::uint32_t prim = static_cast<std::uint32_t>(s.prim) & 7u;
     const int needed = prim == 0 ? 1 : (prim == 1 || prim == 2 || prim == 6) ? 2 : prim == 7 ? 1 : 3;
-    std::uint32_t last_rgba = 0, last_q = 0;
     const std::uint8_t *const end = data + static_cast<std::size_t>(count) * 48;
     for (; data < end; data += 48) {
         std::uint32_t q, colour[4], xyzf[4];
@@ -686,8 +685,6 @@ void write_textured_vertices(const std::uint8_t *data, std::uint32_t count) {
         std::memcpy(colour, data + 16, 16);
         std::memcpy(xyzf, data + 32, 16);
         const std::uint32_t rgba = (colour[0] & 255u) | ((colour[1] & 255u) << 8) | ((colour[2] & 255u) << 16) | (colour[3] << 24);
-        last_rgba = rgba;
-        last_q = q;
         if (s.count >= 3) s.count = 2;
         Vertex &v = s.queue[s.count++];
         v.x = xyzf[0] & 65535u;
@@ -725,7 +722,13 @@ void write_textured_vertices(const std::uint8_t *data, std::uint32_t count) {
         default: s.count = 0; break;
         }
     }
-    std::memcpy(&s.st, end - 48, 8);
+    const std::uint8_t *const last = end - 48;
+    std::uint32_t last_q, last_colour[4];
+    std::memcpy(&s.st, last, 8);
+    std::memcpy(&last_q, last + 8, 4);
+    std::memcpy(last_colour, last + 16, 16);
+    const std::uint32_t last_rgba =
+        (last_colour[0] & 255u) | ((last_colour[1] & 255u) << 8) | ((last_colour[2] & 255u) << 16) | (last_colour[3] << 24);
     std::memcpy(&s.q, &last_q, 4);
     s.rgbaq = last_rgba | (static_cast<std::uint64_t>(last_q) << 32);
 }

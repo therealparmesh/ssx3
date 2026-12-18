@@ -1538,8 +1538,8 @@ class Output extends AudioWorkletProcessor {
         left[i] = samples[at] * inv;
         right[i] = samples[at + 1] * inv;
       }
-      lastLeft = samples[at - 2] * inv;
-      lastRight = samples[at - 1] * inv;
+      lastLeft = left[end - 1];
+      lastRight = right[end - 1];
       read = (read + count) >>> 0;
     }
     this.read = read;

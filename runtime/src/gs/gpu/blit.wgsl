@@ -31,6 +31,10 @@ fn sample_at(base: u32, o00: u32, o10: u32, o01: u32, o11: u32, f: vec2<f32>) ->
     if (f.x == 0.0 && f.y == 0.0) {
         return c00;
     }
+    if (f.x == 0.0) {
+        let c01 = unpack4x8unorm(pixels[base + o01]);
+        return mix(c00, c01, f.y);
+    }
     let c10 = unpack4x8unorm(pixels[base + o10]);
     let top = mix(c00, c10, f.x);
     if (f.y == 0.0) {

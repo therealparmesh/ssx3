@@ -175,29 +175,31 @@ class PeakLimiter {
     template <class Emit> bool push(float left, float right, Emit &&emit) {
         if (!std::isfinite(left) || !std::isfinite(right)) return false;
         blocks_[pending_idx_ ^ 1][incoming_count_++] = {left, right};
-        const double peak = static_cast<double>(std::max(std::abs(left), std::abs(right)));
-        if (peak > incoming_peak_) incoming_peak_ = peak;
-        if (incoming_peak_ > maximum_peak_) maximum_peak_ = incoming_peak_;
+        const float peak = std::max(std::abs(left), std::abs(right));
+        if (peak > incoming_peak_) {
+            incoming_peak_ = peak;
+            if (static_cast<double>(peak) > maximum_peak_) maximum_peak_ = static_cast<double>(peak);
+        }
         if (incoming_count_ == kBlock) {
-            publish(incoming_peak_, emit);
+            publish(static_cast<double>(incoming_peak_), emit);
             pending_idx_ ^= 1;
             pending_count_ = incoming_count_;
             pending_peak_ = incoming_peak_;
             incoming_count_ = 0;
-            incoming_peak_ = 0;
+            incoming_peak_ = 0.0f;
         }
         return true;
     }
 
     template <class Emit> void flush(Emit &&emit) {
-        publish(incoming_peak_, emit);
+        publish(static_cast<double>(incoming_peak_), emit);
         if (incoming_count_) {
             pending_idx_ ^= 1;
             pending_count_ = incoming_count_;
             pending_peak_ = incoming_peak_;
             incoming_count_ = 0;
-            incoming_peak_ = 0;
-            publish(0, emit);
+            incoming_peak_ = 0.0f;
+            publish(0.0, emit);
         }
     }
 
@@ -209,7 +211,8 @@ class PeakLimiter {
     template <class Emit> void publish(double next_peak, Emit &emit) {
         if (!pending_count_) return;
         const auto &pending = blocks_[pending_idx_];
-        const double required = pending_peak_ > kCeiling ? kCeiling / pending_peak_ : 1.0;
+        const double pending_peak = static_cast<double>(pending_peak_);
+        const double required = pending_peak > kCeiling ? kCeiling / pending_peak : 1.0;
         const double next_required = next_peak > kCeiling ? kCeiling / next_peak : 1.0;
         if (!started_) {
             gain_ = required;
@@ -231,13 +234,14 @@ class PeakLimiter {
         }
         gain_ = end;
         pending_count_ = 0;
-        pending_peak_ = 0;
+        pending_peak_ = 0.0f;
     }
 
     std::array<std::array<float, 2>, kBlock> blocks_[2]{};
     std::size_t pending_idx_ = 0;
     std::size_t pending_count_ = 0, incoming_count_ = 0;
-    double pending_peak_ = 0, incoming_peak_ = 0, maximum_peak_ = 0;
+    float pending_peak_ = 0.0f, incoming_peak_ = 0.0f;
+    double maximum_peak_ = 0;
     double gain_ = 1.0, minimum_gain_ = 1.0;
     std::uint64_t limited_frames_ = 0;
     bool started_ = false;

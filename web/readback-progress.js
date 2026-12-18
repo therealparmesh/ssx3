@@ -13,8 +13,8 @@
     const timers = new Set(),
       empty = Object.freeze([]);
     let stopped = false;
-    function create(...args) {
-      const result = createBuffer.apply(this, args);
+    function create() {
+      const result = createBuffer.apply(this, arguments);
       if (!stopped) owners.set(result, this.queue);
       return result;
     }
@@ -37,12 +37,12 @@
       state.timer = timer;
       timers.add(timer);
     }
-    function map(...args) {
-      const result = mapAsync.apply(this, args);
+    function map(mode) {
+      const result = mapAsync.apply(this, arguments);
       // Upload mappings progress with later command submissions and the final
       // frame readback. Polling each upload adds timers and empty submissions
       // while compute work is already being queued. GPUMapMode.READ is 1.
-      if (stopped || !(args[0] & 1)) return result;
+      if (stopped || !(mode & 1)) return result;
       const queue = owners.get(this);
       if (!queue) return result;
       let state = queues.get(queue);

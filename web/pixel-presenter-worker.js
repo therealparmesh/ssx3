@@ -155,7 +155,8 @@ importScripts('./frame-clock.js');
     shown = 0;
   const uploadViews = new Array(COUNT),
     commands = [null],
-    bundles = [null];
+    bundles = [null],
+    releaseMessage = { type: 'release', id: 0, sequence: 0, shown: 0, refresh: 0 };
   function failure(error) {
     if (stopped) return;
     stopped = failed = true;
@@ -600,13 +601,11 @@ importScripts('./frame-clock.js');
       nextStamp = Math.max(stamp + interval, lastSubmit + interval - 4);
     }
     Atomics.store(state, frame.id * WORDS, FREE);
-    send({
-      type: 'release',
-      id: frame.id,
-      sequence: frame.sequence,
-      shown,
-      refresh: clock.refreshInterval(),
-    });
+    releaseMessage.id = frame.id;
+    releaseMessage.sequence = frame.sequence;
+    releaseMessage.shown = shown;
+    releaseMessage.refresh = clock.refreshInterval();
+    send(releaseMessage);
     // Start the deadline before the upload task can be delayed. The backup
     // can still use the synchronous upload path when both tasks run late.
     if (prepareUploads) {

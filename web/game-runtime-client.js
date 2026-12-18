@@ -111,7 +111,16 @@ async function startWorkerPlayer(runtimeUrl) {
       throw error;
     }
   }
-  Module._ps2web_pause = (value) => bridge.notify('pause', [value, ++pauseSequence]);
+  const pauseArgs = [0, 0];
+  const padArgs = [0, 0, 128, 128, 128, 128];
+  const connectedArgs = [0, 0];
+  const pressureArgs = [0, 0, 0, 0, 0];
+  const resizeArgs = [0, 0];
+  Module._ps2web_pause = (value) => {
+    pauseArgs[0] = value;
+    pauseArgs[1] = ++pauseSequence;
+    return bridge.notify('pause', pauseArgs);
+  };
   Module._ps2web_pause_ready = () =>
     bridge.status('pauseSequence') === pauseSequence && bridge.status('pauseReady');
   Module._ps2web_card_pending = () => {
@@ -121,10 +130,33 @@ async function startWorkerPlayer(runtimeUrl) {
       : bridge.status('cardPending');
     return !!pending || bridge.cardGeneration() !== handledCardGeneration;
   };
-  Module._ps2web_pad = (...args) => bridge.notify('pad', args);
-  Module._ps2web_pad_connected = (...args) => bridge.notify('connected', args);
-  Module._ps2web_pressure = (...args) => bridge.notify('pressure', args);
-  Module._ps2web_resize = (...args) => bridge.notify('resize', args);
+  Module._ps2web_pad = (port, buttons, lx, ly, rx, ry) => {
+    padArgs[0] = port;
+    padArgs[1] = buttons;
+    padArgs[2] = lx;
+    padArgs[3] = ly;
+    padArgs[4] = rx;
+    padArgs[5] = ry;
+    return bridge.notify('pad', padArgs);
+  };
+  Module._ps2web_pad_connected = (port, connected) => {
+    connectedArgs[0] = port;
+    connectedArgs[1] = connected;
+    return bridge.notify('connected', connectedArgs);
+  };
+  Module._ps2web_pressure = (port, a, b, c, d) => {
+    pressureArgs[0] = port;
+    pressureArgs[1] = a;
+    pressureArgs[2] = b;
+    pressureArgs[3] = c;
+    pressureArgs[4] = d;
+    return bridge.notify('pressure', pressureArgs);
+  };
+  Module._ps2web_resize = (width, height) => {
+    resizeArgs[0] = width;
+    resizeArgs[1] = height;
+    return bridge.notify('resize', resizeArgs);
+  };
   Module._ps2web_rumble = (port) => bridge.status(port ? 'rumble1' : 'rumble0');
   Module._ps2web_frames = () => bridge.status('frames');
   Module._ps2web_primitives = () => bridge.status('primitives');

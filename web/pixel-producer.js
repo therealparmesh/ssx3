@@ -24,7 +24,17 @@
       bufferVersion: 0,
     }));
     const frames = [],
-      free = slots.slice();
+      free = slots.slice(),
+      frameMessage = {
+        type: 'frame',
+        id: 0,
+        sequence: 0,
+        width: 0,
+        height: 0,
+        wide: false,
+        bufferVersion: 0,
+        buffer: undefined,
+      };
     let closed = false,
       failed = false,
       initialized = false,
@@ -215,16 +225,18 @@
         }
         // A larger backing store travels with its generation. The consumer
         // cannot pin that generation before receiving the matching metadata.
-        worker.postMessage({
-          type: 'frame',
-          id: frame.id,
-          sequence: frame.sequence,
-          width,
-          height,
-          wide: !!wide,
-          bufferVersion: frame.bufferVersion,
-          buffer,
-        });
+        frameMessage.id = frame.id;
+        frameMessage.sequence = frame.sequence;
+        frameMessage.width = width;
+        frameMessage.height = height;
+        frameMessage.wide = !!wide;
+        frameMessage.bufferVersion = frame.bufferVersion;
+        frameMessage.buffer = buffer;
+        try {
+          worker.postMessage(frameMessage);
+        } finally {
+          frameMessage.buffer = undefined;
+        }
       },
       pause(value) {
         if (!closed) worker.postMessage({ type: 'pause', value: !!value });
