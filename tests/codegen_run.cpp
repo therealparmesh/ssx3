@@ -113,6 +113,18 @@ int main() {
         cpu.r[31].w[0] = done;
         ps2::dispatch(cpu, 0, 0);
         expect(cpu.pc == done && cpu.r[2].w[0] == 17 && cpu.budget == budget - 2, "Entry after a moved boundary was lost");
+        // Exercise compact find_entry() edge cases and empty compact units (nullptr + entry_count == 0).
+        const std::uint16_t dense_offsets[] = {0u, 5u, 1024u, 0xFFFFu};
+        expect(ps2::find_entry(nullptr, 4u, 0u) == 0u, "find_entry(nullptr) should return 0");
+        expect(ps2::find_entry(dense_offsets, 0u, 0u) == 0u, "find_entry(count=0) should return 0");
+        expect(ps2::find_entry(dense_offsets, 4u, 0u) == 1u, "find_entry first element mismatch");
+        expect(ps2::find_entry(dense_offsets, 4u, 5u) == 2u, "find_entry middle element mismatch");
+        expect(ps2::find_entry(dense_offsets, 4u, 0xFFFFu) == 4u, "find_entry max uint16 element mismatch");
+        expect(ps2::find_entry(dense_offsets, 4u, 4u) == 0u, "find_entry miss should return 0");
+        expect(ps2::find_entry(dense_offsets, 4u, 0x10000u) == 0u, "find_entry >0xFFFF should return 0");
+        const ps2::UnitInfo empty_unit = {0x00700000u, 4096u, nullptr, nullptr, 0u};
+        ps2::register_units(&empty_unit, 1u);
+        expect(!ps2::has_code(0x00700000u) && !ps2::has_code(0x00700100u), "Empty compact unit should report no code");
         std::puts("Generated control flow: 100000 calls, jumps and delay slots passed");
     } catch (const std::exception &error) {
         std::fprintf(stderr, "%s\n", error.what());

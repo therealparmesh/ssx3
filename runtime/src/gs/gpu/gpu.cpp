@@ -1192,10 +1192,11 @@ bool is_hw_candidate(std::uint32_t prims, bool no_wrap, std::uint32_t &req_w, st
     for (std::uint32_t i = 0; i < setups; ++i)
         if (!hw_setup_eligible(b.setups.data() + i * kSetupWords)) return false;
     const std::uint32_t max_native = std::min(2048u, g_hw.max_tex_dim / g_scale);
-    req_w = std::max(std::max(1u, b.fbw) * 64u, (static_cast<std::uint32_t>(b.maxx) + 64u) & ~63u);
+    const std::uint32_t fb_stride_w = std::max(1u, b.fbw) * 64u;
+    if (static_cast<std::uint32_t>(b.maxx) >= fb_stride_w) return false;
+    req_w = fb_stride_w;
     req_h = (static_cast<std::uint32_t>(b.maxy) + 64u) & ~63u;
     if (req_w > max_native || req_h > max_native) {
-        req_w = std::max(std::max(1u, b.fbw) * 64u, static_cast<std::uint32_t>(b.maxx + 1));
         req_h = static_cast<std::uint32_t>(b.maxy + 1);
         if (req_w > max_native || req_h > max_native) return false;
     }
@@ -1469,7 +1470,7 @@ void flush_batch() {
     if (use_hw) {
         HwTarget &t = g_hw.target;
         const bool color_match = t.active && t.key.fbp == b.fbp && t.key.fbw == b.fbw && t.key.fpsm == b.fpsm;
-        const bool depth_match = !b.zte || (t.key.zbp == b.zbp && t.key.zpsm == b.zpsm);
+        const bool depth_match = !b.zte || (t.key.zbp == b.zbp && t.key.zpsm == b.zpsm && t.z_range.lo < t.z_range.hi);
         const bool size_ok = t.active && t.native_w >= req_w && t.native_h >= req_h;
         if (!color_match || !depth_match || !size_ok) {
             sync_hw_to_vram(true, true);
@@ -3809,6 +3810,16 @@ bool restore_device() {
     map_failed = false;
     retire_buffer(r.staging);
     EM_ASM({ Module.uploadBuffers?.dispose(); Module.uploadBuffers = undefined; });
+    struct SavedHwTarget {
+        bool active = false, fb_valid = false, z_valid = false, fb_dirty = false, z_dirty = false;
+        HwKey key{};
+        std::uint32_t native_w = 0, native_h = 0;
+        Range fb_range{}, z_range{};
+    };
+    const SavedHwTarget saved_hw{
+        g_hw.target.active, g_hw.target.fb_valid, g_hw.target.z_valid, g_hw.target.fb_dirty, g_hw.target.z_dirty,
+        g_hw.target.key,    g_hw.target.native_w, g_hw.target.native_h, g_hw.target.fb_range, g_hw.target.z_range,
+    };
     release_hw();
     wgpuBindGroupRelease(g_group);
     g_group = nullptr;
@@ -3858,7 +3869,27 @@ bool restore_device() {
             r.log.read(rec.start + rec.words + i * kParamWords, g_param_records[i].data(), kParamWords);
         g_commands.resize(rec.commands);
         r.log.read(rec.start + rec.words + rec.params * kParamWords, g_commands.data(), rec.commands * (sizeof(Command) / 4));
+        if (!g_hw.enabled) {
+            for (const Command &c : g_commands)
+                if (c.pipeline >= kComputePipelines) return fail();
+        }
         submit();
+    }
+    if (!g_hw.enabled) {
+        for (const Command &c : commands)
+            if (c.pipeline >= kComputePipelines) return fail();
+    }
+    if (saved_hw.active && g_hw.target.color_tex) {
+        g_hw.target.active = true;
+        g_hw.target.key = saved_hw.key;
+        g_hw.target.native_w = saved_hw.native_w;
+        g_hw.target.native_h = saved_hw.native_h;
+        g_hw.target.fb_valid = saved_hw.fb_valid;
+        g_hw.target.z_valid = saved_hw.z_valid;
+        g_hw.target.fb_dirty = saved_hw.fb_dirty;
+        g_hw.target.z_dirty = saved_hw.z_dirty;
+        g_hw.target.fb_range = saved_hw.fb_range;
+        g_hw.target.z_range = saved_hw.z_range;
     }
     g_arena = std::move(arena);
     g_param_records = std::move(params);

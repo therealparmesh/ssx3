@@ -4,12 +4,22 @@
 
 #include <array>
 #include <cstdio>
+#include <cstdlib>
+#ifdef __cpp_exceptions
 #include <stdexcept>
+#endif
 #include <vector>
 
 namespace {
 void expect(bool ok, const char *why) {
-    if (!ok) throw std::runtime_error(why);
+    if (!ok) {
+#ifdef __cpp_exceptions
+        throw std::runtime_error(why);
+#else
+        std::fprintf(stderr, "FAIL: %s\n", why);
+        std::exit(1);
+#endif
+    }
 }
 void reset() {
     ps2::dmac::reset();
@@ -234,7 +244,9 @@ void sparse_macroblock() {
 
 } // namespace
 int main() {
+#ifdef __cpp_exceptions
     try {
+#endif
         partial_fixed_decode();
         short_variable_decode();
         invalid_variable_decode();
@@ -245,8 +257,10 @@ int main() {
         sparse_macroblock();
         std::puts(
             "PASS: IPU unaligned FDEC, partial FIFO/state resume, short VLC, invalid-code handling, streamed macroblocks and sparse CBP");
+#ifdef __cpp_exceptions
     } catch (const std::exception &error) {
         std::fprintf(stderr, "FAIL: %s\n", error.what());
         return 1;
     }
+#endif
 }

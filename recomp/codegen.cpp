@@ -225,6 +225,7 @@ class Generator {
         out_.str({});
         out_ << "#include \"units.hpp\"\n\nnamespace gen {\n\nusing namespace ps2;\n\n";
         const std::size_t count = ids_[u].size();
+        if (count > 0xFFFFu) throw std::runtime_error(std::format("unit {:04X} has too many entries ({})", u, count));
         if (count == 0) {
             out_ << "const std::uint16_t " << table_name(u) << "[1] = {0};\n\n";
         } else {
@@ -232,7 +233,10 @@ class Generator {
             std::size_t k = 0;
             for (const auto &[a, id] : ids_[u]) {
                 if (id != k + 1) throw std::runtime_error(std::format("non-sequential entry id {} at {:08X}", id, a));
-                out_ << (k % 32 ? " " : "\n    ") << ((a - base_) >> 2) << ",";
+                const std::uint32_t word_offset = (a - base_) >> 2;
+                if (word_offset > 0xFFFFu)
+                    throw std::runtime_error(std::format("unit {:04X} entry offset {} exceeds uint16_t", u, word_offset));
+                out_ << (k % 32 ? " " : "\n    ") << word_offset << ",";
                 ++k;
             }
             out_ << "\n};\n\n";
@@ -1008,7 +1012,7 @@ void generate(const std::vector<Translation> &translations, const CodegenOptions
         table << "const ps2::UnitInfo " << (t.relocatable || t.fixed_module ? t.prefix + "units" : "kUnits") << "[] = {\n";
         for (const UnitRow &r : rows)
             table << std::format("    {{{}, {}u, &{}, {}, {}u}},\n", hex(t.fixed_module ? r.base - t.fixed_base : r.base), r.size,
-                                 r.function, r.table, r.entry_count);
+                                 r.function, r.entry_count ? r.table : "nullptr", r.entry_count);
         table << "};\n\n";
         if (!t.relocatable && !t.fixed_module) {
             main_units = rows.size();
