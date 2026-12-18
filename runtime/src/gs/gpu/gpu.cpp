@@ -797,45 +797,46 @@ unsigned add_spans(const std::uint32_t *rec, std::uint16_t primitive) {
         whole();
         return total;
     }
-    double x[3], y[3];
+    float x[3], y[3];
     for (unsigned i = 0; i < 3; ++i) {
-        x[i] = (static_cast<int>(rec[4 + i] & 0xffffu) - static_cast<int>(rec[7] & 0xffffu)) / 16.0;
-        y[i] = (static_cast<int>(rec[4 + i] >> 16) - static_cast<int>(rec[7] >> 16)) / 16.0;
+        x[i] = static_cast<float>(static_cast<int>(rec[4 + i] & 0xffffu) - static_cast<int>(rec[7] & 0xffffu)) * 0.0625f;
+        y[i] = static_cast<float>(static_cast<int>(rec[4 + i] >> 16) - static_cast<int>(rec[7] >> 16)) * 0.0625f;
     }
-    const double inv = u2f(rec[10]);
+    const float inv = u2f(rec[10]);
     static const int kEdges[3][2] = {{1, 2}, {2, 0}, {0, 1}};
-    double m[3], q[3];
+    float m[3], q[3];
     int kind[3];
     for (int e = 0; e < 3; ++e) {
         const int a = kEdges[e][0], b = kEdges[e][1];
-        const double ca = (y[a] - y[b]) * inv, cb = (x[b] - x[a]) * inv, cc = (x[a] * y[b] - x[b] * y[a]) * inv;
+        const float ca = (y[a] - y[b]) * inv, cb = (x[b] - x[a]) * inv, cc = (x[a] * y[b] - x[b] * y[a]) * inv;
         if (!std::isfinite(ca) || !std::isfinite(cb) || !std::isfinite(cc)) {
             whole();
             return total;
         }
-        kind[e] = ca > 0.0 ? 1 : ca < 0.0 ? -1 : 0;
+        kind[e] = ca > 0.0f ? 1 : ca < 0.0f ? -1 : 0;
         m[e] = kind[e] ? -cb / ca : cb;
         q[e] = kind[e] ? -cc / ca : cc;
     }
-    const double span = 16.0 / static_cast<double>(sc);
+    const float span = 16.0f / static_cast<float>(sc);
+    const float inv_span = static_cast<float>(sc) * 0.0625f;
     for (int ty = ty0; ty <= ty1; ++ty) {
-        const double y0 = ty * span - 1.0, y1 = (ty + 1) * span + 1.0;
-        double left = -1e30, right = 1e30;
+        const float y0 = static_cast<float>(ty) * span - 1.0f, y1 = static_cast<float>(ty + 1) * span + 1.0f;
+        float left = -1e30f, right = 1e30f;
         bool empty = false;
         for (int e = 0; e < 3; ++e) {
-            const double a0 = m[e] * y0, a1 = m[e] * y1;
+            const float a0 = m[e] * y0, a1 = m[e] * y1;
             if (kind[e] == 0)
-                empty = empty || std::max(a0, a1) + q[e] < 0.0;
+                empty = empty || std::max(a0, a1) + q[e] < 0.0f;
             else if (kind[e] > 0)
                 left = std::max(left, std::min(a0, a1) + q[e]);
             else
                 right = std::min(right, std::max(a0, a1) + q[e]);
         }
-        left -= 1.0;
-        right += 1.0;
+        left -= 1.0f;
+        right += 1.0f;
         if (empty || left > right) continue;
-        const int rx0 = std::max(tx0, static_cast<int>(std::floor(std::max(left, -1.0) / span)));
-        const int rx1 = std::min(tx1, static_cast<int>(std::floor(std::min(right, 4096.0) / span)));
+        const int rx0 = std::max(tx0, static_cast<int>(std::floor(std::max(left, -1.0f) * inv_span)));
+        const int rx1 = std::min(tx1, static_cast<int>(std::floor(std::min(right, 4096.0f) * inv_span)));
         if (rx0 <= rx1) append(ty, rx0, rx1);
     }
     return total;
@@ -907,7 +908,11 @@ std::vector<CachedDecode> g_decoded_cache;
 
 void invalidate_decoded_range(const Range &r) {
     if (g_decoded_cache.empty() || r.lo >= r.hi) return;
-    std::erase_if(g_decoded_cache, [&](const CachedDecode &c) { return c.range.overlaps(r.lo, r.hi); });
+    if (r.hi > kMemorySize) {
+        g_decoded_cache.clear();
+        return;
+    }
+    std::erase_if(g_decoded_cache, [&](const CachedDecode &c) { return c.range.hi > kMemorySize || c.range.overlaps(r.lo, r.hi); });
 }
 
 bool plan_decodes(std::uint32_t prims) {
@@ -1081,8 +1086,21 @@ void flush_batch() {
     const bool decoded = plan_decodes(prims);
     const std::uint32_t prim_offset = b.prims.seal();
     const std::uint32_t setup_offset = arena_append(b.setups.data(), b.setups.size() * 4);
-    for (const Decode &d : g_decodes)
-        dispatch_linear(kDecode, d.words, push_params({setup_offset + d.setup * kSetupWords, d.offset, d.words}));
+    if (!g_decodes.empty()) {
+        const std::uint32_t count = static_cast<std::uint32_t>(g_decodes.size());
+        std::uint32_t *records = g_arena.grow(count * 4u);
+        const std::uint32_t records_offset = static_cast<std::uint32_t>(records - g_arena.data());
+        std::uint32_t total = 0;
+        for (std::uint32_t i = 0; i < count; ++i) {
+            const Decode &d = g_decodes[i];
+            records[i * 4u] = setup_offset + d.setup * kSetupWords;
+            records[i * 4u + 1u] = d.offset;
+            records[i * 4u + 2u] = d.words;
+            records[i * 4u + 3u] = total;
+            total += d.words;
+        }
+        dispatch_linear(kDecode, total, push_params({records_offset, count, total}));
+    }
     const auto attribute_offset = arena_append(b.attributes.words.data(), b.attributes.words.size() * sizeof(std::uint32_t));
     const auto grid = build_grid(prims);
     const Range fb = pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy);

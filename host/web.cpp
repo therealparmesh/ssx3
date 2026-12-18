@@ -946,7 +946,7 @@ int main(int argc, char **argv) {
     ps2::start_render_thread();
     pthread_attr_t attr;
     pthread_attr_init(&attr);
-    pthread_attr_setstacksize(&attr, 16u << 20);
+    pthread_attr_setstacksize(&attr, 4u << 20);
     if (!std::getenv("PS2_NO_VU_THREAD")) {
         ps2::start_vu_thread();
         pthread_t vu_thread;

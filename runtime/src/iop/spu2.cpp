@@ -291,8 +291,10 @@ void render_effect(int core, const std::int32_t input[2], std::int16_t output[2]
         k.effect_output[ch][at] = 0;
     }
     const bool writes = (k.attr & 0x80) != 0;
-    const bool irq_active = ((g_cores[0].attr & 0x40u) && !g_cores[0].irq) || ((g_cores[1].attr & 0x40u) && !g_cores[1].irq);
-    if (!writes && !irq_active && k.evol[0] == 0 && k.evol[1] == 0) {
+    const auto irq_in_range = [&](const Core &other) {
+        return (other.attr & 0x40u) && !other.irq && other.irqa >= start && other.irqa <= end;
+    };
+    if (!writes && k.evol[0] == 0 && k.evol[1] == 0 && !irq_in_range(g_cores[0]) && !irq_in_range(g_cores[1])) {
         if (k.effect_sample & 1u) k.effect_position = (k.effect_position + 1) % length;
         output[0] = output[1] = 0;
         ++k.effect_sample;

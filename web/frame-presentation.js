@@ -21,6 +21,8 @@ addToLibrary({
       refreshPeriod = 0;
     var sampleTime = 0,
       sampleTicks = 0,
+      sampleCount = 0,
+      minSampleTicks = 999,
       ticksSincePresented = 0,
       followDisplay = false;
     var haveAverage = false;
@@ -37,10 +39,16 @@ addToLibrary({
           ticks = Math.max(1, Math.round(elapsed / refreshPeriod));
           sampleTime += elapsed;
           sampleTicks += ticks;
+          ++sampleCount;
+          if (ticks < minSampleTicks) minSampleTicks = ticks;
           if (sampleTicks >= 16) {
             // Firefox timestamps can vary by ~1 ms at a steady refresh rate.
             // Average several refreshes before selecting a display multiple.
-            var measured = sampleTime / sampleTicks;
+            // If every callback in the window was >= 2x the old estimate (e.g.
+            // an adaptive 120 Hz display stepping down to 60 Hz), re-anchor to
+            // the actual callback period instead of locking onto the submultiple.
+            var measured =
+              minSampleTicks >= 2 && sampleCount >= 6 ? sampleTime / sampleCount : sampleTime / sampleTicks;
             // A short burst of late/early timestamps must not repeatedly
             // switch a steady 120 Hz display into fractional pacing.
             // Adopt a real display-rate change promptly, while damping
@@ -50,10 +58,12 @@ addToLibrary({
                 ? measured
                 : refreshPeriod * 0.75 + measured * 0.25;
             haveAverage = true;
-            sampleTime = sampleTicks = 0;
+            sampleTime = sampleTicks = sampleCount = 0;
+            minSampleTicks = 999;
           }
         } else {
-          sampleTime = sampleTicks = 0;
+          sampleTime = sampleTicks = sampleCount = 0;
+          minSampleTicks = 999;
           if (elapsed >= period * 2) {
             // Keep a calibrated 60 Hz estimate across one short stall.
             // Otherwise a following 33.33 ms gap can be mistaken for a

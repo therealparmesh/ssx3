@@ -2,7 +2,6 @@
 
 #include "cpu.hpp"
 #include "fpu.hpp"
-#include "vu.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -661,3 +660,5 @@ inline void efu(Vu0Regs &r, unsigned index, unsigned fs, unsigned fsf) {
 }
 
 } // namespace ps2::vuops
+
+#include "vu.hpp"

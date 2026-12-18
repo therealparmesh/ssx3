@@ -21,20 +21,13 @@ bool is_scratchpad(std::uint32_t p) { return (p & ~0x3FFu) == 0x1F800000u; }
 
 } // namespace
 
-std::uint8_t read8(std::uint32_t a) {
-    const std::uint32_t p = phys(a);
-    if (is_ram(p)) return g_ram[p & (kRamSize - 1)];
+std::uint8_t slow_read8(std::uint32_t p) {
     if (is_scratchpad(p)) return g_scratchpad[p & 0x3FFu];
     return static_cast<std::uint8_t>(hw::read(p, 1));
 }
 
-std::uint16_t read16(std::uint32_t a) {
-    const std::uint32_t p = phys(a);
+std::uint16_t slow_read16(std::uint32_t p) {
     std::uint16_t v;
-    if (is_ram(p)) {
-        std::memcpy(&v, g_ram + (p & (kRamSize - 1)), 2);
-        return v;
-    }
     if (is_scratchpad(p)) {
         std::memcpy(&v, g_scratchpad + (p & 0x3FEu), 2);
         return v;
@@ -42,13 +35,8 @@ std::uint16_t read16(std::uint32_t a) {
     return static_cast<std::uint16_t>(hw::read(p, 2));
 }
 
-std::uint32_t read32(std::uint32_t a) {
-    const std::uint32_t p = phys(a);
+std::uint32_t slow_read32(std::uint32_t p) {
     std::uint32_t v;
-    if (is_ram(p)) {
-        std::memcpy(&v, g_ram + (p & (kRamSize - 1)), 4);
-        return v;
-    }
     if (is_scratchpad(p)) {
         std::memcpy(&v, g_scratchpad + (p & 0x3FCu), 4);
         return v;
@@ -69,12 +57,7 @@ void write8(std::uint32_t a, std::uint8_t v) {
     hw::write(p, v, 1);
 }
 
-void write16(std::uint32_t a, std::uint16_t v) {
-    const std::uint32_t p = phys(a);
-    if (is_ram(p)) {
-        std::memcpy(g_ram + (p & (kRamSize - 1)), &v, 2);
-        return;
-    }
+void slow_write16(std::uint32_t p, std::uint16_t v) {
     if (is_scratchpad(p)) {
         std::memcpy(g_scratchpad + (p & 0x3FEu), &v, 2);
         return;
@@ -82,12 +65,7 @@ void write16(std::uint32_t a, std::uint16_t v) {
     hw::write(p, v, 2);
 }
 
-void write32(std::uint32_t a, std::uint32_t v) {
-    const std::uint32_t p = phys(a);
-    if (is_ram(p)) {
-        std::memcpy(g_ram + (p & (kRamSize - 1)), &v, 4);
-        return;
-    }
+void slow_write32(std::uint32_t p, std::uint32_t v) {
     if (is_scratchpad(p)) {
         std::memcpy(g_scratchpad + (p & 0x3FCu), &v, 4);
         return;

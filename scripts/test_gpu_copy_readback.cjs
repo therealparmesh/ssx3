@@ -189,7 +189,7 @@ let browser;
                 : fault === 'negative-setup'
                   ? 'let s = load_setup(setups + (packed & 65535u) * SETUP_WORDS);'
                   : fault === 'negative-decode'
-                    ? 'decoded[prm(1u) + i] = convert(s, load_at(addr(s.tf, x, y), 0u));'
+                    ? 'decoded[data[rec + 1u] + local_i] = convert(s, load_at(addr(s.tf, x, y), 0u));'
                     : 'return select(value, a, (a == b) & (a == c));';
           const broken =
             fault === 'negative-decoded-raster'
@@ -199,7 +199,7 @@ let browser;
                 : fault === 'negative-setup'
                   ? 'let s = load_setup(setups + (packed & 65535u) * SETUP_WORDS); if (s.fbmsk == 0x00ff00ffu) { continue; }'
                   : fault === 'negative-decode'
-                    ? 'decoded[prm(1u) + i] = 0u;'
+                    ? 'decoded[data[rec + 1u] + local_i] = 0u;'
                     : fault === 'negative-varying'
                       ? 'return a;'
                       : 'return value;';

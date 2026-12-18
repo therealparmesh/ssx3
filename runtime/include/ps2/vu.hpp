@@ -2,6 +2,9 @@
 
 #include "cpu.hpp"
 #include "fpu.hpp"
+#ifdef __wasm_simd128__
+#include "vu_ops.hpp"
+#endif
 
 #include <cstdint>
 
@@ -23,6 +26,125 @@ template <typename F> inline void apply_acc(Vu0Regs &v, unsigned dest, F f) {
     v.acc = r;
 }
 
+#ifdef __wasm_simd128__
+inline void store_masked(Reg128 &dst, vuops::v4u val, unsigned dest) {
+    if (dest == 0xFu) {
+        vuops::vstore(dst, val);
+        return;
+    }
+    const vuops::v4u mask = {dest & 8u ? ~0u : 0u, dest & 4u ? ~0u : 0u, dest & 2u ? ~0u : 0u, dest & 1u ? ~0u : 0u};
+    vuops::vstore(dst, (val & mask) | (vuops::vload(dst) & ~mask));
+}
+inline void store_vf(Vu0Regs &v, unsigned dest, unsigned fd, vuops::v4u val) {
+    if (fd) store_masked(v.vf[fd], val, dest);
+}
+inline vuops::v4u splat_u(std::uint32_t t) { return vuops::v4u{t, t, t, t}; }
+
+inline void add(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, unsigned ft) {
+    store_vf(v, dest, fd, vuops::vadd(vuops::vload(v.vf[fs]), vuops::vload(v.vf[ft])));
+}
+inline void addbc(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, std::uint32_t t) {
+    store_vf(v, dest, fd, vuops::vadd(vuops::vload(v.vf[fs]), splat_u(t)));
+}
+inline void sub(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, unsigned ft) {
+    store_vf(v, dest, fd, vuops::vsub(vuops::vload(v.vf[fs]), vuops::vload(v.vf[ft])));
+}
+inline void subbc(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, std::uint32_t t) {
+    store_vf(v, dest, fd, vuops::vsub(vuops::vload(v.vf[fs]), splat_u(t)));
+}
+inline void mul(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, unsigned ft) {
+    store_vf(v, dest, fd, vuops::vmul(vuops::vload(v.vf[fs]), vuops::vload(v.vf[ft])));
+}
+inline void mulbc(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, std::uint32_t t) {
+    store_vf(v, dest, fd, vuops::vmul(vuops::vload(v.vf[fs]), splat_u(t)));
+}
+inline void madd(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, unsigned ft) {
+    store_vf(v, dest, fd, vuops::vmadd(vuops::vload(v.acc), vuops::vload(v.vf[fs]), vuops::vload(v.vf[ft])));
+}
+inline void maddbc(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, std::uint32_t t) {
+    store_vf(v, dest, fd, vuops::vmadd(vuops::vload(v.acc), vuops::vload(v.vf[fs]), splat_u(t)));
+}
+inline void msub(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, unsigned ft) {
+    store_vf(v, dest, fd, vuops::vmsub(vuops::vload(v.acc), vuops::vload(v.vf[fs]), vuops::vload(v.vf[ft])));
+}
+inline void msubbc(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, std::uint32_t t) {
+    store_vf(v, dest, fd, vuops::vmsub(vuops::vload(v.acc), vuops::vload(v.vf[fs]), splat_u(t)));
+}
+inline void max(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, unsigned ft) {
+    store_vf(v, dest, fd, vuops::vmax(vuops::vload(v.vf[fs]), vuops::vload(v.vf[ft])));
+}
+inline void maxbc(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, std::uint32_t t) {
+    store_vf(v, dest, fd, vuops::vmax(vuops::vload(v.vf[fs]), splat_u(t)));
+}
+inline void mini(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, unsigned ft) {
+    store_vf(v, dest, fd, vuops::vmin(vuops::vload(v.vf[fs]), vuops::vload(v.vf[ft])));
+}
+inline void minibc(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, std::uint32_t t) {
+    store_vf(v, dest, fd, vuops::vmin(vuops::vload(v.vf[fs]), splat_u(t)));
+}
+
+inline void adda(Vu0Regs &v, unsigned dest, unsigned fs, unsigned ft) {
+    store_masked(v.acc, vuops::vadd(vuops::vload(v.vf[fs]), vuops::vload(v.vf[ft])), dest);
+}
+inline void addabc(Vu0Regs &v, unsigned dest, unsigned fs, std::uint32_t t) {
+    store_masked(v.acc, vuops::vadd(vuops::vload(v.vf[fs]), splat_u(t)), dest);
+}
+inline void suba(Vu0Regs &v, unsigned dest, unsigned fs, unsigned ft) {
+    store_masked(v.acc, vuops::vsub(vuops::vload(v.vf[fs]), vuops::vload(v.vf[ft])), dest);
+}
+inline void subabc(Vu0Regs &v, unsigned dest, unsigned fs, std::uint32_t t) {
+    store_masked(v.acc, vuops::vsub(vuops::vload(v.vf[fs]), splat_u(t)), dest);
+}
+inline void mula(Vu0Regs &v, unsigned dest, unsigned fs, unsigned ft) {
+    store_masked(v.acc, vuops::vmul(vuops::vload(v.vf[fs]), vuops::vload(v.vf[ft])), dest);
+}
+inline void mulabc(Vu0Regs &v, unsigned dest, unsigned fs, std::uint32_t t) {
+    store_masked(v.acc, vuops::vmul(vuops::vload(v.vf[fs]), splat_u(t)), dest);
+}
+inline void madda(Vu0Regs &v, unsigned dest, unsigned fs, unsigned ft) {
+    store_masked(v.acc, vuops::vmadd(vuops::vload(v.acc), vuops::vload(v.vf[fs]), vuops::vload(v.vf[ft])), dest);
+}
+inline void maddabc(Vu0Regs &v, unsigned dest, unsigned fs, std::uint32_t t) {
+    store_masked(v.acc, vuops::vmadd(vuops::vload(v.acc), vuops::vload(v.vf[fs]), splat_u(t)), dest);
+}
+inline void msuba(Vu0Regs &v, unsigned dest, unsigned fs, unsigned ft) {
+    store_masked(v.acc, vuops::vmsub(vuops::vload(v.acc), vuops::vload(v.vf[fs]), vuops::vload(v.vf[ft])), dest);
+}
+inline void msubabc(Vu0Regs &v, unsigned dest, unsigned fs, std::uint32_t t) {
+    store_masked(v.acc, vuops::vmsub(vuops::vload(v.acc), vuops::vload(v.vf[fs]), splat_u(t)), dest);
+}
+
+inline void opmula(Vu0Regs &v, unsigned fs, unsigned ft) {
+    const vuops::v4u s = vuops::vload(v.vf[fs]), t = vuops::vload(v.vf[ft]);
+    const vuops::v4u a = __builtin_shufflevector(s, s, 1, 2, 0, 3);
+    const vuops::v4u b = __builtin_shufflevector(t, t, 2, 0, 1, 3);
+    store_masked(v.acc, vuops::vmul(a, b), 0xEu);
+}
+
+inline void opmsub(Vu0Regs &v, unsigned fd, unsigned fs, unsigned ft) {
+    const vuops::v4u s = vuops::vload(v.vf[fs]), t = vuops::vload(v.vf[ft]);
+    const vuops::v4u a = __builtin_shufflevector(s, s, 1, 2, 0, 3);
+    const vuops::v4u b = __builtin_shufflevector(t, t, 2, 0, 1, 3);
+    store_vf(v, 0xEu, fd, vuops::vmsub(vuops::vload(v.acc), a, b));
+}
+
+inline void abs(Vu0Regs &v, unsigned dest, unsigned ft, unsigned fs) {
+    store_vf(v, dest, ft, vuops::vload(v.vf[fs]) & splat_u(fp::kAbs));
+}
+inline void move(Vu0Regs &v, unsigned dest, unsigned ft, unsigned fs) {
+    store_vf(v, dest, ft, vuops::vload(v.vf[fs]));
+}
+inline void mr32(Vu0Regs &v, unsigned dest, unsigned ft, unsigned fs) {
+    const vuops::v4u s = vuops::vload(v.vf[fs]);
+    store_vf(v, dest, ft, __builtin_shufflevector(s, s, 1, 2, 3, 0));
+}
+inline void ftoi(Vu0Regs &v, unsigned dest, unsigned ft, unsigned fs, int fraction) {
+    store_vf(v, dest, ft, vuops::vftoi(vuops::vload(v.vf[fs]), fraction));
+}
+inline void itof(Vu0Regs &v, unsigned dest, unsigned ft, unsigned fs, int fraction) {
+    store_vf(v, dest, ft, vuops::vitof(vuops::vload(v.vf[fs]), fraction));
+}
+#else
 inline void add(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, unsigned ft) {
     apply(v, dest, fd, [&](int i) { return fp::add(v.vf[fs].w[i], v.vf[ft].w[i]); });
 }
@@ -129,6 +251,7 @@ inline void ftoi(Vu0Regs &v, unsigned dest, unsigned ft, unsigned fs, int fracti
 inline void itof(Vu0Regs &v, unsigned dest, unsigned ft, unsigned fs, int fraction) {
     apply(v, dest, ft, [&](int i) { return fp::from_fixed(v.vf[fs].sw[i], fraction); });
 }
+#endif
 
 inline void clip(Vu0Regs &v, unsigned fs, unsigned ft) {
     const std::int32_t w = fp::key(v.vf[ft].w[3] & fp::kAbs);

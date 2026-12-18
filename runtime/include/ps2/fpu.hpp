@@ -109,9 +109,9 @@ inline Result rsqrt(std::uint32_t a, std::uint32_t b) {
 }
 
 inline std::int32_t key(std::uint32_t x) {
-    x = flush(x);
-    const auto magnitude = static_cast<std::int32_t>(x & kAbs);
-    return (x & kSign) ? -magnitude : magnitude;
+    const std::uint32_t m = (x & 0x7F800000u) ? (x & kAbs) : 0u;
+    const std::int32_t s = static_cast<std::int32_t>(x) >> 31;
+    return (static_cast<std::int32_t>(m) ^ s) - s;
 }
 
 inline std::uint32_t max(std::uint32_t a, std::uint32_t b) { return key(a) >= key(b) ? a : b; }

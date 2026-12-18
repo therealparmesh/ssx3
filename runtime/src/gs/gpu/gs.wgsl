@@ -347,7 +347,8 @@ fn display(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (prm(7u) != 0u) {
         sy = gid.y / 2u;
     }
-    var c = read_sample(psm, prm(0u), prm(1u), prm(3u) + gid.x / SCALE, prm(4u) + sy / SCALE, (sy % SCALE) * SCALE + gid.x % SCALE);
+    let df = fmt_of(psm, prm(0u), prm(1u));
+    var c = load_at(addr(df, prm(3u) + gid.x / SCALE, prm(4u) + sy / SCALE), (sy % SCALE) * SCALE + gid.x % SCALE);
     if (psm == PSMCT16 || psm == PSMCT16S) {
         c = ((c & 0x1Fu) << 3u) | ((c & 0x3E0u) << 6u) | ((c & 0x7C00u) << 9u);
     }
@@ -406,24 +407,26 @@ fn load_setup(at: u32) -> Setup {
     s.modes = data[at + 7u];
     s.aref = data[at + 8u];
     s.fix = data[at + 9u];
-    s.tbp = data[at + 12u];
-    s.tbw = data[at + 13u];
-    s.tpsm = data[at + 14u];
     s.tw = data[at + 15u] & 0xFFu;
     s.th = data[at + 15u] >> 8u;
-    s.cpsm = data[at + 16u];
-    s.csa = data[at + 17u];
     s.minu = data[at + 18u] & 0xFFFFu;
     s.maxu = data[at + 18u] >> 16u;
     s.minv = data[at + 19u] & 0xFFFFu;
     s.maxv = data[at + 19u] >> 16u;
-    s.ta0 = data[at + 20u] & 0xFFu;
-    s.ta1 = (data[at + 20u] >> 8u) & 0xFFu;
     s.fogcol = data[at + 21u];
-    s.clut = data[at + 22u];
     s.zmax = data[at + 23u];
     s.dec = data[at + 24u];
-    s.tf = fmt_of(s.tpsm, s.tbp, s.tbw);
+    if (!DECODED_ONLY) {
+        s.tbp = data[at + 12u];
+        s.tbw = data[at + 13u];
+        s.tpsm = data[at + 14u];
+        s.cpsm = data[at + 16u];
+        s.csa = data[at + 17u];
+        s.ta0 = data[at + 20u] & 0xFFu;
+        s.ta1 = (data[at + 20u] >> 8u) & 0xFFu;
+        s.clut = data[at + 22u];
+        s.tf = fmt_of(s.tpsm, s.tbp, s.tbw);
+    }
     return s;
 }
 
@@ -778,7 +781,13 @@ fn plot(s: Setup, y: i32, k: u32, at: Attr, fl: Loc, zl: Loc) {
         write_frame(s, fl, k, u32(r) | (u32(g) << 8u) | (u32(b) << 16u) | (out_a << 24u), mask);
     }
     if (write_z && zte) {
-        store(zl, k, z);
+        if (zl.mask == 0xFFFFFFu) {
+            let wi = zl.word * SCALE * SCALE + k;
+            let old = atomicLoad(&vram[wi]);
+            atomicStore(&vram[wi], (old & 0xFF000000u) | (z & 0xFFFFFFu));
+        } else {
+            store(zl, k, z);
+        }
     }
 }
 
@@ -963,13 +972,28 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32, kind: u3
 @compute @workgroup_size(64)
 fn decode(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x + gid.y * 64u * 1024u;
-    if (i >= prm(2u)) {
+    let total = prm(2u);
+    if (i >= total) {
         return;
     }
-    let s = load_setup(prm(0u));
-    let x = i & ((1u << s.tw) - 1u);
-    let y = i >> s.tw;
-    decoded[prm(1u) + i] = convert(s, load_at(addr(s.tf, x, y), 0u));
+    let records = prm(0u);
+    let count = prm(1u);
+    var lo = 0u;
+    var hi = count;
+    while (lo + 1u < hi) {
+        let mid = (lo + hi) >> 1u;
+        if (i < data[records + mid * 4u + 3u]) {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    let rec = records + lo * 4u;
+    let local_i = i - data[rec + 3u];
+    let s = load_setup(data[rec]);
+    let x = local_i & ((1u << s.tw) - 1u);
+    let y = local_i >> s.tw;
+    decoded[data[rec + 1u] + local_i] = convert(s, load_at(addr(s.tf, x, y), 0u));
 }
 
 @compute @workgroup_size(64)

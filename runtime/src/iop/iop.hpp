@@ -53,12 +53,57 @@ inline std::string ram_string(std::uint32_t a, std::size_t limit = 256) {
     return s;
 }
 
-std::uint8_t read8(std::uint32_t a);
-std::uint16_t read16(std::uint32_t a);
-std::uint32_t read32(std::uint32_t a);
+std::uint8_t slow_read8(std::uint32_t p);
+std::uint16_t slow_read16(std::uint32_t p);
+std::uint32_t slow_read32(std::uint32_t p);
 void write8(std::uint32_t a, std::uint8_t v);
-void write16(std::uint32_t a, std::uint16_t v);
-void write32(std::uint32_t a, std::uint32_t v);
+void slow_write16(std::uint32_t p, std::uint16_t v);
+void slow_write32(std::uint32_t p, std::uint32_t v);
+
+inline std::uint8_t read8(std::uint32_t a) {
+    const std::uint32_t p = phys(a);
+    if (is_ram(p)) [[likely]]
+        return g_ram[p & (kRamSize - 1)];
+    return slow_read8(p);
+}
+
+inline std::uint16_t read16(std::uint32_t a) {
+    const std::uint32_t p = phys(a);
+    if (is_ram(p)) [[likely]] {
+        std::uint16_t v;
+        std::memcpy(&v, g_ram + (p & (kRamSize - 1)), 2);
+        return v;
+    }
+    return slow_read16(p);
+}
+
+inline std::uint32_t read32(std::uint32_t a) {
+    const std::uint32_t p = phys(a);
+    if (is_ram(p)) [[likely]] {
+        std::uint32_t v;
+        std::memcpy(&v, g_ram + (p & (kRamSize - 1)), 4);
+        return v;
+    }
+    return slow_read32(p);
+}
+
+inline void write16(std::uint32_t a, std::uint16_t v) {
+    const std::uint32_t p = phys(a);
+    if (is_ram(p)) [[likely]] {
+        std::memcpy(g_ram + (p & (kRamSize - 1)), &v, 2);
+        return;
+    }
+    slow_write16(p, v);
+}
+
+inline void write32(std::uint32_t a, std::uint32_t v) {
+    const std::uint32_t p = phys(a);
+    if (is_ram(p)) [[likely]] {
+        std::memcpy(g_ram + (p & (kRamSize - 1)), &v, 4);
+        return;
+    }
+    slow_write32(p, v);
+}
 
 using HleFunction = std::function<void(Cpu &)>;
 std::uint32_t register_hle(const std::string &library, std::uint32_t index, HleFunction function);

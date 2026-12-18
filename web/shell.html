@@ -2198,8 +2198,7 @@ if (!missing.length) {
       document.body.appendChild(script);
     });
     (async () => {
-      await load('worker-runtime-bridge.js');
-      await load('game-runtime-client.js');
+      await Promise.all([load('worker-runtime-bridge.js'), load('game-runtime-client.js')]);
       await startWorkerPlayer(runtimeUrl);
     })().catch(error => failPlayer(error.message, error));
   } else for (const source of runtimeLoader.content.querySelectorAll('script')) {
