@@ -1161,33 +1161,36 @@ std::uint32_t hw_pipeline_key(const std::uint32_t *setup) {
     return cwm | (ztst << 4) | (zwrite << 6) | (zen << 7);
 }
 
+inline bool hw_setup_eligible(const std::uint32_t *w) {
+    const std::uint32_t flags = w[0], fbmsk = w[4], modes = w[7];
+    // Require !ABE, !DATE, COLCLAMP=1.
+    if ((flags & (8u | 128u)) != 0 || (flags & 2048u) == 0) return false;
+    // Require byte-aligned FBMSK (each byte 0x00 or 0xFF).
+    for (int shift = 0; shift < 32; shift += 8) {
+        const std::uint32_t byte = (fbmsk >> shift) & 0xFFu;
+        if (byte != 0 && byte != 0xFFu) return false;
+    }
+    // Require ATE==0 || AFAIL==0 (KEEP) || (AFAIL==1 (FB_ONLY) && ZMSK).
+    if (flags & 64u) {
+        const std::uint32_t afail = (modes >> 4) & 3u;
+        const bool zmsk = (flags & 32u) != 0;
+        if (afail != 0 && !(afail == 1 && zmsk)) return false;
+    }
+    return true;
+}
+
 bool is_hw_candidate(std::uint32_t prims, bool no_wrap, std::uint32_t &req_w, std::uint32_t &req_h, Range &fb_rt_range,
                      Range &z_rt_range) {
     const Batch &b = g_batch;
-    if (!g_hw.enabled || prims < 16 || !no_wrap) return false;
+    if (!g_hw.enabled || prims < 16 || !no_wrap || b.has_non_tri) return false;
     if (b.fpsm != PSMCT32 && b.fpsm != PSMCT24) return false;
     if (b.zte && b.zpsm != PSMZ24 && b.zpsm != PSMZ16 && b.zpsm != PSMZ16S) return false;
     const std::uint32_t *prim_data = b.prims.data();
     for (std::uint32_t i = 0; i < prims; ++i)
         if (primitive_kind(prim_data + i * kPrimWords) != 0) return false;
     const std::uint32_t setups = static_cast<std::uint32_t>(b.setups.size() / kSetupWords);
-    for (std::uint32_t i = 0; i < setups; ++i) {
-        const std::uint32_t *w = b.setups.data() + i * kSetupWords;
-        const std::uint32_t flags = w[0], fbmsk = w[4], modes = w[7];
-        // Require !ABE, !DATE, COLCLAMP=1.
-        if ((flags & (8u | 128u)) != 0 || (flags & 2048u) == 0) return false;
-        // Require byte-aligned FBMSK (each byte 0x00 or 0xFF).
-        for (int shift = 0; shift < 32; shift += 8) {
-            const std::uint32_t byte = (fbmsk >> shift) & 0xFFu;
-            if (byte != 0 && byte != 0xFFu) return false;
-        }
-        // Require ATE==0 || AFAIL==0 (KEEP) || (AFAIL==1 (FB_ONLY) && ZMSK).
-        if (flags & 64u) {
-            const std::uint32_t afail = (modes >> 4) & 3u;
-            const bool zmsk = (flags & 32u) != 0;
-            if (afail != 0 && !(afail == 1 && zmsk)) return false;
-        }
-    }
+    for (std::uint32_t i = 0; i < setups; ++i)
+        if (!hw_setup_eligible(b.setups.data() + i * kSetupWords)) return false;
     const std::uint32_t max_native = std::min(2048u, g_hw.max_tex_dim / g_scale);
     req_w = std::max(std::max(1u, b.fbw) * 64u, (static_cast<std::uint32_t>(b.maxx) + 64u) & ~63u);
     req_h = (static_cast<std::uint32_t>(b.maxy) + 64u) & ~63u;
@@ -3315,10 +3318,11 @@ void draw(const State &st, const Vertex *v, int count) {
     const std::uint64_t key = cache.key;
     const unsigned attribute_width = textured ? (fst ? 2 : 4) : 1;
     const bool is_tri = prim == 3 || prim == 4 || prim == 5;
+    const bool hw_ok = is_tri && hw_setup_eligible(setup);
     if (g_hw.enabled && !b.prims.empty()) {
-        if (is_tri && b.has_non_tri)
+        if (hw_ok && b.has_non_tri)
             emit_all();
-        else if (!is_tri && !b.has_non_tri && b.prims.size() >= kPrimWords * 16)
+        else if (!hw_ok && !b.has_non_tri && b.prims.size() >= kPrimWords * 16)
             emit_all();
     }
     if ((b.key != ~0ull && b.key != key) || b.attributes.used + attribute_width * attribute_count > AttributeTable::capacity)
@@ -3360,7 +3364,7 @@ void draw(const State &st, const Vertex *v, int count) {
     }
     b.zte = b.zte || zte;
     b.zwrite = b.zwrite || (zte && !(flags & 32u));
-    if (!is_tri) b.has_non_tri = true;
+    if (!hw_ok) b.has_non_tri = true;
     const std::uint32_t setups = b.setup_count;
     const bool same_setup = setups && b.setup_version == cache.version;
     std::uint32_t setup_index;
