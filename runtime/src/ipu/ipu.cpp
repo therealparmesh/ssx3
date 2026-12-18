@@ -109,9 +109,13 @@ const Tables &tables() {
 enum Command { kBclr, kIdec, kBdec, kVdec, kFdec, kSetiq, kSetvq, kCsc, kPack, kSetth };
 
 std::vector<std::uint8_t> g_in;
+std::size_t g_in_pos = 0;
 std::size_t g_bit = 0;
 std::vector<std::uint8_t> g_out;
 std::size_t g_out_pos = 0;
+
+inline std::size_t in_size() { return g_in.size() - g_in_pos; }
+inline const std::uint8_t *in_data() { return g_in.data() + g_in_pos; }
 
 std::uint32_t g_ctrl = 0, g_result = 0, g_command = 0;
 int g_last = -1;
@@ -146,14 +150,14 @@ bool pull() {
 }
 
 bool have(std::size_t bits) {
-    while (g_in.size() * 8 < g_bit + bits)
+    while (in_size() * 8 < g_bit + bits)
         if (!pull()) return false;
     return true;
 }
 
-std::size_t available() { return g_in.size() * 8 > g_bit ? g_in.size() * 8 - g_bit : 0; }
+std::size_t available() { return in_size() * 8 > g_bit ? in_size() * 8 - g_bit : 0; }
 
-std::uint32_t bits_at(std::size_t bit, unsigned n) { return detail::read_bits(g_in.data(), g_in.size(), bit, n); }
+std::uint32_t bits_at(std::size_t bit, unsigned n) { return detail::read_bits(in_data(), in_size(), bit, n); }
 
 std::uint32_t peek(unsigned n) {
     if (!have(n)) throw NeedData{};
@@ -196,13 +200,20 @@ std::uint32_t peek_now() {
 
 void commit() {
     g_macroblock.valid = false;
-    const std::size_t drop = std::min(g_bit / 128 * 16, g_in.size() / 16 * 16);
-    g_in.erase(g_in.begin(), g_in.begin() + static_cast<std::ptrdiff_t>(drop));
+    const std::size_t drop = std::min(g_bit / 128 * 16, in_size() / 16 * 16);
+    g_in_pos += drop;
     g_bit -= drop * 8;
+    if (g_in_pos == g_in.size()) {
+        g_in.clear();
+        g_in_pos = 0;
+    } else if (g_in_pos >= 1024) {
+        g_in.erase(g_in.begin(), g_in.begin() + static_cast<std::ptrdiff_t>(g_in_pos));
+        g_in_pos = 0;
+    }
 }
 
 void top_up() {
-    while (g_in.size() < kFifoBytes && pull()) {
+    while (in_size() < kFifoBytes && pull()) {
     }
 }
 
@@ -419,10 +430,18 @@ bool run_idec() {
                 const bool field = dtd && get(1);
                 std::uint32_t qsc = g_qsc;
                 if (type & 0x10u) qsc = get(5);
-                std::int16_t raw[384];
+                alignas(16) std::int16_t raw[384];
                 decode_macroblock(raw, true, field, g_first, qsc);
-                std::uint8_t raw8[384];
+                alignas(16) std::uint8_t raw8[384];
+#ifdef __wasm_simd128__
+                for (int i = 0; i < 384; i += 16) {
+                    const v128_t lo = wasm_v128_load(raw + i);
+                    const v128_t hi = wasm_v128_load(raw + i + 8);
+                    wasm_v128_store(raw8 + i, wasm_u8x16_narrow_i16x8(lo, hi));
+                }
+#else
                 for (int i = 0; i < 384; ++i) raw8[i] = static_cast<std::uint8_t>(std::clamp<int>(raw[i], 0, 255));
+#endif
                 convert(raw8, rgb16);
                 g_qsc = qsc;
             });
@@ -473,6 +492,7 @@ bool run_command() {
     switch (cmd >> 28) {
     case kBclr:
         g_in.clear();
+        g_in_pos = 0;
         g_bit = cmd & 0x7Fu;
         return true;
     case kIdec: return run_idec();
@@ -580,7 +600,7 @@ bool run_command() {
                     if constexpr (kDiagnostics) ++g_stalls;
                     return false;
                 }
-                convert(g_in.data() + (g_bit >> 3), rgb16);
+                convert(in_data() + (g_bit >> 3), rgb16);
                 g_bit += 384 * 8;
             } else {
                 std::uint8_t raw[384];
@@ -640,6 +660,7 @@ void step() {
 void reset() {
     g_macroblock.valid = false;
     g_in.clear();
+    g_in_pos = 0;
     g_out.clear();
     g_bit = g_out_pos = 0;
     g_ctrl = g_result = g_command = 0;
@@ -657,14 +678,14 @@ std::uint32_t read32(std::uint32_t a) {
     case 0x10002000u: return g_last == kVdec || g_last == kFdec ? g_result : peek_now();
     case 0x10002004u: return g_busy ? 0x80000000u : 0u;
     case 0x10002010u: {
-        const std::uint32_t ifc = g_starved ? 0u : static_cast<std::uint32_t>(std::min<std::size_t>(8, g_in.size() / 16));
+        const std::uint32_t ifc = g_starved ? 0u : static_cast<std::uint32_t>(std::min<std::size_t>(8, in_size() / 16));
         const std::uint32_t ofc = static_cast<std::uint32_t>(std::min<std::size_t>(8, (g_out.size() - g_out_pos) / 16));
         return (g_ctrl & ~0x800000FFu) | (g_busy ? 0x80000000u : 0u) | ifc | (ofc << 4);
     }
     case 0x10002020u: {
         if (g_starved) return 0;
         const std::uint32_t bp = static_cast<std::uint32_t>(g_bit & 127u);
-        std::uint32_t ifc = static_cast<std::uint32_t>(g_in.size() / 16 - std::min(g_in.size() / 16, g_bit / 128));
+        std::uint32_t ifc = static_cast<std::uint32_t>(in_size() / 16 - std::min(in_size() / 16, g_bit / 128));
         std::uint32_t fp = 0;
         if (bp && ifc) {
             fp = 1;
@@ -707,6 +728,7 @@ void write32(std::uint32_t a, std::uint32_t v) {
             g_macroblock.valid = false;
             g_starved = false;
             g_in.clear();
+            g_in_pos = 0;
             g_out.clear();
             g_bit = g_out_pos = 0;
             g_busy = g_decoding = false;
@@ -748,7 +770,7 @@ void stats() {
         if (g_commands[i]) std::fprintf(stderr, " %X:%llu", i, static_cast<unsigned long long>(g_commands[i]));
     std::fprintf(stderr, " stalls %llu out %llu qwords, busy %d decoding %d cmd 0x%08X in %zu bytes bit %zu out %zu\n",
                  static_cast<unsigned long long>(g_stalls), static_cast<unsigned long long>(g_out_qwords), g_busy, g_decoding, g_command,
-                 g_in.size(), g_bit, g_out.size() - g_out_pos);
+                 in_size(), g_bit, g_out.size() - g_out_pos);
 }
 
 } // namespace ps2::ipu
@@ -758,8 +780,13 @@ namespace ps2::ipu {
 void state(ps2::state::Stream &s) {
     // The cache can be reconstructed from the serialized FIFO and predictors.
     g_macroblock.valid = false;
+    if (!s.loading() && g_in_pos) {
+        g_in.erase(g_in.begin(), g_in.begin() + static_cast<std::ptrdiff_t>(g_in_pos));
+        g_in_pos = 0;
+    }
     s.tag("ipu");
     s.vec(g_in);
+    if (s.loading()) g_in_pos = 0;
     s.size(g_bit);
     s.vec(g_out);
     s.size(g_out_pos);

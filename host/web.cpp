@@ -401,7 +401,8 @@ Slot *g_recent[kSlots]{};
 Slot *find_slot(std::uint64_t index) {
     Slot *&recent = g_recent[index % kSlots];
     if (recent && recent->state.load(std::memory_order_acquire) != kEmpty && recent->index == index) return recent;
-    for (Slot &s : g_slots) {
+    for (std::uint32_t i = 0; i < g_active_slots; ++i) {
+        Slot &s = g_slots[i];
         if (s.state.load(std::memory_order_acquire) != kEmpty && s.index == index) {
             recent = &s;
             return recent;
@@ -410,21 +411,28 @@ Slot *find_slot(std::uint64_t index) {
     return nullptr;
 }
 
-Slot *want(std::uint64_t index, const Slot *keep = nullptr, std::uint64_t keep_first = 1, std::uint64_t keep_last = 0) {
+Slot *want(std::uint64_t index, const Slot *keep = nullptr, std::uint64_t keep_first = 1, std::uint64_t keep_last = 0, bool wake = true) {
     if (index * kChunk >= g_disc_size) return nullptr;
-    if (Slot *s = find_slot(index)) return s;
-    Slot *victim = nullptr;
+    Slot *&recent = g_recent[index % kSlots];
+    if (recent && recent->state.load(std::memory_order_acquire) != kEmpty && recent->index == index) return recent;
+    Slot *empty_slot = nullptr;
+    Slot *lru_victim = nullptr;
     for (std::uint32_t i = 0; i < g_active_slots; ++i) {
         Slot &s = g_slots[i];
-        if (&s == keep) continue;
         const std::uint32_t state = s.state.load(std::memory_order_acquire);
         if (state == kEmpty) {
-            victim = &s;
-            break;
+            if (!empty_slot && &s != keep) empty_slot = &s;
+            continue;
         }
+        if (s.index == index) {
+            recent = &s;
+            return &s;
+        }
+        if (empty_slot || &s == keep) continue;
         if (s.index >= keep_first && s.index <= keep_last) continue;
-        if ((state == kReady || state == kFailed) && (!victim || s.used < victim->used)) victim = &s;
+        if ((state == kReady || state == kFailed) && (!lru_victim || s.used < lru_victim->used)) lru_victim = &s;
     }
+    Slot *victim = empty_slot ? empty_slot : lru_victim;
     if (!victim) return nullptr;
     if (!victim->data) victim->data = new std::uint8_t[kChunk];
     victim->index = index;
@@ -432,9 +440,9 @@ Slot *want(std::uint64_t index, const Slot *keep = nullptr, std::uint64_t keep_f
     victim->used = ++g_use_clock;
     victim->attempts = 0;
     victim->state.store(kWanted, std::memory_order_release);
-    g_recent[index % kSlots] = victim;
+    recent = victim;
     dispatch_fetch(*victim);
-    ps2::wake_render_thread();
+    if (wake) ps2::wake_render_thread();
     return victim;
 }
 
@@ -477,7 +485,12 @@ void read_ahead(std::uint64_t index, const Slot *keep = nullptr, std::uint64_t k
     // Grow the speculative window by one chunk per consecutive read. Short
     // runs should not fetch twice as much data ahead as they have used.
     const std::uint64_t limit = std::min(g_run, kReadAhead);
-    for (std::uint64_t k = 1; k <= limit; ++k) want(index + k, keep, keep_first, keep_last);
+    bool woke = false;
+    for (std::uint64_t k = 1; k <= limit; ++k) {
+        Slot *s = want(index + k, keep, keep_first, keep_last, false);
+        if (s && s->state.load(std::memory_order_relaxed) == kLoading) woke = true;
+    }
+    if (woke) ps2::wake_render_thread();
 }
 
 void fail(const char *reason) {
@@ -635,23 +648,31 @@ void push_audio(const std::int16_t *samples, std::size_t frames) {
         const double desired = 1.0 + 0.005 * error;
         g_audio_ratio += (desired - g_audio_ratio) * (0.02 * count / 32.0);
         g_audio_peak_deviation = std::max(g_audio_peak_deviation, std::abs(g_audio_ratio - 1.0));
+        const std::uint32_t start_write = write;
+        const std::uint32_t write_limit = read + kAudioFrames;
         const auto output = [&](float left, float right) {
-            if (write - read >= kAudioFrames) std::abort(); // Reservation invariant, never silently overwrite.
+            if (write == write_limit) std::abort(); // Reservation invariant, never silently overwrite.
             const double lx = static_cast<double>(left) * 32768.0;
             const double rx = static_cast<double>(right) * 32768.0;
             const long l = static_cast<long>(lx >= 0.0 ? lx + 0.5 : lx - 0.5);
             const long r = static_cast<long>(rx >= 0.0 ? rx + 0.5 : rx - 0.5);
-            if (l < -32768 || l > 32767 || r < -32768 || r > 32767) ++g_audio_clipped_frames;
             const auto at = (write & (kAudioFrames - 1)) * 2;
-            g_audio.samples[at] = static_cast<std::int16_t>(std::clamp(l, -32768L, 32767L));
-            g_audio.samples[at + 1] = static_cast<std::int16_t>(std::clamp(r, -32768L, 32767L));
+            if (__builtin_expect(static_cast<unsigned long>(l + 32768L) <= 65535UL &&
+                                 static_cast<unsigned long>(r + 32768L) <= 65535UL, 1)) {
+                g_audio.samples[at] = static_cast<std::int16_t>(l);
+                g_audio.samples[at + 1] = static_cast<std::int16_t>(r);
+            } else {
+                ++g_audio_clipped_frames;
+                g_audio.samples[at] = static_cast<std::int16_t>(std::clamp(l, -32768L, 32767L));
+                g_audio.samples[at + 1] = static_cast<std::int16_t>(std::clamp(r, -32768L, 32767L));
+            }
             ++write;
-            ++g_audio_output_frames;
         };
         const bool valid = g_audio_converter.process(samples + offset * 2, count, g_audio_ratio, [&](float left, float right) {
             if (!g_audio_limiter.push(left, right, output)) std::abort();
         });
         if (!valid) std::abort();
+        g_audio_output_frames += static_cast<std::uint32_t>(write - start_write);
         g_audio_source_frames += count;
         g_audio.write.store(write, std::memory_order_release);
         // Independent atomic counters are diagnostic samples, not a coherent
@@ -721,7 +742,8 @@ void pace() {
 void on_vblank() {
     const double start = emscripten_get_now();
     pace();
-    g_emulation_idle.store(g_emulation_idle.load() + emscripten_get_now() - start);
+    g_emulation_idle.store(g_emulation_idle.load(std::memory_order_relaxed) + emscripten_get_now() - start,
+                           std::memory_order_relaxed);
 }
 
 struct Launch {
@@ -856,7 +878,23 @@ extern "C" EMSCRIPTEN_KEEPALIVE double ps2web_audio_rate_stats(int which) {
 extern "C" EMSCRIPTEN_KEEPALIVE double ps2web_vu_interpreted() { return static_cast<double>(ps2::vu1_interpreted_calls()); }
 extern "C" EMSCRIPTEN_KEEPALIVE double ps2web_idle_ms(int which) {
     if (which == 2) return ps2::vu_thread_idle_ms();
-    return which ? g_render_idle.load() : g_emulation_idle.load();
+    return which ? g_render_idle.load(std::memory_order_relaxed) : g_emulation_idle.load(std::memory_order_relaxed);
+}
+static double g_status_buf[12]{};
+extern "C" EMSCRIPTEN_KEEPALIVE double *ps2web_sample_status() {
+    g_status_buf[0] = static_cast<double>(ps2::frames_run());
+    g_status_buf[1] = static_cast<double>(ps2::primitives_drawn());
+    g_status_buf[2] = ps2::gpu_busy_ms();
+    g_status_buf[3] = g_emulation_idle.load(std::memory_order_relaxed);
+    g_status_buf[4] = g_render_idle.load(std::memory_order_relaxed);
+    g_status_buf[5] = ps2::vu_thread_idle_ms();
+    g_status_buf[6] = static_cast<double>(ps2::vu1_interpreted_calls());
+    g_status_buf[7] = static_cast<double>(ps2web_pause_ready());
+    g_status_buf[8] = static_cast<double>(ps2::memory_card_pending());
+    g_status_buf[9] = static_cast<double>(ps2::pad_rumble(0));
+    g_status_buf[10] = static_cast<double>(ps2::pad_rumble(1));
+    g_status_buf[11] = audio_queued_ms();
+    return g_status_buf;
 }
 
 int main(int argc, char **argv) {
@@ -991,7 +1029,8 @@ int main(int argc, char **argv) {
             g_display_wait.fetch_add(1);
             emscripten_futex_wake(&g_display_wait, 1);
         }
-        g_render_idle.store(g_render_idle.load() + emscripten_get_now() - start);
+        g_render_idle.store(g_render_idle.load(std::memory_order_relaxed) + emscripten_get_now() - start,
+                            std::memory_order_relaxed);
     };
     for (;;) {
         bool displayed = false;
@@ -1005,7 +1044,8 @@ int main(int argc, char **argv) {
         } else if (rendered == ps2::Rendered::idle) {
             const double start = emscripten_get_now();
             ps2::wait_render_work(50);
-            g_render_idle.store(g_render_idle.load() + emscripten_get_now() - start);
+            g_render_idle.store(g_render_idle.load(std::memory_order_relaxed) + emscripten_get_now() - start,
+                                std::memory_order_relaxed);
         }
     }
 }

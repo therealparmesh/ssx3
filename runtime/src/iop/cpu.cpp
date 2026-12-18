@@ -65,11 +65,15 @@ void execute(Cpu &c, std::int64_t &budget) {
 #if !defined(__EMSCRIPTEN__) || defined(PS2_DEVELOPER_TOOLS)
     static const bool probing = load_probes();
 #endif
-    std::int64_t rem = budget;
+    const std::int64_t start_budget = budget;
     const bool entry_switch = kernel::switch_pending();
+    std::int64_t rem = entry_switch && start_budget > 1 ? 1 : start_budget;
+    const std::int64_t withheld = start_budget - rem;
     std::uint32_t *const r = c.r;
-    while (rem-- > 0) {
-        const std::uint32_t pc = c.pc;
+    std::uint32_t cur_pc = c.pc, cur_npc = c.npc;
+    while (rem > 0) {
+        --rem;
+        const std::uint32_t pc = cur_pc;
 #if !defined(__EMSCRIPTEN__) || defined(PS2_DEVELOPER_TOOLS)
         if (probing) {
             const std::uint32_t a = pc & (kRamSize - 1);
@@ -79,16 +83,20 @@ void execute(Cpu &c, std::int64_t &budget) {
         const std::uint32_t p = phys(pc);
         std::uint32_t w;
         if (is_ram(p)) [[likely]] {
-            w = ram32(p);
+            std::memcpy(&w, g_ram + (p & (kRamSize - 1)), 4);
         } else {
+            c.pc = cur_pc;
+            c.npc = cur_npc;
             w = kernel::fetch_special(pc);
             if (kernel::switch_pending()) {
-                budget = rem;
+                budget = rem + withheld;
                 return;
             }
+            cur_pc = c.pc;
+            cur_npc = c.npc;
         }
-        c.pc = c.npc;
-        c.npc += 4;
+        cur_pc = cur_npc;
+        cur_npc += 4;
         const std::uint32_t rs = (w >> 21) & 31u, rt = (w >> 16) & 31u, rd = (w >> 11) & 31u, sa = (w >> 6) & 31u;
         switch (w >> 26) {
         case 0x00:
@@ -99,20 +107,24 @@ void execute(Cpu &c, std::int64_t &budget) {
             case 0x04: r[rd] = r[rt] << (r[rs] & 31u); break;
             case 0x06: r[rd] = r[rt] >> (r[rs] & 31u); break;
             case 0x07: r[rd] = static_cast<std::uint32_t>(static_cast<std::int32_t>(r[rt]) >> (r[rs] & 31u)); break;
-            case 0x08: c.npc = r[rs]; break;
+            case 0x08: cur_npc = r[rs]; break;
             case 0x09: {
                 const std::uint32_t t = r[rs];
                 r[rd] = pc + 8;
-                c.npc = t;
+                cur_npc = t;
                 break;
             }
             case 0x0C:
+                c.pc = cur_pc;
+                c.npc = cur_npc;
                 kernel::syscall(c, pc);
                 r[0] = 0;
                 if (kernel::switch_pending()) {
-                    budget = rem;
+                    budget = rem + withheld;
                     return;
                 }
+                cur_pc = c.pc;
+                cur_npc = c.npc;
                 continue;
             case 0x0D: std::fprintf(stderr, "[iop] break at 0x%08X\n", pc); break;
             case 0x0F: break;
@@ -166,8 +178,10 @@ void execute(Cpu &c, std::int64_t &budget) {
             case 0x2A: r[rd] = static_cast<std::int32_t>(r[rs]) < static_cast<std::int32_t>(r[rt]); break;
             case 0x2B: r[rd] = r[rs] < r[rt]; break;
             default:
+                c.pc = cur_pc;
+                c.npc = cur_npc;
                 bad(c, pc, w);
-                budget = rem;
+                budget = rem + withheld;
                 return;
             }
             break;
@@ -175,25 +189,25 @@ void execute(Cpu &c, std::int64_t &budget) {
             const bool link = (rt & 0x1Eu) == 0x10u;
             const bool taken = (rt & 1u) ? static_cast<std::int32_t>(r[rs]) >= 0 : static_cast<std::int32_t>(r[rs]) < 0;
             if (link) r[31] = pc + 8;
-            if (taken) c.npc = pc + 4 + (static_cast<std::uint32_t>(simm(w)) << 2);
+            if (taken) cur_npc = pc + 4 + (static_cast<std::uint32_t>(simm(w)) << 2);
             break;
         }
-        case 0x02: c.npc = (pc & 0xF0000000u) | ((w & 0x03FFFFFFu) << 2); break;
+        case 0x02: cur_npc = (pc & 0xF0000000u) | ((w & 0x03FFFFFFu) << 2); break;
         case 0x03:
             r[31] = pc + 8;
-            c.npc = (pc & 0xF0000000u) | ((w & 0x03FFFFFFu) << 2);
+            cur_npc = (pc & 0xF0000000u) | ((w & 0x03FFFFFFu) << 2);
             break;
         case 0x04:
-            if (r[rs] == r[rt]) c.npc = pc + 4 + (static_cast<std::uint32_t>(simm(w)) << 2);
+            if (r[rs] == r[rt]) cur_npc = pc + 4 + (static_cast<std::uint32_t>(simm(w)) << 2);
             break;
         case 0x05:
-            if (r[rs] != r[rt]) c.npc = pc + 4 + (static_cast<std::uint32_t>(simm(w)) << 2);
+            if (r[rs] != r[rt]) cur_npc = pc + 4 + (static_cast<std::uint32_t>(simm(w)) << 2);
             break;
         case 0x06:
-            if (static_cast<std::int32_t>(r[rs]) <= 0) c.npc = pc + 4 + (static_cast<std::uint32_t>(simm(w)) << 2);
+            if (static_cast<std::int32_t>(r[rs]) <= 0) cur_npc = pc + 4 + (static_cast<std::uint32_t>(simm(w)) << 2);
             break;
         case 0x07:
-            if (static_cast<std::int32_t>(r[rs]) > 0) c.npc = pc + 4 + (static_cast<std::uint32_t>(simm(w)) << 2);
+            if (static_cast<std::int32_t>(r[rs]) > 0) cur_npc = pc + 4 + (static_cast<std::uint32_t>(simm(w)) << 2);
             break;
         case 0x08:
         case 0x09: r[rt] = r[rs] + static_cast<std::uint32_t>(simm(w)); break;
@@ -267,19 +281,24 @@ void execute(Cpu &c, std::int64_t &budget) {
             call_hle(c, w & 0x03FFFFFFu);
             r[0] = 0;
             if (kernel::switch_pending()) {
-                budget = rem;
+                budget = rem + withheld;
                 return;
             }
+            cur_pc = c.pc;
+            cur_npc = c.npc;
             continue;
         default:
+            c.pc = cur_pc;
+            c.npc = cur_npc;
             bad(c, pc, w);
-            budget = rem;
+            budget = rem + withheld;
             return;
         }
         r[0] = 0;
-        if (entry_switch) [[unlikely]] break;
     }
-    budget = rem;
+    c.pc = cur_pc;
+    c.npc = cur_npc;
+    budget = rem + withheld;
 }
 
 } // namespace ps2::iop

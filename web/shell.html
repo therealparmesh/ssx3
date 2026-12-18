@@ -1493,18 +1493,21 @@ class Output extends AudioWorkletProcessor {
     // notify requires a signed view. The wake counter follows the PCM.
     this.pacing = new Int32Array(buffer, base, this.capacity + 5);
     this.activated = false;
+    this.read = Atomics.load(this.ring, 1);
     this.left = 0;
     this.right = 0;
   }
   process(inputs, outputs) {
     const left = outputs[0][0], right = outputs[0][1];
+    const len = left.length;
+    const inv = 1 / 32768;
     let write = Atomics.load(this.ring, 0);
     const mask = this.capacity - 1;
-    let read = Atomics.load(this.ring, 1);
+    let read = this.read;
     const before = read;
     const samples = this.samples;
     let lastLeft = this.left, lastRight = this.right;
-    for (let i = 0; i < left.length;) {
+    for (let i = 0; i < len;) {
       // Consume a contiguous run from the published part of the ring.
       // Reload at exhaustion so a mid-quantum refill is audible immediately.
       if (read === write) write = Atomics.load(this.ring, 0);
@@ -1517,17 +1520,29 @@ class Output extends AudioWorkletProcessor {
         continue;
       }
       const start = read & mask;
-      const count = Math.min((write - read) >>> 0, this.capacity - start, left.length - i);
+      const count = Math.min((write - read) >>> 0, this.capacity - start, len - i);
       const end = i + count;
-      const inv = 1 / 32768;
-      for (let at = start * 2; i < end; ++i) {
-        lastLeft = samples[at++] * inv;
-        lastRight = samples[at++] * inv;
-        left[i] = lastLeft;
-        right[i] = lastRight;
+      let at = start * 2;
+      const end4 = end - 3;
+      for (; i < end4; i += 4, at += 8) {
+        left[i] = samples[at] * inv;
+        right[i] = samples[at + 1] * inv;
+        left[i + 1] = samples[at + 2] * inv;
+        right[i + 1] = samples[at + 3] * inv;
+        left[i + 2] = samples[at + 4] * inv;
+        right[i + 2] = samples[at + 5] * inv;
+        left[i + 3] = samples[at + 6] * inv;
+        right[i + 3] = samples[at + 7] * inv;
       }
+      for (; i < end; ++i, at += 2) {
+        left[i] = samples[at] * inv;
+        right[i] = samples[at + 1] * inv;
+      }
+      lastLeft = samples[at - 2] * inv;
+      lastRight = samples[at - 1] * inv;
       read = (read + count) >>> 0;
     }
+    this.read = read;
     this.left = lastLeft;
     this.right = lastRight;
     Atomics.store(this.ring, 1, read);
@@ -1803,6 +1818,15 @@ function showControllerStatus(pads, unavailable = false) {
 // first. Keep a standalone virtual controller usable.
 const steamMirror = /^28de-11ff-|Vendor: 28de Product: 11ff/i;
 const wirelessXbox = /Xbox Wireless Controller/i;
+const padKindCache = new Map();
+function padKind(id) {
+  let kind = padKindCache.get(id);
+  if (kind === undefined) {
+    kind = steamMirror.test(id) ? 1 : wirelessXbox.test(id) ? 2 : 0;
+    if (padKindCache.size < 16) padKindCache.set(id, kind);
+  }
+  return kind;
+}
 const directPads = [];
 function connectedPads() {
   const pads = navigator.getGamepads ? navigator.getGamepads() : noGamepads;
@@ -1810,14 +1834,15 @@ function connectedPads() {
   for (let i = 0; i < pads.length; ++i) {
     const pad = pads[i];
     if (!pad?.connected) continue;
-    if (steamMirror.test(pad.id)) mirror = true;
-    else if (wirelessXbox.test(pad.id)) xbox = true;
+    const kind = padKind(pad.id);
+    if (kind === 1) mirror = true;
+    else if (kind === 2) xbox = true;
   }
   directPads.length = 0;
   if (!mirror || !xbox) return pads;
   for (let i = 0; i < pads.length; ++i) {
     const pad = pads[i];
-    if (pad?.connected && !steamMirror.test(pad.id)) directPads.push(pad);
+    if (pad?.connected && padKind(pad.id) !== 1) directPads.push(pad);
   }
   return directPads;
 }
@@ -1888,11 +1913,11 @@ function pollInput() {
 }
 
 // some browsers cannot show a canvas drawn by another GPU (hybrid laptops on Linux), so each adapter draws a few test frames first
-async function canPresent(power) {
+async function canPresent(power, existingAdapter = null) {
   let device, probe, bitmap, finishFrame, timeout;
   let retired = false, failed = false;
   const check = async () => {
-    const adapter = await navigator.gpu.requestAdapter({ powerPreference: power });
+    const adapter = existingAdapter || await navigator.gpu.requestAdapter({ powerPreference: power });
     if (retired || !adapter) return null;
     const candidate = await adapter.requestDevice();
     // A timed-out request can still allocate a device later. Release it before
@@ -1915,6 +1940,9 @@ async function canPresent(power) {
     document.body.appendChild(probe);
     const context = probe.getContext('webgpu');
     context.configure({ device, format: navigator.gpu.getPreferredCanvasFormat(), alphaMode: 'opaque' });
+    const copy = document.createElement('canvas');
+    copy.width = copy.height = 1;
+    const ctx = copy.getContext('2d', { willReadFrequently: true });
     for (let i = 0; i < 3 && !failed && !retired; ++i) {
       const encoder = device.createCommandEncoder();
       encoder.beginRenderPass({ colorAttachments: [{ view: context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: [1, 0.25, 0, 1] }] }).end();
@@ -1931,27 +1959,26 @@ async function canPresent(power) {
       if (retired) return null;
       // A successful submission can still produce a blank canvas on some
       // browser/GPU combinations. Check visible pixels before choosing it.
-      const copy = document.createElement('canvas');
-      copy.width = copy.height = 1;
-      const ctx = copy.getContext('2d', { willReadFrequently: true });
       ctx.drawImage(bitmap, 0, 0, 1, 1);
       const pixel = ctx.getImageData(0, 0, 1, 1).data;
       bitmap.close();
       bitmap = null;
       if (pixel[0] < 200 || pixel[1] < 30 || pixel[3] < 200) failed = true;
-      // Hidden tabs can stop animation callbacks while downloads and GPU work
-      // continue. Startup must not depend on receiving a painted frame.
-      await new Promise((resolve) => {
-        let refresh, timer;
-        finishFrame = () => {
-          cancelAnimationFrame(refresh);
-          clearTimeout(timer);
-          finishFrame = null;
-          resolve();
-        };
-        refresh = requestAnimationFrame(finishFrame);
-        timer = setTimeout(finishFrame, 100);
-      });
+      if (i < 2 && !failed && !retired) {
+        // Hidden tabs can stop animation callbacks while downloads and GPU work
+        // continue. Startup must not depend on receiving a painted frame.
+        await new Promise((resolve) => {
+          let refresh, timer;
+          finishFrame = () => {
+            cancelAnimationFrame(refresh);
+            clearTimeout(timer);
+            finishFrame = null;
+            resolve();
+          };
+          refresh = requestAnimationFrame(finishFrame);
+          timer = setTimeout(finishFrame, 100);
+        });
+      }
     }
     const name = [adapter.info.vendor, adapter.info.architecture].filter(Boolean).join(' ') || power;
     return failed || retired ? null : name;
@@ -1992,7 +2019,7 @@ async function chooseGpu() {
   };
   const forced = params.get('gpu');
   if (forced !== 'low') {
-    const name = await canPresent('high-performance');
+    const name = await canPresent('high-performance', adapter);
     if (name) return useSurface(name);
   }
   const name = await canPresent('low-power');

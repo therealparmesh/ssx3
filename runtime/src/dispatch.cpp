@@ -61,6 +61,16 @@ struct StaticCacheEntry {
 };
 constexpr std::uint32_t kStaticCacheMask = 4095u;
 StaticCacheEntry g_static_cache[kStaticCacheMask + 1];
+struct ModuleCacheEntry {
+    std::uint32_t pc = ~0u;
+    UnitFn function = nullptr;
+    std::uint32_t base = 0;
+    const ModuleInfo *module = nullptr;
+    std::uint16_t entry = 0;
+    std::uint16_t spot = 0;
+};
+constexpr std::uint32_t kModuleCacheMask = 1023u;
+ModuleCacheEntry g_module_cache[kModuleCacheMask + 1];
 std::vector<UnitIndex> g_module_indices;
 std::set<std::uint32_t> g_misses;
 std::set<std::string> g_module_misses;
@@ -70,6 +80,7 @@ constexpr std::uint32_t kModuleMagic = 0x32524E53u;
 struct Instance {
     std::uint32_t base;
     const ModuleInfo *module;
+    mutable std::uint32_t spot = 0;
 };
 
 const ModuleInfo *g_modules = nullptr;
@@ -77,38 +88,48 @@ std::uint32_t g_module_count = 0;
 std::uint32_t g_module_span = 0;
 std::vector<Instance> g_instances;
 
+inline std::uint32_t read_code32(std::uint32_t a) {
+    if (a <= kRamSize - 4) [[likely]]
+        return load<std::uint32_t>(g_ram + a);
+    return ld32(a);
+}
+
 bool loaded_at(const ModuleInfo &m, std::uint32_t base) {
     if (m.fixed_base) {
         if (base != m.fixed_base) return false;
-    } else if (ld32(base + 0x2Cu) != m.size) {
+    } else if (read_code32(base + 0x2Cu) != m.size) {
         return false;
     }
     for (std::uint32_t k = 0; k < m.check_count; ++k)
-        if (ld32(base + m.checks[2 * k]) != m.checks[2 * k + 1]) return false;
+        if (read_code32(base + m.checks[2 * k]) != m.checks[2 * k + 1]) return false;
     return true;
 }
 
 // The word a call checks turns with each call, so every translated code word
 // is proven again within check_count calls: one word per call keeps calls
 // cheap while even a one word change of the image is caught in time.
-std::uint32_t g_spot_cursor = 0;
-
-const Instance *in_place(const Instance &i) {
+template <typename Cursor> bool in_place(std::uint32_t base, const ModuleInfo &m, Cursor &cursor) {
+#if defined(__EMSCRIPTEN__) && !defined(PS2_DEVELOPER_TOOLS)
+    constexpr bool full = false;
+#else
     static const bool full = std::getenv("PS2_WINDOW_FULL") != nullptr;
-    if (full) return loaded_at(*i.module, i.base) ? &i : nullptr;
-    if (!i.module->fixed_base && (ld32(i.base) != kModuleMagic || ld32(i.base + 0x2Cu) != i.module->size)) return nullptr;
-    if (!i.module->check_count) return &i;
-    const std::uint32_t c = g_spot_cursor++ % i.module->check_count;
-    return ld32(i.base + i.module->checks[2 * c]) == i.module->checks[2 * c + 1] ? &i : nullptr;
+#endif
+    if (full) return loaded_at(m, base);
+    if (!m.fixed_base && (read_code32(base) != kModuleMagic || read_code32(base + 0x2Cu) != m.size)) return false;
+    if (!m.check_count) return true;
+    std::uint32_t c = cursor;
+    if (c >= m.check_count) c = 0;
+    cursor = static_cast<Cursor>(c + 1 < m.check_count ? c + 1 : 0);
+    return read_code32(base + m.checks[2 * c]) == m.checks[2 * c + 1];
 }
 
-Instance make_instance(std::uint32_t base, const ModuleInfo *m) { return {base, m}; }
+Instance make_instance(std::uint32_t base, const ModuleInfo *m) { return {base, m, 0}; }
 
 const Instance *instance_for(std::uint32_t pc) {
     for (std::size_t k = 0; k < g_instances.size(); ++k) {
         const Instance &i = g_instances[k];
         if (pc - i.base >= i.module->size) continue;
-        if (in_place(i)) return &i;
+        if (in_place(i.base, *i.module, i.spot)) return &i;
         g_instances.erase(g_instances.begin() + static_cast<std::ptrdiff_t>(k));
         break;
     }
@@ -123,7 +144,7 @@ const Instance *instance_for(std::uint32_t pc) {
         }
     }
     for (std::uint32_t at = pc & ~15u; pc - at < g_module_span; at -= 16) {
-        if (ld32(at) == kModuleMagic) {
+        if (read_code32(at) == kModuleMagic) {
             for (std::uint32_t k = 0; k < g_module_count; ++k)
                 if (pc - at < g_modules[k].size && loaded_at(g_modules[k], at)) {
                     g_instances.push_back(make_instance(at, &g_modules[k]));
@@ -147,12 +168,18 @@ const UnitInfo *module_unit(const ModuleInfo &m, std::uint32_t offset) {
 struct Target {
     UnitFn function = nullptr;
     std::uint16_t entry = 0;
-    const Instance *module = nullptr;
+    bool has_module = false;
+    std::uint32_t base = 0;
 };
 
 Target resolve(std::uint32_t pc) {
     StaticCacheEntry &slot = g_static_cache[(pc >> 2) & kStaticCacheMask];
     if (slot.pc == pc) return {slot.function, slot.entry};
+    ModuleCacheEntry &mslot = g_module_cache[(pc >> 2) & kModuleCacheMask];
+    if (mslot.pc == pc) {
+        if (in_place(mslot.base, *mslot.module, mslot.spot)) return {mslot.function, mslot.entry, true, mslot.base};
+        mslot.pc = ~0u;
+    }
     if (const auto *unit = g_units.find(pc)) {
         const auto entry = unit->entries[(pc - unit->base) >> 2];
         if (entry) {
@@ -164,7 +191,10 @@ Target resolve(std::uint32_t pc) {
         const auto offset = pc - instance->base;
         if (const auto *unit = module_unit(*instance->module, offset)) {
             const auto entry = unit->entries[(offset - unit->base) >> 2];
-            if (entry) return {unit->function, entry, instance};
+            if (entry) {
+                mslot = {pc, unit->function, instance->base, instance->module, entry, 0};
+                return {unit->function, entry, true, instance->base};
+            }
         }
     }
     return {};
@@ -187,12 +217,14 @@ void record_miss(std::uint32_t pc) {
 void register_units(const UnitInfo *units, std::uint32_t count) {
     g_units.reset(units, count);
     for (auto &slot : g_static_cache) slot = {};
+    for (auto &slot : g_module_cache) slot = {};
 }
 
 void register_modules(const ModuleInfo *modules, std::uint32_t count) {
     g_modules = modules;
     g_module_count = count;
     g_instances.clear();
+    for (auto &slot : g_module_cache) slot = {};
     g_module_indices.clear();
     g_module_indices.resize(count);
     g_module_span = 0;
@@ -221,7 +253,7 @@ void dispatch(Cpu &c, std::uint32_t, std::uint32_t depth) {
         c.pc = pc | kUnwind;
         return;
     }
-    if (target.module) c.base = target.module->base;
+    if (target.has_module) c.base = target.base;
     // Generated tail jumps can re-enter dispatch indefinitely. Require the
     // same stack guarantee here. Asyncify uses the outer trampoline instead.
 #if defined(__clang__) && (!defined(__wasm__) || defined(__wasm_tail_call__))

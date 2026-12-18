@@ -2328,16 +2328,16 @@ void draw(const State &st, const Vertex *v, int count) {
     b.zte = b.zte || zte;
     b.zwrite = b.zwrite || (zte && !(flags & 32u));
     const std::size_t setups = b.setups.size() / kSetupWords;
+    const bool same_setup = setups && b.setup_version == cache.version;
     std::uint32_t setup_index;
-    if (setups &&
-        (b.setup_version == cache.version || std::memcmp(b.setups.data() + (setups - 1) * kSetupWords, setup, kSetupWords * 4) == 0)) {
+    if (same_setup || (setups && std::memcmp(b.setups.data() + (setups - 1) * kSetupWords, setup, kSetupWords * 4) == 0)) {
         setup_index = static_cast<std::uint32_t>(setups - 1);
     } else {
         setup_index = static_cast<std::uint32_t>(setups);
         b.setups.insert(b.setups.end(), setup, setup + kSetupWords);
     }
     b.setup_version = cache.version;
-    if (flags & 2u) {
+    if ((flags & 2u) && !same_setup) {
         if (g_batch_reads.empty() || g_batch_reads.back().lo != tex.lo || g_batch_reads.back().hi != tex.hi) {
             bool known = false;
             for (const Range &t : g_batch_reads)

@@ -936,9 +936,20 @@ fn plot(s: Setup, y: i32, k: u32, at: Attr, fl: Loc, zl: Loc, z_tested: bool) {
 
 const PRIM_WORDS: u32 = 13u;
 const SETUP_WORDS: u32 = 25u;
+const WG_CHUNK: u32 = 32u;
+
+var<workgroup> wg_tile_xy: vec2u;
+var<workgroup> wg_first: u32;
+var<workgroup> wg_count: u32;
+var<workgroup> wg_prim: array<u32, 512u>;
+var<workgroup> wg_vxy: array<vec2f, 96u>;
 
 fn fat(i: u32) -> f32 {
     return bitcast<f32>(data[i]);
+}
+
+fn wfat(i: u32) -> f32 {
+    return bitcast<f32>(wg_prim[i]);
 }
 
 fn vertex_attr(vertex: u32) -> vec4<f32> {
@@ -962,8 +973,8 @@ fn vertex_tex(vertex: u32, fog: u32, format: u32) -> vec4<f32> {
     return vec4f(fat(vertex + 1u), fat(vertex + 2u), fat(vertex + 3u), f32(fog & 255u));
 }
 
-fn z_at(p: u32, d: f32) -> u32 {
-    let z0 = data[p + 1u];
+fn z_at(sp: u32, d: f32) -> u32 {
+    let z0 = wg_prim[sp + 1u];
     let step = floor(d);
     if (step >= 0.0) {
         return z0 + u32(min(step, f32(0xFFFFFFFFu - z0)));
@@ -975,20 +986,21 @@ fn edge_in(w: f32, inclusive: u32) -> bool {
     return select(w > 0.0, w >= 0.0, inclusive != 0u);
 }
 
-fn triangle_weights(p: u32, x: i32, y: i32, k: u32, px: f32, py: f32) -> vec3f {
+fn triangle_weights(sp: u32, slot: u32, sx: u32, sy: u32, px: f32, py: f32) -> vec3f {
     // All 16-bit components and their differences are exact in f32.
-    let xy = vec3u(data[p + 4u], data[p + 5u], data[p + 6u]);
-    let origin = data[p + 7u];
-    let vx = (vec3f(xy & vec3u(65535u)) - vec3f(f32(origin & 65535u))) * 0.0625;
-    let vy = (vec3f(xy >> vec3u(16u)) - vec3f(f32(origin >> 16u))) * 0.0625;
+    let v0 = wg_vxy[slot * 3u];
+    let v1 = wg_vxy[slot * 3u + 1u];
+    let v2 = wg_vxy[slot * 3u + 2u];
+    let vx = vec3f(v0.x, v1.x, v2.x);
+    let vy = vec3f(v0.y, v1.y, v2.y);
     var dx = vx - vec3<f32>(px);
     var dy = vy - vec3<f32>(py);
-    var inv = fat(p + 10u);
+    var inv = wfat(sp + 10u);
     if (SCALE == 3u) {
         // Thirds cannot be represented exactly. Evaluate the edges on
         // the integer sample grid so a shared diagonal retains its tie.
-        dx = vx * 3.0 - vec3<f32>(f32(x * 3 + i32(k % 3u)));
-        dy = vy * 3.0 - vec3<f32>(f32(y * 3 + i32(k / 3u)));
+        dx = vx - vec3<f32>(f32(sx));
+        dy = vy - vec3<f32>(f32(sy));
         inv /= 9.0;
     }
     let w0 = (dx.y * dy.z - dx.z * dy.y) * inv;
@@ -997,7 +1009,7 @@ fn triangle_weights(p: u32, x: i32, y: i32, k: u32, px: f32, py: f32) -> vec3f {
     return vec3f(w0, w1, c2);
 }
 
-fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32, kind: u32, weights: vec3f, fl: Loc, zl: Loc,
+fn shade_at(sp: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32, kind: u32, weights: vec3f, fl: Loc, zl: Loc,
             vertices: vec3u, fog: u32, pz: u32, z_tested: bool) {
     let format = select(0u, select(2u, 1u, has(s, F_FST)), has(s, F_TME));
     var at: Attr;
@@ -1022,10 +1034,10 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32, kind: u3
             at = Attr(c.x, c.y, c.z, c.w, t.x, t.y, t.z, t.w, pz);
         }
         case 1u {
-            let x0 = fat(p + 4u);
-            let y0 = fat(p + 5u);
-            let dx = fat(p + 6u);
-            let dy = fat(p + 7u);
+            let x0 = wfat(sp + 4u);
+            let y0 = wfat(sp + 5u);
+            let dx = wfat(sp + 6u);
+            let dy = wfat(sp + 7u);
             if (SCALE > 1u) {
                 let cx = f32(x);
                 let cy = f32(y);
@@ -1078,11 +1090,11 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32, kind: u3
             }
         }
         case 2u {
-            let x0 = fat(p + 4u);
-            let y0 = fat(p + 5u);
-            let x1 = fat(p + 6u);
-            let y1 = fat(p + 7u);
-            let steps = i32(data[p + 9u]);
+            let x0 = wfat(sp + 4u);
+            let y0 = wfat(sp + 5u);
+            let x1 = wfat(sp + 6u);
+            let y1 = wfat(sp + 7u);
+            let steps = i32(wg_prim[sp + 9u]);
             let count = max(steps, 1);
             var guess = 0;
             if (abs(x1 - x0) >= abs(y1 - y0)) {
@@ -1116,15 +1128,15 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32, kind: u3
             let b = vertex_attr(vertices.y);
             let c = constant_color(a, b, b, a * (1.0 - t) + b * t);
             let tex = vertex_tex(vertices.x, fog, format) * (1.0 - t) + vertex_tex(vertices.y, fog >> 8u, format) * t;
-            at = Attr(c.x, c.y, c.z, c.w, tex.x, tex.y, tex.z, tex.w, z_at(p, fat(p + 8u) * t));
+            at = Attr(c.x, c.y, c.z, c.w, tex.x, tex.y, tex.z, tex.w, z_at(sp, wfat(sp + 8u) * t));
         }
         default {
-            if (x != i32(data[p + 4u]) || y != i32(data[p + 5u])) {
+            if (x != i32(wg_prim[sp + 4u]) || y != i32(wg_prim[sp + 5u])) {
                 return;
             }
             let c = vertex_attr(vertices.x);
             let t = vertex_tex(vertices.x, fog, format);
-            at = Attr(c.x, c.y, c.z, c.w, t.x, t.y, t.z, t.w, data[p + 1u]);
+            at = Attr(c.x, c.y, c.z, c.w, t.x, t.y, t.z, t.w, wg_prim[sp + 1u]);
         }
     }
     plot(s, y, k, at, fl, zl, z_tested);
@@ -1184,27 +1196,31 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
     if (!direct && index >= prm(3u)) {
         return;
     }
-    var first: u32;
-    var end: u32;
-    var tile_xy: vec2u;
-    if (direct) {
-        tile_xy = wid.xy + vec2u(prm(0u) & 0xFFFFu, prm(0u) >> 16u);
-        first = 0u;
-        // Direct grids carry the primitive count instead of a list offset.
-        end = prm(4u);
-    } else if (SCALE == 1u && grid_mode == 1u) {
-        let tile = prm(0u) + index;
-        let header = data[tile];
-        tile_xy = vec2u(header & 127u, (header >> 7u) & 127u);
-        first = header >> 14u;
-        end = data[tile + 1u] >> 14u;
-    } else {
-        let tile = prm(0u) + index * 2u;
-        let origin = data[tile];
-        tile_xy = vec2u(origin & 0xFFFFu, origin >> 16u);
-        first = data[tile + 1u];
-        end = data[tile + 3u];
+    if (lid.x == 0u && lid.y == 0u) {
+        if (direct) {
+            wg_tile_xy = wid.xy + vec2u(prm(0u) & 0xFFFFu, prm(0u) >> 16u);
+            wg_first = 0u;
+            // Direct grids carry the primitive count instead of a list offset.
+            wg_count = prm(4u);
+        } else if (SCALE == 1u && grid_mode == 1u) {
+            let tile = prm(0u) + index;
+            let header = data[tile];
+            wg_tile_xy = vec2u(header & 127u, (header >> 7u) & 127u);
+            let f = header >> 14u;
+            wg_first = f;
+            wg_count = (data[tile + 1u] >> 14u) - f;
+        } else {
+            let tile = prm(0u) + index * 2u;
+            let origin = data[tile];
+            wg_tile_xy = vec2u(origin & 0xFFFFu, origin >> 16u);
+            let f = data[tile + 1u];
+            wg_first = f;
+            wg_count = data[tile + 3u] - f;
+        }
     }
+    let count = workgroupUniformLoad(&wg_count);
+    let tile_xy = wg_tile_xy;
+    let first = wg_first;
     let sx = tile_xy.x * 16u + lid.x;
     let sy = tile_xy.y * 16u + lid.y;
     let ux = sx / SCALE;
@@ -1216,7 +1232,6 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
     let k = ry * SCALE + rx;
     let px = f32(x) + f32(rx) / f32(SCALE);
     let py = f32(y) + f32(ry) / f32(SCALE);
-    let count = end - first;
     let lists = prm(4u);
     let prims = prm(1u);
     let setups = prm(2u);
@@ -1244,67 +1259,97 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
     fb_dirty = false;
     z_loaded = false;
     z_dirty = false;
-    for (var i = 0u; i < count; i = i + 1u) {
-        let h = first + i;
-        var p = prims;
-        if (direct) {
-            p += h * PRIM_WORDS;
-        } else {
-            p += ((data[lists + (h >> 1u)] >> ((h & 1u) * 16u)) & 0xFFFFu) * PRIM_WORDS;
-        }
-        let lo = data[p + 2u];
-        let hi = data[p + 3u];
-        if ((((xy - lo) | (hi - xy)) & 0x80008000u) != 0u) {
-            continue;
-        }
-        // Reject pixels outside the triangle before decoding its setup.
-        // Keep the setup local so it need not survive the loop back edge.
-        let flags = data[p + 11u];
-        let kind = (flags >> 24u) & 3u;
-        var weights: vec3f;
-        if (kind == 0u) {
-            weights = triangle_weights(p, x, y, k, px, py);
-            let inclusive = flags >> 26u;
-            if (!edge_in(weights.x, inclusive & 1u) |
-                !edge_in(weights.y, inclusive & 2u) |
-                !edge_in(weights.z, inclusive & 4u)) {
-                continue;
+    for (var base = 0u; base < count; base = base + WG_CHUNK) {
+        let chunk_n = min(WG_CHUNK, count - base);
+        for (var s = lid.y; s < chunk_n; s = s + 16u) {
+            let h = first + base + s;
+            var p = prims;
+            if (direct) {
+                p += h * PRIM_WORDS;
+            } else {
+                p += ((data[lists + (h >> 1u)] >> ((h & 1u) * 16u)) & 0xFFFFu) * PRIM_WORDS;
             }
-        }
-        let packed = data[p];
-        let setup_at = setups + (packed & 65535u) * SETUP_WORDS;
-        let s_flags = data[setup_at];
-        let s_modes = data[setup_at + 7u];
-        let scanmsk = (s_modes >> 28u) & 3u;
-        if ((scanmsk == 2u && (y & 1) == 0) || (scanmsk == 3u && (y & 1) != 0)) {
-            continue;
-        }
-        var pz = 0u;
-        let z_tested = kind != 2u;
-        if ((s_flags & F_ZTE) != 0u && z_tested) {
-            let ztst = (s_modes >> 8u) & 3u;
-            if (ztst == 0u) {
-                continue;
-            }
-            if (ztst != 1u || (s_flags & F_ZMSK) == 0u) {
-                if (kind == 0u) {
-                    let w2 = 1.0 - weights.x - weights.y;
-                    pz = min(z_at(p, fat(p + 8u) * weights.y + fat(p + 9u) * w2), batch_zmax);
-                } else {
-                    pz = min(data[p + 1u], batch_zmax);
+            let dst = s * 16u;
+            if (lid.x < PRIM_WORDS) {
+                let w = data[p + lid.x];
+                wg_prim[dst + lid.x] = w;
+                if (lid.x >= 4u && lid.x <= 6u) {
+                    let origin = data[p + 7u];
+                    let vx = (f32(w & 65535u) - f32(origin & 65535u)) * 0.0625;
+                    let vy = (f32(w >> 16u) - f32(origin >> 16u)) * 0.0625;
+                    if (SCALE == 3u) {
+                        wg_vxy[s * 3u + (lid.x - 4u)] = vec2f(vx * 3.0, vy * 3.0);
+                    } else {
+                        wg_vxy[s * 3u + (lid.x - 4u)] = vec2f(vx, vy);
+                    }
                 }
-                if (ztst != 1u) {
-                    let old_z = load_z_cached(zl, k) & batch_zmax;
-                    if ((ztst == 2u && pz < old_z) || (ztst == 3u && pz <= old_z)) {
-                        continue;
+            } else if (lid.x == 13u) {
+                let setup_at = setups + (data[p] & 65535u) * SETUP_WORDS;
+                wg_prim[dst + 13u] = data[setup_at];
+            } else if (lid.x == 14u) {
+                let setup_at = setups + (data[p] & 65535u) * SETUP_WORDS;
+                wg_prim[dst + 14u] = data[setup_at + 7u];
+            }
+        }
+        workgroupBarrier();
+        for (var j = 0u; j < chunk_n; j = j + 1u) {
+            let sp = j * 16u;
+            let lo = wg_prim[sp + 2u];
+            let hi = wg_prim[sp + 3u];
+            if ((((xy - lo) | (hi - xy)) & 0x80008000u) != 0u) {
+                continue;
+            }
+            // Reject pixels outside the triangle before decoding its setup.
+            // Keep the setup local so it need not survive the loop back edge.
+            let flags = wg_prim[sp + 11u];
+            let kind = (flags >> 24u) & 3u;
+            var weights: vec3f;
+            if (kind == 0u) {
+                weights = triangle_weights(sp, j, sx, sy, px, py);
+                let inclusive = flags >> 26u;
+                if (!edge_in(weights.x, inclusive & 1u) |
+                    !edge_in(weights.y, inclusive & 2u) |
+                    !edge_in(weights.z, inclusive & 4u)) {
+                    continue;
+                }
+            }
+            let packed = wg_prim[sp];
+            let s_flags = wg_prim[sp + 13u];
+            let s_modes = wg_prim[sp + 14u];
+            let scanmsk = (s_modes >> 28u) & 3u;
+            if ((scanmsk == 2u && (y & 1) == 0) || (scanmsk == 3u && (y & 1) != 0)) {
+                continue;
+            }
+            var pz = 0u;
+            let z_tested = kind != 2u;
+            if ((s_flags & F_ZTE) != 0u && z_tested) {
+                let ztst = (s_modes >> 8u) & 3u;
+                if (ztst == 0u) {
+                    continue;
+                }
+                if (ztst != 1u || (s_flags & F_ZMSK) == 0u) {
+                    if (kind == 0u) {
+                        let w2 = 1.0 - weights.x - weights.y;
+                        pz = min(z_at(sp, wfat(sp + 8u) * weights.y + wfat(sp + 9u) * w2), batch_zmax);
+                    } else {
+                        pz = min(wg_prim[sp + 1u], batch_zmax);
+                    }
+                    if (ztst != 1u) {
+                        let old_z = load_z_cached(zl, k) & batch_zmax;
+                        if ((ztst == 2u && pz < old_z) || (ztst == 3u && pz <= old_z)) {
+                            continue;
+                        }
                     }
                 }
             }
+            let s = load_setup(setups + (packed & 65535u) * SETUP_WORDS);
+            let pair = wg_prim[sp + 12u];
+            let vertices = vec3u(attributes) + vec3u(pair & 65535u, pair >> 16u, packed >> 16u);
+            shade_at(sp, s, x, y, k, px, py, kind, weights, fl, zl, vertices, flags, pz, z_tested);
         }
-        let s = load_setup(setups + (packed & 65535u) * SETUP_WORDS);
-        let pair = data[p + 12u];
-        let vertices = vec3u(attributes) + vec3u(pair & 65535u, pair >> 16u, packed >> 16u);
-        shade_at(p, s, x, y, k, px, py, kind, weights, fl, zl, vertices, flags, pz, z_tested);
+        if (base + WG_CHUNK < count) {
+            workgroupBarrier();
+        }
     }
     if (fb_dirty) {
         atomicStore(&vram[fl_idx], fb_word);

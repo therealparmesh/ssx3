@@ -1,8 +1,9 @@
 addToLibrary({
   $ps2webUploadBuffers: function (device) {
     var records = [],
-      ready = [],
+      buckets = [[], [], [], [], [], []],
       allocated = 0,
+      reclaimable = 0,
       closed = false;
     var budget = 16 * 1024 * 1024,
       maximum = 2 * 1024 * 1024;
@@ -19,7 +20,8 @@ addToLibrary({
     var dispose = function () {
       if (closed) return;
       closed = true;
-      ready.length = 0;
+      for (var c = 0; c < 6; ++c) buckets[c].length = 0;
+      reclaimable = 0;
       for (var record of records) if (record) record.buffer.destroy();
     };
     var fail = function () {
@@ -38,36 +40,35 @@ addToLibrary({
           ++stats.fallback;
           return 0;
         }
-        var best = -1;
-        for (var i = 0; i < ready.length; ++i)
-          if (ready[i].capacity >= total && (best < 0 || ready[i].capacity < ready[best].capacity)) best = i;
-        var record;
-        if (best >= 0) {
-          record = ready[best];
-          ready[best] = ready[ready.length - 1];
-          ready.pop();
-        } else {
-          var capacity = Math.pow(2, Math.ceil(Math.log2(Math.max(65536, total))));
+        var cls = total <= 65536 ? 0 : 16 - Math.clz32(total - 1);
+        var record = null;
+        for (var c = cls; c < 6; ++c) {
+          if (buckets[c].length) {
+            record = buckets[c].pop();
+            reclaimable -= record.capacity;
+            break;
+          }
+        }
+        if (!record) {
+          var capacity = 65536 << cls;
           if (allocated + capacity > budget) {
             // Cold boot can fill the budget with small uploads. Reclaim only
             // completed, mapped buffers so later size classes can still fit.
-            var reclaimable = 0;
-            for (var free of ready) reclaimable += free.capacity;
             if (allocated + capacity - reclaimable > budget) {
               ++stats.fallback;
               return 0;
             }
-            while (allocated + capacity > budget) {
-              var largest = 0;
-              for (i = 1; i < ready.length; ++i) if (ready[i].capacity > ready[largest].capacity) largest = i;
-              var retired = ready[largest];
-              ready[largest] = ready[ready.length - 1];
-              ready.pop();
-              retired.buffer.destroy();
-              records[retired.token - 1] = null;
-              allocated -= retired.capacity;
-              --stats.buffers;
-              ++stats.retired;
+            for (var r = 5; r >= 0 && allocated + capacity > budget; --r) {
+              var list = buckets[r];
+              while (list.length && allocated + capacity > budget) {
+                var retired = list.pop();
+                retired.buffer.destroy();
+                records[retired.token - 1] = null;
+                allocated -= retired.capacity;
+                reclaimable -= retired.capacity;
+                --stats.buffers;
+                ++stats.retired;
+              }
             }
             stats.allocatedBytes = allocated;
           }
@@ -80,11 +81,12 @@ addToLibrary({
               usage: GPUBufferUsage.MAP_WRITE | GPUBufferUsage.COPY_SRC,
               mappedAtCreation: true,
             });
-            record = { buffer: buffer, capacity: capacity, token: slot + 1, onMapped: null };
+            record = { buffer: buffer, capacity: capacity, cls: cls, token: slot + 1, onMapped: null };
             record.onMapped = function () {
               if (closed) return;
               ++stats.maps;
-              ready.push(record);
+              buckets[record.cls].push(record);
+              reclaimable += record.capacity;
             };
           } catch (_) {
             if (buffer) buffer.destroy();

@@ -104,6 +104,20 @@ void unpack_fast(std::uint8_t *mem, std::uint32_t mask, std::uint32_t addr, std:
 #endif
     const auto write = [&](std::uint32_t n, std::uint32_t dest) {
 #ifdef __wasm_simd128__
+        if constexpr (Bits == 32 && Components == 4) {
+            v128_t vec = wasm_v128_load(bytes + static_cast<std::size_t>(n) * 16);
+            if constexpr (Offset) vec = wasm_i32x4_add(vec, vrow);
+            wasm_v128_store(mem + (dest & mask) * 16, vec);
+            return;
+        }
+        if constexpr (Bits == 32 && Components == 3) {
+            const auto *src = bytes + static_cast<std::size_t>(n) * 12;
+            v128_t vec = wasm_v128_load64_zero(src);
+            vec = wasm_v128_load32_lane(src + 8, vec, 2);
+            if constexpr (Offset) vec = wasm_i32x4_add(vec, vrow);
+            wasm_v128_store(mem + (dest & mask) * 16, vec);
+            return;
+        }
         if constexpr (Bits == 16 && Components == 4) {
             v128_t vec = Usn ? wasm_u32x4_load16x4(bytes + static_cast<std::size_t>(n) * 8)
                              : wasm_i32x4_load16x4(bytes + static_cast<std::size_t>(n) * 8);
@@ -175,11 +189,10 @@ void unpack_fast(std::uint8_t *mem, std::uint32_t mask, std::uint32_t addr, std:
     };
     // These streams have constant spacing when each cycle writes one
     // vector or has no gaps. Keep the cycle counter out of the hot loop.
-    if constexpr (Components == 4 && (Bits == 16 || Bits == 5)) {
-        if (wl == 1 || skip == 0) {
-            for (std::uint32_t n = 0; n < num; ++n, addr += skip + 1) write(n, addr);
-            return;
-        }
+    if (wl == 1 || skip == 0) {
+        const std::uint32_t step = skip + 1;
+        for (std::uint32_t n = 0; n < num; ++n, addr += step) write(n, addr);
+        return;
     }
     std::uint32_t cycle = 0;
     for (std::uint32_t n = 0; n < num; ++n) {
@@ -457,14 +470,23 @@ void execute(int unit, std::uint32_t cmd, const std::uint32_t *data) {
         std::uint8_t *code = unit ? g_vu1_code : g_vu0_code;
         const std::uint32_t size = unit ? 16384u : 4096u;
         const std::uint32_t count = num ? num : 256u;
-        bool changed = false;
-        for (std::uint32_t i = 0; i < count; ++i) {
-            std::uint8_t *at = code + ((imm * 8u + i * 8u) & (size - 1));
-            if (std::memcmp(at, data + i * 2, 8) == 0) continue;
-            std::memcpy(at, data + i * 2, 8);
-            changed = true;
+        const std::uint32_t start = (imm * 8u) & (size - 1);
+        const std::uint32_t bytes = count * 8u;
+        if (start + bytes <= size) {
+            if (std::memcmp(code + start, data, bytes) != 0) {
+                std::memcpy(code + start, data, bytes);
+                vu::code_changed(unit);
+            }
+        } else {
+            bool changed = false;
+            for (std::uint32_t i = 0; i < count; ++i) {
+                std::uint8_t *at = code + ((start + i * 8u) & (size - 1));
+                if (std::memcmp(at, data + i * 2, 8) == 0) continue;
+                std::memcpy(at, data + i * 2, 8);
+                changed = true;
+            }
+            if (changed) vu::code_changed(unit);
         }
-        if (changed) vu::code_changed(unit);
         break;
     }
     case 0x50:

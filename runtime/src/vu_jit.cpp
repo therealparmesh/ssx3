@@ -447,7 +447,7 @@ std::vector<int> shadow_reads(std::uint32_t hi) {
 
 struct LowerInfo {
     int writes = -1;
-    bool reads_flags = false, reads_status = false;
+    bool reads_flags = false, reads_status = false, reads_clip = false, writes_q = false;
     bool branch = false, jump = false;
     std::uint32_t target = 0;
     bool supported = true;
@@ -475,11 +475,11 @@ LowerInfo analyze_lower(std::uint32_t w, std::uint32_t pc) {
         case 0x64:
             if (ft) l.writes = static_cast<int>(ft);
             break;
-        case 0x35:
-        case 0x37:
         case 0x38:
         case 0x39:
-        case 0x3A:
+        case 0x3A: l.writes_q = true; break;
+        case 0x35:
+        case 0x37:
         case 0x3B:
         case 0x3C:
         case 0x3E:
@@ -518,11 +518,11 @@ LowerInfo analyze_lower(std::uint32_t w, std::uint32_t pc) {
     case 0x05:
     case 0x08:
     case 0x09:
+    case 0x11: break;
     case 0x10:
-    case 0x11:
     case 0x12:
     case 0x13:
-    case 0x1C: break;
+    case 0x1C: l.reads_clip = true; break;
     case 0x14:
     case 0x15:
     case 0x16:
@@ -573,7 +573,7 @@ class Translator {
     std::set<std::uint32_t> keep_bk_, set_bi_;
     int delay_mode_ = 0;
     unsigned delay_reg_ = 0;
-    bool any_status_ = false, any_flags_ = false;
+    bool any_status_ = false, any_flags_ = false, any_clip_read_ = false, any_q_write_ = false, needs_t_ = false;
 
     std::uint32_t word(std::uint32_t at) const {
         std::uint32_t v;
@@ -852,6 +852,13 @@ class Translator {
     }
 
     void lanes_fill(unsigned dest, unsigned to, std::uint32_t value_local) {
+        if (dest == 0xF) {
+            c_.get(kR);
+            c_.get(value_local);
+            c_.simd(kVSplat);
+            c_.vstore(vf_off(to));
+            return;
+        }
         for (unsigned l = 0; l < 4; ++l) {
             if (!lane(dest, static_cast<int>(l))) continue;
             c_.get(kR);
@@ -1266,10 +1273,16 @@ void Translator::upper_pre(const Up &u, bool flags_live) {
         case Vec: shadow_vec(u.ft); break;
         case Bc:
             if (u.ft) {
-                c_.get(shadow_.at(static_cast<int>(u.ft)));
-                c_.simd(kVExtract);
-                c_.byte(static_cast<std::uint8_t>(u.bc));
-                c_.simd(kVSplat);
+                static constexpr std::uint8_t kBroadcast[4][16] = {
+                    {0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3},
+                    {4, 5, 6, 7, 4, 5, 6, 7, 4, 5, 6, 7, 4, 5, 6, 7},
+                    {8, 9, 10, 11, 8, 9, 10, 11, 8, 9, 10, 11, 8, 9, 10, 11},
+                    {12, 13, 14, 15, 12, 13, 14, 15, 12, 13, 14, 15, 12, 13, 14, 15},
+                };
+                const std::uint32_t local = shadow_.at(static_cast<int>(u.ft));
+                c_.get(local);
+                c_.get(local);
+                c_.shuffle(kBroadcast[u.bc]);
             } else {
                 c_.vsplatc(u.bc == 3 ? kOne : 0u);
             }
@@ -1364,7 +1377,7 @@ void Translator::upper_post(const Up &u, bool flags_live) {
         c_.get(kR);
         c_.get(kUclip);
         c_.store(kOffClip);
-        ring_clip([&] { c_.get(kUclip); }, [&] { c_.get(kT); });
+        if (any_clip_read_) ring_clip([&] { c_.get(kUclip); }, [&] { c_.get(kT); });
         return;
     }
     if (!active(u, flags_live)) return;
@@ -1423,26 +1436,45 @@ bool Translator::lower(std::uint32_t w, std::uint32_t pc) {
         const unsigned fsf = (w >> 21) & 3u, ftf = (w >> 23) & 3u;
         switch (index) {
         case 0x30:
-            if (ft)
-                for (unsigned l = 0; l < 4; ++l) {
-                    if (!lane(dest, static_cast<int>(l))) continue;
+            if (ft) {
+                if (dest == 0xF) {
                     c_.get(kR);
-                    mem_lane(fs, l);
-                    c_.store(vf_off(ft) + l * 4u);
+                    c_.get(kR);
+                    c_.vload(vf_off(fs));
+                    c_.vstore(vf_off(ft));
+                } else {
+                    for (unsigned l = 0; l < 4; ++l) {
+                        if (!lane(dest, static_cast<int>(l))) continue;
+                        c_.get(kR);
+                        mem_lane(fs, l);
+                        c_.store(vf_off(ft) + l * 4u);
+                    }
                 }
+            }
             break;
         case 0x31:
             if (ft) {
                 c_.get(kR);
                 c_.vload(vf_off(fs));
-                c_.set(kV2);
-                for (unsigned l = 0; l < 4; ++l) {
-                    if (!lane(dest, static_cast<int>(l))) continue;
+                if (dest == 0xF) {
+                    static constexpr std::uint8_t kRotate[16] = {4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3};
+                    c_.tee(kV2);
+                    c_.get(kV2);
+                    c_.shuffle(kRotate);
+                    c_.set(kV2);
                     c_.get(kR);
                     c_.get(kV2);
-                    c_.simd(kVExtract);
-                    c_.byte(static_cast<std::uint8_t>((l + 1) & 3u));
-                    c_.store(vf_off(ft) + l * 4u);
+                    c_.vstore(vf_off(ft));
+                } else {
+                    c_.set(kV2);
+                    for (unsigned l = 0; l < 4; ++l) {
+                        if (!lane(dest, static_cast<int>(l))) continue;
+                        c_.get(kR);
+                        c_.get(kV2);
+                        c_.simd(kVExtract);
+                        c_.byte(static_cast<std::uint8_t>((l + 1) & 3u));
+                        c_.store(vf_off(ft) + l * 4u);
+                    }
                 }
             }
             break;
@@ -1552,7 +1584,9 @@ bool Translator::lower(std::uint32_t w, std::uint32_t pc) {
                 q_delay(code_, kMask, pc, 13));
             divide_status(kTmp2);
             break;
-        case 0x3B: flush_q(); break;
+        case 0x3B:
+            if (any_q_write_) flush_q();
+            break;
         case 0x3C: set_vi(it, [&] { mem_lane(fs, fsf); }); break;
         case 0x3D:
             if (ft) {
@@ -1763,12 +1797,13 @@ bool Translator::lower(std::uint32_t w, std::uint32_t pc) {
         c_.get(kR);
         c_.i32c(imm24);
         c_.store(kOffClip);
-        ring_clip([&] { c_.i32c(imm24); },
-                  [&] {
-                      c_.get(kT);
-                      c_.i32c(4);
-                      c_.op(kOpSub);
-                  });
+        if (any_clip_read_)
+            ring_clip([&] { c_.i32c(imm24); },
+                      [&] {
+                          c_.get(kT);
+                          c_.i32c(4);
+                          c_.op(kOpSub);
+                      });
         break;
     case 0x12:
         set_vi(1, [&] {
@@ -1914,11 +1949,13 @@ void Translator::instruction(std::uint32_t pc, std::uint32_t following) {
     const bool flags_live = any_status_ ? true : (any_flags_ && out_live(pc));
     const LowerInfo &li = lowers_[pc];
 
-    c_.get(kT);
-    c_.i32c(1);
-    c_.op(kOpAdd);
-    c_.set(kT);
-    if (reads_q(hi)) {
+    if (needs_t_) {
+        c_.get(kT);
+        c_.i32c(1);
+        c_.op(kOpAdd);
+        c_.set(kT);
+    }
+    if (any_q_write_ && reads_q(hi)) {
         const QRead kind = q_read_kind(code_, kMask, pc);
         if (kind == kQNew)
             flush_q();
@@ -2028,35 +2065,58 @@ void Translator::instruction(std::uint32_t pc, std::uint32_t following) {
 }
 
 void Translator::prologue() {
-    for (const std::uint32_t at : {kOffMacTs, kOffMacTs + 16u, kOffClipTs, kOffClipTs + 16u}) {
+    if (any_flags_) {
+        for (const std::uint32_t at : {kOffMacTs, kOffMacTs + 16u}) {
+            fl();
+            c_.vconst(0, 0, 0, 0);
+            c_.vstore(at);
+        }
+        const std::pair<std::uint32_t, std::uint32_t> rings[2] = {{kOffMac, kOffMacV}, {kOffStatus, kOffStatusV}};
+        for (const auto &[from, to] : rings) {
+            c_.get(kR);
+            c_.load(from);
+            c_.simd(kVSplat);
+            c_.set(kV0);
+            fl();
+            c_.get(kV0);
+            c_.vstore(to);
+            fl();
+            c_.get(kV0);
+            c_.vstore(to + 16u);
+        }
         fl();
-        c_.vconst(0, 0, 0, 0);
-        c_.vstore(at);
+        c_.i32c(0);
+        c_.store(kOffMh);
     }
-    const std::pair<std::uint32_t, std::uint32_t> rings[3] = {{kOffMac, kOffMacV}, {kOffStatus, kOffStatusV}, {kOffClip, kOffClipV}};
-    for (const auto &[from, to] : rings) {
+    if (any_clip_read_) {
+        for (const std::uint32_t at : {kOffClipTs, kOffClipTs + 16u}) {
+            fl();
+            c_.vconst(0, 0, 0, 0);
+            c_.vstore(at);
+        }
         c_.get(kR);
-        c_.load(from);
+        c_.load(kOffClip);
         c_.simd(kVSplat);
         c_.set(kV0);
         fl();
         c_.get(kV0);
-        c_.vstore(to);
+        c_.vstore(kOffClipV);
         fl();
         c_.get(kV0);
-        c_.vstore(to + 16u);
+        c_.vstore(kOffClipV + 16u);
+        fl();
+        c_.i32c(0);
+        c_.store(kOffCh);
     }
-    fl();
-    c_.i32c(0);
-    c_.store(kOffMh);
-    fl();
-    c_.i32c(0);
-    c_.store(kOffCh);
-    fl();
-    c_.i32c(0);
-    c_.store8(kOffQPending);
-    c_.i32c(16);
-    c_.set(kT);
+    if (any_q_write_) {
+        fl();
+        c_.i32c(0);
+        c_.store8(kOffQPending);
+    }
+    if (needs_t_) {
+        c_.i32c(16);
+        c_.set(kT);
+    }
     for (unsigned i = 1; i < 16; ++i) {
         if (!(vi_used_ & (1u << i))) continue;
         c_.get(kR);
@@ -2084,8 +2144,11 @@ bool Translator::run(std::vector<std::uint8_t> &out) {
         if (!(word(pc + 4) & 0x80000000u)) l = analyze_lower(word(pc), pc);
         any_status_ = any_status_ || l.reads_status;
         any_flags_ = any_flags_ || l.reads_flags;
+        any_clip_read_ = any_clip_read_ || l.reads_clip;
+        any_q_write_ = any_q_write_ || l.writes_q;
         lowers_[pc] = l;
     }
+    needs_t_ = any_flags_ || any_clip_read_ || any_q_write_;
     for (std::uint32_t pc : pcs_) live_in_[pc] = false;
     for (bool changed = true; changed;) {
         changed = false;
@@ -2197,7 +2260,7 @@ bool Translator::run(std::vector<std::uint8_t> &out) {
     c_.byte(0x0B);
     c_.byte(0x0B);
     write_back_vi();
-    flush_q();
+    if (any_q_write_) flush_q();
     c_.get(kR);
     c_.get(kExit);
     c_.store(kOffTpc);
