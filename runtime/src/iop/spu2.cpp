@@ -296,26 +296,47 @@ std::int32_t effect_multiply(std::int32_t sample, std::int32_t coefficient) {
     return static_cast<std::int32_t>((static_cast<std::int64_t>(sample) * coefficient) >> 15);
 }
 
-void render_effect(int core, const std::int32_t input[2], std::int16_t output[2]) {
-    Core &k = g_cores[core];
-    const auto start = effect_address(k, 0x2E0) & kRamMask;
+struct EffectPlan {
+    std::uint32_t start = 0, length = 0;
+    bool valid = false, writes = false, check_irq = false, silent = false;
+    std::int32_t taps[22] = {};
+    std::uint16_t gates = 0;
+};
+
+EffectPlan make_effect_plan(int core) {
+    EffectPlan p;
+    const Core &k = g_cores[core];
+    p.gates = k.regs[0x198 / 2] & (core ? 0xFFFu : 0xFF0u);
+    p.start = effect_address(k, 0x2E0) & kRamMask;
     const auto end = ((static_cast<std::uint32_t>(k.regs[0x33C / 2]) << 16) | 0xFFFFu) & kRamMask;
-    if (start > end) {
+    if (p.start > end) return p;
+    p.valid = true;
+    p.length = end - p.start + 1;
+    p.writes = (k.attr & 0x80) != 0;
+    const auto irq_in_range = [&](const Core &other) {
+        return (other.attr & 0x40u) && !other.irq && other.irqa >= p.start && other.irqa <= end;
+    };
+    p.check_irq = irq_in_range(g_cores[0]) || irq_in_range(g_cores[1]);
+    p.silent = !p.writes && k.evol[0] == 0 && k.evol[1] == 0 && !p.check_irq;
+    if (!p.silent) {
+        for (unsigned i = 0; i < 22; ++i) p.taps[i] = static_cast<std::int32_t>(effect_address(k, 0x2E4 + i * 4) & kRamMask);
+    }
+    return p;
+}
+
+void render_effect(int core, const EffectPlan &p, const std::int32_t input[2], std::int16_t output[2]) {
+    Core &k = g_cores[core];
+    if (!p.valid) {
         output[0] = output[1] = 0;
         return;
     }
-    const auto length = end - start + 1;
+    const auto start = p.start, length = p.length;
     const unsigned at = k.effect_sample & 63;
     for (unsigned ch = 0; ch < 2; ++ch) {
         k.effect_input[ch][at] = clamp16(input[ch]);
         k.effect_output[ch][at] = 0;
     }
-    const bool writes = (k.attr & 0x80) != 0;
-    const auto irq_in_range = [&](const Core &other) {
-        return (other.attr & 0x40u) && !other.irq && other.irqa >= start && other.irqa <= end;
-    };
-    const bool check_reverb_irq = irq_in_range(g_cores[0]) || irq_in_range(g_cores[1]);
-    if (!writes && k.evol[0] == 0 && k.evol[1] == 0 && !check_reverb_irq) {
+    if (p.silent) {
         if (k.effect_sample & 1u) {
             if (++k.effect_position >= length) k.effect_position = k.effect_position % length;
         }
@@ -323,6 +344,8 @@ void render_effect(int core, const std::int32_t input[2], std::int16_t output[2]
         ++k.effect_sample;
         return;
     }
+    const bool writes = p.writes;
+    const bool check_reverb_irq = p.check_irq;
     {
         const unsigned ch = k.effect_sample & 1;
         const auto address = [&](std::int32_t offset) {
@@ -349,7 +372,7 @@ void render_effect(int core, const std::int32_t input[2], std::int16_t output[2]
             if (check_reverb_irq) check_irq(index, 1);
             g_ram[index] = static_cast<std::uint16_t>(clamp16(value));
         };
-        const auto offset = [&](unsigned index) { return static_cast<std::int32_t>(effect_address(k, 0x2E4 + index * 4) & kRamMask); };
+        const auto *taps = p.taps;
         const auto *coef = k.effect_coefficients;
         if (writes) {
             // Read reflection inputs before writing either destination.
@@ -357,25 +380,25 @@ void render_effect(int core, const std::int32_t input[2], std::int16_t output[2]
             {
                 const auto in = effect_multiply(effect_filter(k.effect_input[ch], at, false), coef[8 + ch]);
                 for (unsigned cross = 0; cross < 2; ++cross) {
-                    const auto target = offset((cross ? 10 : 2) + ch);
+                    const auto target = taps[(cross ? 10 : 2) + ch];
                     const auto previous = load(target - 1);
-                    const auto source = offset(cross ? 16 + (ch ^ 1) : 8 + ch);
+                    const auto source = taps[cross ? 16 + (ch ^ 1) : 8 + ch];
                     const auto delta = in + effect_multiply(load(source), coef[5]) - previous;
                     // The -0x8000 IIR coefficient has the documented sign quirk.
                     const auto value = previous + effect_multiply(delta, coef[0]);
                     reflected[cross * 2 + ch] = coef[0] == -32768 ? -value : value;
                 }
             }
-            for (unsigned cross = 0; cross < 2; ++cross) store(offset((cross ? 10 : 2) + ch), reflected[cross * 2 + ch]);
+            for (unsigned cross = 0; cross < 2; ++cross) store(taps[(cross ? 10 : 2) + ch], reflected[cross * 2 + ch]);
         }
         {
             std::int64_t accumulated = 0;
             for (unsigned tap = 0; tap < 4; ++tap)
-                accumulated += static_cast<std::int64_t>(load(offset((tap < 2 ? 4 : 8) + tap * 2 + ch))) * coef[1 + tap];
+                accumulated += static_cast<std::int64_t>(load(taps[(tap < 2 ? 4 : 8) + tap * 2 + ch])) * coef[1 + tap];
             auto value = clamp16(static_cast<std::int32_t>(accumulated >> 15));
             for (unsigned stage = 0; stage < 2; ++stage) {
-                const auto target = offset(18 + stage * 2 + ch);
-                const auto delayed = load(target - offset(stage));
+                const auto target = taps[18 + stage * 2 + ch];
+                const auto delayed = load(target - taps[stage]);
                 const auto next = clamp16(value - effect_multiply(delayed, coef[6 + stage]));
                 if (writes) store(target, next);
                 value = clamp16(effect_multiply(next, coef[6 + stage]) + delayed);
@@ -435,11 +458,12 @@ void tick() {
         }
         render_input_batch(c, inputs[c], c ? nullptr : rings[0][0], c ? nullptr : rings[0][1]);
     }
+    const EffectPlan plans[2] = {make_effect_plan(0), make_effect_plan(1)};
     for (unsigned n = 0; n < kBatch; ++n) {
         std::int32_t previous[2] = {};
         for (int c = 0; c < 2; ++c) {
             Core &k = g_cores[c];
-            const auto gates = k.regs[0x198 / 2] & (c ? 0xFFFu : 0xFF0u);
+            const auto gates = plans[c].gates;
             std::int32_t direct[2] = {}, effect[2] = {};
             for (unsigned ch = 0; ch < 2; ++ch) {
                 const auto input = effect_multiply(inputs[c][n][ch], static_cast<std::int16_t>(k.bvol[ch]));
@@ -452,7 +476,7 @@ void tick() {
                 if (gates & (0x2u >> ch)) effect[ch] += external;
             }
             std::int16_t reverberated[2];
-            render_effect(c, effect, reverberated);
+            render_effect(c, plans[c], effect, reverberated);
             for (unsigned ch = 0; ch < 2; ++ch) {
                 const auto mixed = direct[ch] + effect_multiply(reverberated[ch], static_cast<std::int16_t>(k.evol[ch]));
                 previous[ch] = clamp16(effect_multiply(clamp16(mixed), master(k.mvol[ch])));

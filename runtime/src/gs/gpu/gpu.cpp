@@ -1575,9 +1575,11 @@ void map_checkpoint() {
 }
 #endif
 
-void submit(WGPUTextureView present_view = nullptr, WGPUBuffer copy_target = nullptr, std::uint64_t copy_bytes = 0) {
+void submit(WGPUTextureView present_view = nullptr, WGPUBuffer copy_target = nullptr, std::uint64_t copy_bytes = 0,
+            WGPUBuffer copy_source = nullptr, std::uint64_t copy_offset = 0) {
+    WGPUBuffer src_buf = copy_source ? copy_source : g_scratch;
     if (g_commands.empty() && !present_view) {
-        if (copy_target) submit_copy(g_scratch, copy_target, copy_bytes);
+        if (copy_target) submit_copy(src_buf, copy_target, copy_bytes, copy_offset);
         return;
     }
     flush_cache_writes();
@@ -1585,7 +1587,7 @@ void submit(WGPUTextureView present_view = nullptr, WGPUBuffer copy_target = nul
         profile_submit();
         // Profiling waits for its timestamp readback before the display copy,
         // preserving the diagnostic path's existing submission order.
-        if (copy_target) submit_copy(g_scratch, copy_target, copy_bytes);
+        if (copy_target) submit_copy(src_buf, copy_target, copy_bytes, copy_offset);
         return;
     }
     ensure_capacity();
@@ -1652,16 +1654,16 @@ void submit(WGPUTextureView present_view = nullptr, WGPUBuffer copy_target = nul
         wgpuCommandEncoderResolveQuerySet(enc, g_queries, 0, 2, g_query_resolve, 0);
         wgpuCommandEncoderCopyBufferToBuffer(enc, g_query_resolve, 0, g_query_read, 0, 16);
     }
-    // The display compute pass has ended. Copy its output before finishing this
-    // encoder, so an asynchronous readback needs no second command buffer.
-    if (copy_target) wgpuCommandEncoderCopyBufferToBuffer(enc, g_scratch, 0, copy_target, 0, copy_bytes);
+    // The display or download compute pass has ended. Copy its output before
+    // finishing this encoder, so readback needs no second command buffer.
+    if (copy_target) wgpuCommandEncoderCopyBufferToBuffer(enc, src_buf, copy_offset, copy_target, 0, copy_bytes);
 #ifdef __EMSCRIPTEN__
     bool capture = false;
     if (recovery.enabled) {
         if (!recovery.lost) finish_checkpoint();
         recovery.append(g_arena.data(), g_arena.size(), 0, true);
         // Display submissions have flushed all pending palette changes.
-        if (copy_target && !recovery.lost) capture = checkpoint(enc);
+        if (copy_target && !copy_source && !recovery.lost) capture = checkpoint(enc);
     }
 #endif
     if (present_view) {
@@ -1738,15 +1740,21 @@ bool copy_mapped(WGPUBuffer buffer, std::uint64_t bytes, void *out) {
 #endif
 }
 
-bool read_back(WGPUBuffer source, std::uint64_t bytes, void *out, std::uint64_t offset = 0) {
-    // Display readbacks use their own asynchronous slots. Reserve synchronous
-    // storage only on demand, growing to the largest actual read so far.
+void ensure_readback_buffer(std::uint64_t bytes) {
     if (bytes > g_readback_size) {
         retire_buffer(g_readback);
         g_readback_size = std::max(bytes, g_readback_size * 2);
         g_readback = make_buffer(g_readback_size, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
     }
-    submit_copy(source, g_readback, bytes, offset);
+}
+
+bool read_back(WGPUBuffer source, std::uint64_t bytes, void *out, std::uint64_t offset = 0, bool already_submitted = false) {
+    // Display readbacks use their own asynchronous slots. Reserve synchronous
+    // storage only on demand, growing to the largest actual read so far.
+    if (!already_submitted) {
+        ensure_readback_buffer(bytes);
+        submit_copy(source, g_readback, bytes, offset);
+    }
     bool done = false;
     WGPUBufferMapCallbackInfo cb = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
     cb.mode = WGPUCallbackMode_AllowProcessEvents;
@@ -2469,8 +2477,10 @@ void download(std::uint8_t *memory, std::uint32_t offset, std::uint32_t bytes, s
         prefetch_base < kMemorySize ? std::min(kMemorySize, std::max(offset + bytes, first + (1u << 20))) : kMemorySize;
     const std::uint32_t count = last - first;
     if (g_scale != 1) dispatch_linear(kResolve, count / 4, push_params({first / 4}));
-    submit();
-    if (read_back(g_scale == 1 ? g_vram : g_scratch, count, memory + first, first)) g_readback_cache.store(first, count, memory + first);
+    WGPUBuffer src = g_scale == 1 ? g_vram : g_scratch;
+    ensure_readback_buffer(count);
+    submit(nullptr, g_readback, count, src, first);
+    if (read_back(src, count, memory + first, first, true)) g_readback_cache.store(first, count, memory + first);
 }
 
 void read_state(std::vector<std::uint32_t> &vram, std::uint32_t &scale, std::vector<std::uint32_t> &clut) {

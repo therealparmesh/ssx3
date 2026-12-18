@@ -370,9 +370,10 @@ void decode_macroblock(std::int16_t *raw, bool intra, bool field, bool dc_reset,
 }
 
 void convert(const std::uint8_t *raw, bool rgb16) {
-    std::uint8_t pixels[1024];
-    const std::size_t size = detail::convert_pixels(raw, pixels, rgb16, g_th0, g_th1);
-    g_out.insert(g_out.end(), pixels, pixels + size);
+    const std::size_t size = rgb16 ? 512 : 1024;
+    const std::size_t old_size = g_out.size();
+    g_out.resize(old_size + size);
+    detail::convert_pixels(raw, g_out.data() + old_size, rgb16, g_th0, g_th1);
 }
 
 void emit_raw16(const std::int16_t *raw) {
@@ -571,24 +572,29 @@ bool run_command() {
         commit();
         return true;
     }
-    case kCsc:
+    case kCsc: {
+        const bool rgb16 = (cmd >> 27) & 1u;
         while (g_count) {
-            std::uint8_t raw[384];
-            const bool ok = atomic([&] {
-                if ((g_bit & 7u) == 0) {
-                    if (!have(384 * 8)) throw NeedData{};
-                    std::memcpy(raw, g_in.data() + (g_bit >> 3), 384);
-                    g_bit += 384 * 8;
-                } else {
-                    for (std::uint8_t &v : raw) v = static_cast<std::uint8_t>(get(8));
+            if ((g_bit & 7u) == 0) {
+                if (!have(384 * 8)) {
+                    if constexpr (kDiagnostics) ++g_stalls;
+                    return false;
                 }
-                convert(raw, (cmd >> 27) & 1u);
-            });
-            if (!ok) return false;
+                convert(g_in.data() + (g_bit >> 3), rgb16);
+                g_bit += 384 * 8;
+            } else {
+                std::uint8_t raw[384];
+                const bool ok = atomic([&] {
+                    for (std::uint8_t &v : raw) v = static_cast<std::uint8_t>(get(8));
+                    convert(raw, rgb16);
+                });
+                if (!ok) return false;
+            }
             commit();
             --g_count;
         }
         return true;
+    }
     case kSetth:
         g_th0 = static_cast<std::uint16_t>(cmd & 0x1FFu);
         g_th1 = static_cast<std::uint16_t>((cmd >> 16) & 0x1FFu);

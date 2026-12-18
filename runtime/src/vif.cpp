@@ -87,10 +87,10 @@ inline void unpack_colour(std::uint32_t *value, std::uint32_t c) {
     value[3] = ((c >> 15) & 1u) << 7;
 }
 
-template <std::uint32_t Bits, std::uint32_t Components, bool Usn>
+template <std::uint32_t Bits, std::uint32_t Components, bool Usn, bool Offset = false>
 void unpack_fast(std::uint8_t *mem, std::uint32_t mask, std::uint32_t addr, std::uint32_t wl, std::uint32_t skip, const std::uint8_t *bytes,
-                 std::uint32_t num) {
-    if constexpr (Bits == 32 && Components == 4) {
+                 std::uint32_t num, const std::uint32_t *row) {
+    if constexpr (!Offset && Bits == 32 && Components == 4) {
         if (skip == 0) {
             const std::uint32_t start = addr & mask;
             const std::uint32_t first = std::min(num, mask + 1 - start);
@@ -99,11 +99,15 @@ void unpack_fast(std::uint8_t *mem, std::uint32_t mask, std::uint32_t addr, std:
             return;
         }
     }
+#ifdef __wasm_simd128__
+    const v128_t vrow = Offset ? wasm_v128_load(row) : wasm_i32x4_splat(0);
+#endif
     const auto write = [&](std::uint32_t n, std::uint32_t dest) {
 #ifdef __wasm_simd128__
         if constexpr (Bits == 16 && Components == 4) {
-            const v128_t vec = Usn ? wasm_u32x4_load16x4(bytes + static_cast<std::size_t>(n) * 8)
-                                   : wasm_i32x4_load16x4(bytes + static_cast<std::size_t>(n) * 8);
+            v128_t vec = Usn ? wasm_u32x4_load16x4(bytes + static_cast<std::size_t>(n) * 8)
+                             : wasm_i32x4_load16x4(bytes + static_cast<std::size_t>(n) * 8);
+            if constexpr (Offset) vec = wasm_i32x4_add(vec, vrow);
             wasm_v128_store(mem + (dest & mask) * 16, vec);
             return;
         }
@@ -111,8 +115,9 @@ void unpack_fast(std::uint8_t *mem, std::uint32_t mask, std::uint32_t addr, std:
             std::uint32_t packed;
             std::memcpy(&packed, bytes + static_cast<std::size_t>(n) * 4, 4);
             const v128_t b = wasm_i32x4_splat(static_cast<std::int32_t>(packed));
-            const v128_t vec = Usn ? wasm_u32x4_extend_low_u16x8(wasm_u16x8_extend_low_u8x16(b))
-                                   : wasm_i32x4_extend_low_i16x8(wasm_i16x8_extend_low_i8x16(b));
+            v128_t vec = Usn ? wasm_u32x4_extend_low_u16x8(wasm_u16x8_extend_low_u8x16(b))
+                             : wasm_i32x4_extend_low_i16x8(wasm_i16x8_extend_low_i8x16(b));
+            if constexpr (Offset) vec = wasm_i32x4_add(vec, vrow);
             wasm_v128_store(mem + (dest & mask) * 16, vec);
             return;
         }
@@ -120,7 +125,8 @@ void unpack_fast(std::uint8_t *mem, std::uint32_t mask, std::uint32_t addr, std:
             std::uint64_t packed = 0;
             std::memcpy(&packed, bytes + static_cast<std::size_t>(n) * 6, 6);
             const v128_t raw = wasm_i64x2_splat(static_cast<std::int64_t>(packed));
-            const v128_t vec = Usn ? wasm_u32x4_extend_low_u16x8(raw) : wasm_i32x4_extend_low_i16x8(raw);
+            v128_t vec = Usn ? wasm_u32x4_extend_low_u16x8(raw) : wasm_i32x4_extend_low_i16x8(raw);
+            if constexpr (Offset) vec = wasm_i32x4_add(vec, vrow);
             wasm_v128_store(mem + (dest & mask) * 16, vec);
             return;
         }
@@ -129,8 +135,9 @@ void unpack_fast(std::uint8_t *mem, std::uint32_t mask, std::uint32_t addr, std:
             const std::uint32_t packed = static_cast<std::uint32_t>(src[0]) | (static_cast<std::uint32_t>(src[1]) << 8) |
                                          (static_cast<std::uint32_t>(src[2]) << 16);
             const v128_t b = wasm_i32x4_splat(static_cast<std::int32_t>(packed));
-            const v128_t vec = Usn ? wasm_u32x4_extend_low_u16x8(wasm_u16x8_extend_low_u8x16(b))
-                                   : wasm_i32x4_extend_low_i16x8(wasm_i16x8_extend_low_i8x16(b));
+            v128_t vec = Usn ? wasm_u32x4_extend_low_u16x8(wasm_u16x8_extend_low_u8x16(b))
+                             : wasm_i32x4_extend_low_i16x8(wasm_i16x8_extend_low_i8x16(b));
+            if constexpr (Offset) vec = wasm_i32x4_add(vec, vrow);
             wasm_v128_store(mem + (dest & mask) * 16, vec);
             return;
         }
@@ -161,6 +168,9 @@ void unpack_fast(std::uint8_t *mem, std::uint32_t mask, std::uint32_t addr, std:
         } else if constexpr (Components == 3) {
             value[3] = 0;
         }
+        if constexpr (Offset) {
+            for (unsigned j = 0; j < 4; ++j) value[j] += row[j];
+        }
         std::memcpy(mem + (dest & mask) * 16, value, 16);
     };
     // These streams have constant spacing when each cycle writes one
@@ -183,34 +193,54 @@ void unpack_fast(std::uint8_t *mem, std::uint32_t mask, std::uint32_t addr, std:
 }
 
 using FastUnpack = void (*)(std::uint8_t *, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, const std::uint8_t *,
-                            std::uint32_t);
+                            std::uint32_t, const std::uint32_t *);
 
-template <std::uint32_t Bits> constexpr FastUnpack fast_pair(std::uint32_t components, bool usn) {
+template <std::uint32_t Bits, bool Offset = false> constexpr FastUnpack fast_pair(std::uint32_t components, bool usn) {
     switch (components) {
-    case 1: return usn ? unpack_fast<Bits, 1, true> : unpack_fast<Bits, 1, false>;
-    case 2: return usn ? unpack_fast<Bits, 2, true> : unpack_fast<Bits, 2, false>;
-    case 3: return usn ? unpack_fast<Bits, 3, true> : unpack_fast<Bits, 3, false>;
-    default: return usn ? unpack_fast<Bits, 4, true> : unpack_fast<Bits, 4, false>;
+    case 1: return usn ? unpack_fast<Bits, 1, true, Offset> : unpack_fast<Bits, 1, false, Offset>;
+    case 2: return usn ? unpack_fast<Bits, 2, true, Offset> : unpack_fast<Bits, 2, false, Offset>;
+    case 3: return usn ? unpack_fast<Bits, 3, true, Offset> : unpack_fast<Bits, 3, false, Offset>;
+    default: return usn ? unpack_fast<Bits, 4, true, Offset> : unpack_fast<Bits, 4, false, Offset>;
     }
 }
 
-constexpr FastUnpack kFastUnpack[4][4][2] = {
-    {{fast_pair<32>(1, false), fast_pair<32>(1, true)},
-     {fast_pair<32>(2, false), fast_pair<32>(2, true)},
-     {fast_pair<32>(3, false), fast_pair<32>(3, true)},
-     {fast_pair<32>(4, false), fast_pair<32>(4, true)}},
-    {{fast_pair<16>(1, false), fast_pair<16>(1, true)},
-     {fast_pair<16>(2, false), fast_pair<16>(2, true)},
-     {fast_pair<16>(3, false), fast_pair<16>(3, true)},
-     {fast_pair<16>(4, false), fast_pair<16>(4, true)}},
-    {{fast_pair<8>(1, false), fast_pair<8>(1, true)},
-     {fast_pair<8>(2, false), fast_pair<8>(2, true)},
-     {fast_pair<8>(3, false), fast_pair<8>(3, true)},
-     {fast_pair<8>(4, false), fast_pair<8>(4, true)}},
-    {{fast_pair<16>(1, false), fast_pair<16>(1, true)},
-     {fast_pair<16>(2, false), fast_pair<16>(2, true)},
-     {fast_pair<16>(3, false), fast_pair<16>(3, true)},
-     {unpack_fast<5, 4, false>, unpack_fast<5, 4, false>}},
+constexpr FastUnpack kFastUnpack[2][4][4][2] = {
+    {
+        {{fast_pair<32, false>(1, false), fast_pair<32, false>(1, true)},
+         {fast_pair<32, false>(2, false), fast_pair<32, false>(2, true)},
+         {fast_pair<32, false>(3, false), fast_pair<32, false>(3, true)},
+         {fast_pair<32, false>(4, false), fast_pair<32, false>(4, true)}},
+        {{fast_pair<16, false>(1, false), fast_pair<16, false>(1, true)},
+         {fast_pair<16, false>(2, false), fast_pair<16, false>(2, true)},
+         {fast_pair<16, false>(3, false), fast_pair<16, false>(3, true)},
+         {fast_pair<16, false>(4, false), fast_pair<16, false>(4, true)}},
+        {{fast_pair<8, false>(1, false), fast_pair<8, false>(1, true)},
+         {fast_pair<8, false>(2, false), fast_pair<8, false>(2, true)},
+         {fast_pair<8, false>(3, false), fast_pair<8, false>(3, true)},
+         {fast_pair<8, false>(4, false), fast_pair<8, false>(4, true)}},
+        {{fast_pair<16, false>(1, false), fast_pair<16, false>(1, true)},
+         {fast_pair<16, false>(2, false), fast_pair<16, false>(2, true)},
+         {fast_pair<16, false>(3, false), fast_pair<16, false>(3, true)},
+         {unpack_fast<5, 4, false, false>, unpack_fast<5, 4, false, false>}},
+    },
+    {
+        {{fast_pair<32, true>(1, false), fast_pair<32, true>(1, true)},
+         {fast_pair<32, true>(2, false), fast_pair<32, true>(2, true)},
+         {fast_pair<32, true>(3, false), fast_pair<32, true>(3, true)},
+         {fast_pair<32, true>(4, false), fast_pair<32, true>(4, true)}},
+        {{fast_pair<16, true>(1, false), fast_pair<16, true>(1, true)},
+         {fast_pair<16, true>(2, false), fast_pair<16, true>(2, true)},
+         {fast_pair<16, true>(3, false), fast_pair<16, true>(3, true)},
+         {fast_pair<16, true>(4, false), fast_pair<16, true>(4, true)}},
+        {{fast_pair<8, true>(1, false), fast_pair<8, true>(1, true)},
+         {fast_pair<8, true>(2, false), fast_pair<8, true>(2, true)},
+         {fast_pair<8, true>(3, false), fast_pair<8, true>(3, true)},
+         {fast_pair<8, true>(4, false), fast_pair<8, true>(4, true)}},
+        {{fast_pair<16, true>(1, false), fast_pair<16, true>(1, true)},
+         {fast_pair<16, true>(2, false), fast_pair<16, true>(2, true)},
+         {fast_pair<16, true>(3, false), fast_pair<16, true>(3, true)},
+         {unpack_fast<5, 4, false, false>, unpack_fast<5, 4, false, false>}},
+    },
 };
 
 // With WL=1 the mask restarts at its low byte for every vector. These
@@ -317,8 +347,8 @@ void unpack(int unit, std::uint32_t cmd, const std::uint32_t *data) {
             return;
         }
     }
-    if (!masked && mode == 0 && wl <= cl) {
-        kFastUnpack[vl][vn][usn ? 1 : 0](mem, wrap - 1, addr, wl, cl - wl, reinterpret_cast<const std::uint8_t *>(data), num);
+    if (!masked && (mode == 0 || mode == 1) && wl <= cl) {
+        kFastUnpack[mode][vl][vn][usn ? 1 : 0](mem, wrap - 1, addr, wl, cl - wl, reinterpret_cast<const std::uint8_t *>(data), num, u.row);
         u.num = 0;
         return;
     }
