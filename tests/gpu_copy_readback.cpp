@@ -606,6 +606,95 @@ void check_hw_triangles(std::uint32_t scale) {
             }
     }
 }
+void check_hw_direct_display(std::uint32_t scale) {
+    fill_color(0x80302010u);
+    {
+        ps2::gs::State state{};
+        state.prim = 3u | 8u; // Triangle, IIP=1, ABE=0.
+        state.prmodecont = state.colclamp = 1;
+        auto &ctx = state.ctx[0];
+        ctx.frame = 1ull << 16; // PSMCT32 at fbp=0, fbmsk=0.
+        ctx.zbuf = 1ull << 32;  // ZMSK=1 (no depth writes).
+        ctx.scissor = (31ull << 16) | (15ull << 48);
+        ++ps2::gs::g_setup_generation;
+        auto emit_quad = [&](unsigned x0, unsigned y0, unsigned x1, unsigned y1, unsigned r, unsigned g, unsigned b, unsigned a) {
+            ps2::gs::Vertex q[4]{};
+            const unsigned xs[4] = {x0, x1, x1, x0}, ys[4] = {y0, y0, y1, y1};
+            for (int i = 0; i < 4; ++i) {
+                q[i].x = xs[i] * 16;
+                q[i].y = ys[i] * 16;
+                q[i].r = r;
+                q[i].g = g;
+                q[i].b = b;
+                q[i].a = a;
+                q[i].q = 1;
+            }
+            const ps2::gs::Vertex t0[3] = {q[0], q[1], q[2]};
+            const ps2::gs::Vertex t1[3] = {q[0], q[2], q[3]};
+            ps2::gs::gpu::draw(state, t0, 3);
+            ps2::gs::gpu::draw(state, t1, 3);
+        };
+        // 18 opaque triangles (>= 16) in one batch hitting HW render pipeline.
+        for (int i = 0; i < 8; ++i) emit_quad(2, 2, 14, 14, 0x40, 0x80, 0xc0, 0x80);
+        emit_quad(18, 2, 30, 14, 0xe0, 0x50, 0x20, 0x40);
+    }
+    // Immediately call display_async() without any intervening compute draw or download:
+    // this hits kHwDisplay directly from the resident HW color texture without rt_to_vram.
+    std::vector<std::uint32_t> output;
+    std::uint32_t width = 0, height = 0;
+    ps2::gs::gpu::display_async(color_source, output, width, height);
+    ps2::gs::gpu::wait_idle();
+    ps2::gs::gpu::service_recovery();
+    bool halved = true;
+    check(ps2::gs::gpu::take_ready_display(output, width, height, halved), "HW direct display_async readback");
+    check(!halved, "HW direct display_async field mode");
+    check(width == 32 * scale && height == 16 * scale, "HW direct display_async dimensions");
+    check(output.size() == static_cast<std::size_t>(width) * height, "HW direct display_async pixel count");
+    const unsigned samples[][3] = {
+        {0, 0, 0xff302010u},  // Untouched background (alpha forced to 0xFF)
+        {6, 6, 0xffc08040u},  // Left HW quad (alpha forced to 0xFF)
+        {16, 6, 0xff302010u}, // Gap between quads
+        {22, 6, 0xff2050e0u}, // Right HW quad (alpha 0x40 forced to 0xFF)
+    };
+    for (const auto &s : samples) {
+        for (unsigned dy = 0; dy < scale; ++dy)
+            for (unsigned dx = 0; dx < scale; ++dx)
+                check(output[(s[1] * scale + dy) * width + (s[0] * scale + dx)] == s[2],
+                      "HW direct display_async exact RGBA pixels");
+    }
+    // Verify compact halved display_async + nonzero (dbx, dby) origin still hits kHwDisplay.
+    const DisplaySource sub_halved{0, 1, ps2::gs::PSMCT32, 2, 2, 28, 12, true};
+    bool compact = false;
+    ps2::gs::gpu::display_async(sub_halved, output, width, height, &compact);
+    ps2::gs::gpu::wait_idle();
+    ps2::gs::gpu::service_recovery();
+    check(ps2::gs::gpu::take_ready_display(output, width, height, halved, &compact), "HW direct halved compact readback");
+    check(halved && compact, "HW direct halved compact flags");
+    check(width == 28 * scale && height == 12 * scale, "HW direct halved compact dimensions");
+    check(output.size() == static_cast<std::size_t>(width) * (6 * scale), "HW direct halved compact row count");
+    for (unsigned dy = 0; dy < scale; ++dy)
+        for (unsigned dx = 0; dx < scale; ++dx) {
+            check(output[(2 * scale + dy) * width + (4 * scale + dx)] == 0xffc08040u, "HW direct halved compact left quad");
+            check(output[(2 * scale + dy) * width + (14 * scale + dx)] == 0xff302010u, "HW direct halved compact gap");
+            check(output[(2 * scale + dy) * width + (20 * scale + dx)] == 0xff2050e0u, "HW direct halved compact right quad");
+        }
+    // Verify synchronous halved display() (mode_h == 1 row doubling) from resident HW color texture.
+    check(ps2::gs::gpu::display(sub_halved, output, width, height), "HW direct halved sync display");
+    check(width == 28 * scale && height == 12 * scale, "HW direct halved sync dimensions");
+    check(output.size() == static_cast<std::size_t>(width) * height, "HW direct halved sync pixel count");
+    const std::uint32_t row_even = (2 * scale) * 2u;
+    check(output[row_even * width + 4 * scale] == 0xffc08040u && output[(row_even + 1u) * width + 4 * scale] == 0xffc08040u,
+          "HW direct halved sync row doubling left quad");
+    check(output[row_even * width + 20 * scale] == 0xff2050e0u && output[(row_even + 1u) * width + 20 * scale] == 0xff2050e0u,
+          "HW direct halved sync row doubling right quad");
+    // Verify fb_dirty was kept intact across kHwDisplay so download() still exports HW RT to VRAM cleanly.
+    std::vector<std::uint8_t> vram(ps2::gs::kMemorySize);
+    const auto off = ps2::gs::address32(0, 1, 6, 6);
+    ps2::gs::gpu::download(vram.data(), off, 4, off);
+    std::uint32_t vram_word = 0;
+    std::memcpy(&vram_word, vram.data() + off, 4);
+    check(vram_word == 0x80c08040u, "HW direct display preserves fb_dirty for subsequent VRAM export");
+}
 
 } // namespace
 int main() {
@@ -758,6 +847,7 @@ int main() {
     check_alpha_modes(scale);
     check_clipped_depth(scale);
     check_hw_triangles(scale);
+    check_hw_direct_display(scale);
     ps2::gs::gpu::wait_idle();
     EM_ASM({window.qaProbe.result=({passed:true,frames:$0,pixels:$1,hash:$2>>>0,scale:$3,synchronous:true,nonzeroSourceOffset:$4,modulationCases:4,fadeCases:3,constantAlphaCases:1,varyingColorCases:3,varyingLineCases:3,failedReadbackCases:$5,disjointSetupSamples:6,coveragePixels:$6,combinedFadeTint:true,decodedTextureCases:5});},received,pixels,hash,scale,offset,failed_readback_cases,coverage_pixels);
     return 0;

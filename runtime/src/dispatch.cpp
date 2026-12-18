@@ -172,6 +172,12 @@ struct Target {
     std::uint32_t base = 0;
 };
 
+inline std::uint16_t lookup_entry(const UnitInfo &unit, std::uint32_t word_offset) {
+    if (!unit.entries) return 0;
+    if (unit.entry_count == 0) return unit.entries[word_offset];
+    return find_entry(unit.entries, unit.entry_count, word_offset);
+}
+
 Target resolve(std::uint32_t pc) {
     StaticCacheEntry &slot = g_static_cache[(pc >> 2) & kStaticCacheMask];
     if (slot.pc == pc) return {slot.function, slot.entry};
@@ -181,7 +187,7 @@ Target resolve(std::uint32_t pc) {
         mslot.pc = ~0u;
     }
     if (const auto *unit = g_units.find(pc)) {
-        const auto entry = unit->entries[(pc - unit->base) >> 2];
+        const auto entry = lookup_entry(*unit, (pc - unit->base) >> 2);
         if (entry) {
             slot = {pc, unit->function, entry};
             return {unit->function, entry};
@@ -190,7 +196,7 @@ Target resolve(std::uint32_t pc) {
     if (const auto *instance = instance_for(pc)) {
         const auto offset = pc - instance->base;
         if (const auto *unit = module_unit(*instance->module, offset)) {
-            const auto entry = unit->entries[(offset - unit->base) >> 2];
+            const auto entry = lookup_entry(*unit, (offset - unit->base) >> 2);
             if (entry) {
                 mslot = {pc, unit->function, instance->base, instance->module, entry, 0};
                 return {unit->function, entry, true, instance->base};
@@ -213,6 +219,14 @@ void record_miss(std::uint32_t pc) {
 }
 
 } // namespace
+
+std::uint16_t find_entry(const std::uint16_t *entries, std::uint16_t count, std::uint32_t word_offset) {
+    if (!entries || count == 0 || word_offset > 0xFFFFu) return 0;
+    const auto target = static_cast<std::uint16_t>(word_offset);
+    const auto *end = entries + count;
+    const auto *it = std::lower_bound(entries, end, target);
+    return (it != end && *it == target) ? static_cast<std::uint16_t>((it - entries) + 1u) : 0u;
+}
 
 void register_units(const UnitInfo *units, std::uint32_t count) {
     g_units.reset(units, count);

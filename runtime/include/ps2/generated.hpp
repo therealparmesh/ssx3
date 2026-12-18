@@ -20,6 +20,7 @@ struct UnitInfo {
     std::uint32_t size;
     UnitFn function;
     const std::uint16_t *entries;
+    std::uint16_t entry_count = 0;
 };
 
 struct ModuleInfo {
@@ -41,6 +42,7 @@ void register_modules(const ModuleInfo *modules, std::uint32_t count);
 
 void dispatch(Cpu &c, std::uint32_t entry, std::uint32_t depth);
 void call(Cpu &c, std::uint32_t target, std::uint32_t depth);
+std::uint16_t find_entry(const std::uint16_t *entries, std::uint16_t count, std::uint32_t word_offset);
 void bad_entry(Cpu &c, std::uint32_t unit_base);
 bool preempt(Cpu &c);
 

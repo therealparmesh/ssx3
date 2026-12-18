@@ -501,6 +501,48 @@ fn hw_fs(in: VsOut) -> @location(0) vec4<f32> {
 }
 )wgsl";
 
+inline constexpr char kHwDisplayShader[] = R"wgsl(
+struct Params {
+    v: array<vec4<u32>, 16>,
+}
+
+override SCALE: u32 = 1u;
+
+@group(0) @binding(0) var hw_color: texture_2d<f32>;
+@group(0) @binding(1) var<storage, read_write> scratch: array<u32>;
+@group(0) @binding(2) var<uniform> params: Params;
+
+fn prm(i: u32) -> u32 {
+    return params.v[i / 4u][i % 4u];
+}
+
+@compute @workgroup_size(16, 16)
+fn hw_display(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let w = prm(5u) * SCALE;
+    let h = prm(6u) * SCALE;
+    let mode_h = prm(7u);
+    let halved = mode_h != 0u;
+    let limit_y = select(h, (h + 1u) / 2u, halved);
+    if (gid.x >= w || gid.y >= limit_y) {
+        return;
+    }
+    let sx = prm(3u) * SCALE + gid.x;
+    let sy = prm(4u) * SCALE + gid.y;
+    let c = pack4x8unorm(textureLoad(hw_color, vec2<u32>(sx, sy), 0));
+    let out = c | 0xFF000000u;
+    let base = prm(8u);
+    if (mode_h == 1u) {
+        let oy = gid.y * 2u;
+        scratch[base + oy * w + gid.x] = out;
+        if (oy + 1u < h) {
+            scratch[base + (oy + 1u) * w + gid.x] = out;
+        }
+    } else {
+        scratch[base + gid.y * w + gid.x] = out;
+    }
+}
+)wgsl";
+
 #undef PS2_HW_COMMON_WGSL
 
 } // namespace ps2::gs::gpu

@@ -78,6 +78,7 @@ struct UnitRow {
     std::uint32_t size;
     std::string function;
     std::string table;
+    std::uint16_t entry_count;
 };
 
 class Generator {
@@ -94,7 +95,8 @@ class Generator {
         for (std::uint32_t u = 0; u < layout_.count(); ++u)
             if (has_code_[u]) {
                 write_unit(u);
-                rows.push_back({layout_.base_of(u), layout_.span(u), unit_name(u), table_name(u)});
+                rows.push_back({layout_.base_of(u), layout_.span(u), unit_name(u), table_name(u),
+                                static_cast<std::uint16_t>(ids_[u].size())});
             }
         return rows;
     }
@@ -222,11 +224,19 @@ class Generator {
 
         out_.str({});
         out_ << "#include \"units.hpp\"\n\nnamespace gen {\n\nusing namespace ps2;\n\n";
-        out_ << "const std::uint16_t " << table_name(u) << "[" << (span_ / 4) << "] = {";
-        std::vector<std::uint16_t> dense(span_ / 4, 0);
-        for (const auto &[a, id] : ids_[u]) dense[(a - base_) >> 2] = id;
-        for (std::size_t k = 0; k < dense.size(); ++k) out_ << (k % 32 ? " " : "\n    ") << dense[k] << ",";
-        out_ << "\n};\n\n";
+        const std::size_t count = ids_[u].size();
+        if (count == 0) {
+            out_ << "const std::uint16_t " << table_name(u) << "[1] = {0};\n\n";
+        } else {
+            out_ << "const std::uint16_t " << table_name(u) << "[" << count << "] = {";
+            std::size_t k = 0;
+            for (const auto &[a, id] : ids_[u]) {
+                if (id != k + 1) throw std::runtime_error(std::format("non-sequential entry id {} at {:08X}", id, a));
+                out_ << (k % 32 ? " " : "\n    ") << ((a - base_) >> 2) << ",";
+                ++k;
+            }
+            out_ << "\n};\n\n";
+        }
         out_ << "void " << unit_name(u) << "(Cpu &c, std::uint32_t entry, std::uint32_t depth) {\n";
         if (relocatable_) out_ << "    [[maybe_unused]] const std::uint32_t B = c.base;\n";
         out_ << "dispatch_entry:\n    switch (entry) {\n";
@@ -417,9 +427,10 @@ class Generator {
             if (i.rs() == 31) {
                 line(std::format("{{ const std::uint32_t t = {}; {} c.pc = t; return; }}", w(31), slot));
             } else {
+                const std::uint32_t u = layout_.unit_of(base_);
                 line(std::format(
-                    "{{ const std::uint32_t t = {}; {} c.pc = t; if (t - {} < {}u) {{ entry = {}[(t - {}) >> 2]; if (entry) goto dispatch_entry; }} {} }}",
-                    w(i.rs()), slot, pc(base_), span_, table_name(layout_.unit_of(base_)), pc(base_), tail_dispatch()));
+                    "{{ const std::uint32_t t = {}; {} c.pc = t; if (t - {} < {}u) {{ entry = find_entry({}, {}u, (t - {}) >> 2); if (entry) goto dispatch_entry; }} {} }}",
+                    w(i.rs()), slot, pc(base_), span_, table_name(u), ids_[u].size(), pc(base_), tail_dispatch()));
             }
             break;
         case Flow::CallRegister: {
@@ -996,8 +1007,8 @@ void generate(const std::vector<Translation> &translations, const CodegenOptions
         }
         table << "const ps2::UnitInfo " << (t.relocatable || t.fixed_module ? t.prefix + "units" : "kUnits") << "[] = {\n";
         for (const UnitRow &r : rows)
-            table << std::format("    {{{}, {}u, &{}, {}}},\n", hex(t.fixed_module ? r.base - t.fixed_base : r.base), r.size, r.function,
-                                 r.table);
+            table << std::format("    {{{}, {}u, &{}, {}, {}u}},\n", hex(t.fixed_module ? r.base - t.fixed_base : r.base), r.size,
+                                 r.function, r.table, r.entry_count);
         table << "};\n\n";
         if (!t.relocatable && !t.fixed_module) {
             main_units = rows.size();
