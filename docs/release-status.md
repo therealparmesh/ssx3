@@ -35,7 +35,7 @@ missed twice on repeat. With the change, the 90-second test and six windows cove
 Snow Jam race through results passed on two logical CPUs. Across 22,500 submissions, the
 longest interval was 22.12 ms. The race peaked at 21.52 ms and its final window at 19.50 ms.
 No window recorded a replaced image, audio underrun, clipping, heap growth or clock mismatch.
-These measurements cover desktop Firefox 162.0.1 on Linux. The two-frame mode remains opt-in.
+These measurements cover desktop Firefox 162.0.1 on Linux. Two-frame presentation is now the default.
 
 Both browsers passed all 15 GPU fixture modes. During the worker startup test, each browser
 resumed presentation on one replacement device without starting another game worker.

@@ -158,31 +158,28 @@ let browser;
       observation.cardRecovery = recovered;
       assert.deepEqual(recovered, { length: 8650752, intact: true });
     } else {
-      const inline = url.searchParams.get('presenter') !== 'direct';
-      assert.equal(workers.starts, inline ? 1 : 2, 'Unexpected number of native worker starts');
+      assert.equal(workers.starts, 1, 'Unexpected number of native worker starts');
       assert(!state.failed && state.running);
-      if (url.searchParams.get('presenter') === 'gpu') {
-        await page.waitForFunction(() => Module._ps2web_frames() >= 180);
-        const restored = await page.evaluate(
-          () =>
-            new Promise((resolve, reject) => {
-              const timer = setTimeout(() => reject(Error('No presentations on replacement GPU')), 20000);
-              function reply({ data }) {
-                if (!data?.qaRestored) return;
-                clearTimeout(timer);
-                qaGpuRuntime.removeEventListener('message', reply);
-                resolve(data);
-              }
-              qaGpuRuntime.addEventListener('message', reply);
-              qaGpuRuntime.postMessage({ qaLoseSurface: true });
-            })
-        );
-        assert.equal(restored.requests, workers.requests + 1);
-        assert.equal(restored.starts, workers.starts);
-        assert.equal(await page.evaluate(() => !!Module.failed), false);
-        assert.deepEqual(errors, []);
-        observation.restored = restored;
-      }
+      await page.waitForFunction(() => Module._ps2web_frames() >= 180);
+      const restored = await page.evaluate(
+        () =>
+          new Promise((resolve, reject) => {
+            const timer = setTimeout(() => reject(Error('No presentations on replacement GPU')), 20000);
+            function reply({ data }) {
+              if (!data?.qaRestored) return;
+              clearTimeout(timer);
+              qaGpuRuntime.removeEventListener('message', reply);
+              resolve(data);
+            }
+            qaGpuRuntime.addEventListener('message', reply);
+            qaGpuRuntime.postMessage({ qaLoseSurface: true });
+          })
+      );
+      assert.equal(restored.requests, workers.requests + 1);
+      assert.equal(restored.starts, workers.starts);
+      assert.equal(await page.evaluate(() => !!Module.failed), false);
+      assert.deepEqual(errors, []);
+      observation.restored = restored;
     }
     await page.close();
   }

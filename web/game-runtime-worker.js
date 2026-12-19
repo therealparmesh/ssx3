@@ -191,10 +191,9 @@ if (self.name !== 'em-pthread')
     const agent = self.navigator?.userAgent || '';
     const chromium = /(?:Chrom(?:e|ium)|Edg)\//.test(agent);
     const firefoxPresenter = (config.splitPresenter || config.lowLatency) && /Firefox\//.test(agent);
-    // FxiOS and CriOS use the mobile WebKit path, independently of branding.
-    const iphone = /\biPhone\b/.test(agent);
-    const mobileWebKit = (config.splitPresenter || config.lowLatency) && !chromium && /AppleWebKit\/.*\bMobile\//.test(agent);
-    const shareDisplay = config.splitPresenter && (chromium || mobileWebKit);
+    // WebKit uses the same compute path across form factors and browser brands.
+    const webkit = !chromium && /AppleWebKit\//.test(agent);
+    const shareDisplay = config.splitPresenter && (chromium || webkit);
     if (config.splitPresenter) {
       try {
         importScripts('./pixel-producer.js', './readback-progress.js');
@@ -287,12 +286,12 @@ if (self.name !== 'em-pthread')
       },
       preRun: [
         () => {
-          // Keep iPhone on WebGPU compute to avoid color/depth transfers
+          // Keep WebKit on WebGPU compute to avoid color/depth transfers
           // when mixed batches alternate between render and compute passes.
-          if (iphone) ENV.PS2_GPU_HW_RASTER = '0';
+          if (webkit) ENV.PS2_GPU_HW_RASTER = '0';
           // Amortize GPU process traffic across more commands.
           // The display copy still flushes the last partial batch each frame.
-          if (mobileWebKit) ENV.PS2_GPU_SUBMIT_COMMANDS = iphone ? '256' : '128';
+          if (webkit) ENV.PS2_GPU_SUBMIT_COMMANDS = '256';
           else if (firefoxPresenter) ENV.PS2_GPU_SUBMIT_COMMANDS = '64';
           // Match the pool supplied by the client. A single helper owns both
           // EE and VU1, avoiding a second DMA stream and a separate 16 MiB ring.

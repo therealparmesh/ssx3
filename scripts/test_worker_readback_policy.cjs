@@ -19,9 +19,9 @@ async function exercise(userAgent, splitPresenter, failProducer = false, assetUr
     delay;
   const snapshots = [];
   const firefoxPresenter = (splitPresenter || lowLatency) && /Firefox\//.test(userAgent);
-  const mobileWebKit = (splitPresenter || lowLatency) && /iPhone|iPad/.test(userAgent);
+  const webkit = /AppleWebKit/.test(userAgent) && !/Chrome|Chromium/.test(userAgent);
   const chromium = /(?:Chrom(?:e|ium)|Edg)\//.test(userAgent);
-  const shareDisplay = splitPresenter && (mobileWebKit || chromium);
+  const shareDisplay = splitPresenter && (webkit || chromium);
   const adaptive = splitPresenter && (firefoxPresenter || shareDisplay);
   const expected = Number(splitPresenter);
   const scope = {
@@ -154,12 +154,12 @@ async function exercise(userAgent, splitPresenter, failProducer = false, assetUr
     scope.Module.preRun[0]();
     assert.equal(
       scope.ENV.PS2_GPU_HW_RASTER,
-      /iPhone/.test(userAgent) ? '0' : undefined,
+      webkit ? '0' : undefined,
       `Unexpected raster policy for ${userAgent} (split=${splitPresenter})`
     );
     assert.equal(
       scope.ENV.PS2_GPU_SUBMIT_COMMANDS,
-      mobileWebKit ? (/iPhone/.test(userAgent) ? '256' : '128') : firefoxPresenter ? '64' : undefined,
+      webkit ? '256' : firefoxPresenter ? '64' : undefined,
       'Unexpected split graphics command batch'
     );
     assert.equal(fatals, 0);
@@ -311,7 +311,7 @@ async function exercise(userAgent, splitPresenter, failProducer = false, assetUr
     'Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 FxiOS/156.0 Mobile/15E148 Safari/605.1',
     'Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 Version/26.0 Mobile/15E148 Safari/605.1',
     'Mozilla/5.0 (iPad) AppleWebKit/605.1.15 Version/26.0 Mobile/15E148 Safari/605.1',
-    'Mozilla/5.0 Version/26.0 Safari/605.1',
+    'Mozilla/5.0 AppleWebKit/605.1.15 Version/26.0 Safari/605.1',
     '',
     undefined,
   ];

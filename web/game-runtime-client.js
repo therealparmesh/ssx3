@@ -2,10 +2,9 @@
 // telemetry is cached; pause completion is tied to the page's latest request.
 async function startWorkerPlayer(runtimeUrl) {
   const assetUrl = (file) => new URL(Module.locateFile(file, new URL('.', runtimeUrl).href), runtimeUrl);
-  const lowLatency = params.get('presenter') === 'gpu';
   // Firefox can deliver a refresh to the busy renderer worker too late even
   // when two complete fields are waiting. Give the canvas its own worker.
-  const splitPresenter = params.get('presenter') !== 'direct' && (!lowLatency || /Firefox\//.test(navigator.userAgent));
+  const splitPresenter = /Firefox\//.test(navigator.userAgent);
   Module.ENV = {};
   Module.presentCopy = false;
   Module.bufferedSurface = true;
@@ -22,7 +21,7 @@ async function startWorkerPlayer(runtimeUrl) {
   Module.discSize = bytes;
   Module.gpuInfo = gpu;
   Module.presentCopy = splitPresenter;
-  Module.inlineVU = splitPresenter || lowLatency;
+  Module.inlineVU = true;
   Module.bufferedSurface = !splitPresenter;
   fitCanvas();
   const worker = new Worker(assetUrl('game-runtime-worker.js'), { name: 'ssx3-runtime' });
@@ -222,7 +221,7 @@ async function startWorkerPlayer(runtimeUrl) {
         runtimeUrl: runtimeUrl.href,
         threadPorts,
         splitPresenter,
-        lowLatency,
+        lowLatency: true,
         presenterPort: presenterChannel?.port1,
         assetBase: new URL(globalThis.SSX3_ASSET_BASE || '.', runtimeUrl).href,
         assetUrls: globalThis.SSX3_ASSET_URLS || null,

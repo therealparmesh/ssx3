@@ -82,8 +82,7 @@ same environment variables when building and serving.
 | Main-thread Asyncify | `PS2_WEB_WORKER=OFF` | `web-ssx3-asyncify/`        |
 | Main-thread JSPI     | `PS2_WEB_ASYNC=jspi` | `web-ssx3/`                 |
 
-JSPI requires browser support and cannot be combined with the dedicated worker. For diagnostics,
-append `?presenter=direct` to the worker player URL to bypass the separate presenter. Use `?debug`
+JSPI requires browser support and cannot be combined with the dedicated worker. Use `?debug`
 for the statistics overlay and supported GPU timestamps.
 
 ### Developer builds

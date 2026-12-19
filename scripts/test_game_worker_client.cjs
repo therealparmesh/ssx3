@@ -86,11 +86,7 @@ async function exercise(userAgent, query, expectedSplit, failureMode, assetUrls)
       this.name = options.name;
       if (failureMode === 'constructor' && this.name === 'ssx3-presenter')
         throw new Error('Presenter constructor failed');
-      if (
-        this.name === 'em-pthread' &&
-        (failureMode === 'first-helper' ||
-          (failureMode === 'second-helper' && workers.at(-1)?.name === this.name))
-      )
+      if (this.name === 'em-pthread' && failureMode === 'first-helper')
         throw new Error('Thread constructor failed');
       this.url = String(url);
       this.listeners = new Map();
@@ -196,7 +192,7 @@ async function exercise(userAgent, query, expectedSplit, failureMode, assetUrls)
   assert.equal(calls[0][1].assetUrls, assetUrls || null);
   assert.equal(transferred, 1);
   assert.equal(initialized, 1);
-  const inline = expectedSplit || query === 'presenter=gpu';
+  const inline = true;
   const helpers = workers.filter((w) => w.name === 'em-pthread');
   assert.equal(helpers.length, userAgent.startsWith('Firefox/') ? (inline ? 1 : 2) : 0);
   assert.equal(Module.inlineVU, inline);
@@ -323,26 +319,26 @@ async function exercise(userAgent, query, expectedSplit, failureMode, assetUrls)
   assert.equal(Module._ps2web_audio_queued_ms(), 0);
   const config = calls[0][1];
   assert.equal(config.splitPresenter, expectedSplit);
-  assert.equal(config.lowLatency, query === 'presenter=gpu');
+  assert.equal(config.lowLatency, true);
   assert.equal(config.discUrl, 'http://localhost/game/disc.iso');
   assert.equal(config.cardStorageOwned, true);
 }
 (async () => {
   for (const [userAgent, query, split] of [
     ['Firefox/158', '', true],
-    ['Chrome/156', '', true],
-    ['Firefox/158', 'presenter=direct', false],
+    ['Chrome/156', '', false],
+    ['Firefox/158', 'presenter=direct', true],
     ['Chrome/156', 'presenter=direct', false],
-    ['Chrome/156', 'presenter=pixels', true],
+    ['Chrome/156', 'presenter=pixels', false],
+    ['Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 FxiOS/156.0 Mobile/15E148', '', false],
     ['Firefox/158', 'presenter=gpu', true],
     ['Chrome/156', 'presenter=gpu', false],
     ['Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 FxiOS/156.0 Mobile/15E148', 'presenter=gpu', false],
   ])
     await exercise(userAgent, query, split);
   for (const failure of ['constructor', 'canvas', 'metadata', 'early'])
-    await exercise('Chrome/156', 'presenter=pixels', true, failure);
+    await exercise('Firefox/159', '', true, failure);
   await exercise('Firefox/159', '', true, 'first-helper');
-  await exercise('Firefox/159', 'presenter=direct', false, 'second-helper');
   await exercise('Firefox/159', '', true, 'thread');
   const urls = {
     'game-runtime-worker.js': '/releases/runtime/game-runtime-worker.js',
@@ -350,8 +346,8 @@ async function exercise(userAgent, query, expectedSplit, failureMode, assetUrls)
     'ps2web.wasm': '/releases/wasm/ps2web.wasm',
     'ps2web.data': '/releases/data/ps2web.data',
   };
-  await exercise('Chrome/156', '', true, undefined, urls);
-  await exercise('Firefox/159', 'presenter=direct', false, undefined, urls);
+  await exercise('Chrome/156', '', false, undefined, urls);
+  await exercise('Firefox/159', '', true, undefined, urls);
   console.log(
     'PASS: mapped/legacy worker URLs, renderer selection, worker-crash recovery, pause generations, input ordering, shared audio counters and card dispatch'
   );
