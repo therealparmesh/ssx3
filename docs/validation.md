@@ -149,6 +149,23 @@ cancellation, and verifies control spacing from 320 × 568 to 768 × 1024. The 3
 checks CSS-pixel rendering at a device pixel ratio of three. Physical phone stability remains
 unverified.
 
+### Two-frame WebGPU presentation
+
+Use `?presenter=gpu` to test inline vector execution with two queued images. Chromium keeps
+the fields on the GPU. Desktop Firefox uses a separate WebGPU worker with shared pixel slots
+so rendering cannot block its refresh callback. Firefox on iOS follows the mobile WebKit path.
+The normal URL uses the three-slot presenter. Use matching worker scripts and Wasm.
+
+```sh
+SSX3_TEST_URL='http://127.0.0.1:8620/?presenter=gpu' node scripts/test_browser_gpu_startup.cjs firefox
+SSX3_TEST_URL='http://127.0.0.1:8620/?presenter=gpu' node scripts/test_browser_gpu_startup.cjs chrome
+```
+
+After startup, the test destroys the active GPU device. It requires one replacement device,
+60 more frame submissions and no additional game worker starts. The separate rejection case
+still checks that a failed startup preserves the memory card. Measure race pacing separately
+from deliberate device loss.
+
 ### JSPI recovery
 
 For the separate main-thread JSPI build, serve a compatible private runtime state from the player

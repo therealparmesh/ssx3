@@ -116,7 +116,7 @@ EM_JS(void, ps2_webgpu_queue_frame,
         const canvas = Module.canvas;
         const context = canvas.getContext('webgpu');
         const layout = pipeline.getBindGroupLayout(0);
-        Module.surfaceFrames = [];
+        const frames = Module.surfaceFrames = [];
         Module.surfaceFree = [{}, {}, {}];
         // Four field addresses rotate through the scratch buffer. Keep the
         // display bindings on that cycle, independent of the three queued
@@ -136,6 +136,7 @@ EM_JS(void, ps2_webgpu_queue_frame,
         Module.surfacePrimed = false;
         const clock = Module.surfaceClock = ps2webFrameClock();
         const present = (now) => {
+            if (Module.surfaceFrames !== frames) return; // Retired device.
             if (!Module.paused && !Module.failed && !Module.stoppedForReload) {
                 if (Module.surfaceFrames.length >= 2) Module.surfacePrimed = true;
                 const frame = Module.surfacePrimed && clock.due(now) && Module.surfaceFrames.shift();
@@ -2446,7 +2447,7 @@ void map_checkpoint() {
 #endif
 
 void submit(WGPUTextureView present_view = nullptr, WGPUBuffer copy_target = nullptr, std::uint64_t copy_bytes = 0,
-            WGPUBuffer copy_source = nullptr, std::uint64_t copy_offset = 0) {
+            WGPUBuffer copy_source = nullptr, std::uint64_t copy_offset = 0, bool surface_frame = false) {
     WGPUBuffer src_buf = copy_source ? copy_source : g_scratch;
     if (g_commands.empty() && !present_view) {
         if (copy_target) submit_copy(src_buf, copy_target, copy_bytes, copy_offset);
@@ -2694,7 +2695,7 @@ void submit(WGPUTextureView present_view = nullptr, WGPUBuffer copy_target = nul
         if (!recovery.lost) finish_checkpoint();
         recovery.append(g_arena.data(), g_arena.size(), 0, true);
         // Display submissions have flushed all pending palette changes.
-        if (copy_target && !copy_source && !recovery.lost) capture = checkpoint(enc);
+        if ((surface_frame || (copy_target && !copy_source)) && !recovery.lost) capture = checkpoint(enc);
     }
 #endif
     if (present_view) {
@@ -2970,7 +2971,7 @@ bool init(Mode m) {
 #ifdef __EMSCRIPTEN__
     // clang-format off
     if (!recovery.attempted)
-        recovery.enabled = EM_ASM_INT({ return typeof Module.transferFrame === 'function' && Module.gpuRecovery !== false; });
+        recovery.enabled = EM_ASM_INT({ return (typeof Module.transferFrame === 'function' || Module.recoverSurface) && Module.gpuRecovery !== false; });
     // clang-format on
     ps2_webgpu_manage_futures();
     const WGPUInstanceFeatureName timed_wait = WGPUInstanceFeatureName_TimedWaitAny;
@@ -3723,6 +3724,9 @@ bool has_surface() { return g_surface != nullptr; }
 
 bool present(const DisplaySource &src) {
     if (!g_surface) return false;
+#ifdef __EMSCRIPTEN__
+    if (g_buffered_surface && !check_device()) return false;
+#endif
     flush_all();
     const std::uint32_t current = field_base(g_field), previous = field_base(g_field - 1);
     static const bool weave_off = std::getenv("PS2_NO_DEINTERLACE") != nullptr;
@@ -3734,7 +3738,7 @@ bool present(const DisplaySource &src) {
     g_last_height = src.height;
 #ifdef __EMSCRIPTEN__
     if (g_buffered_surface) {
-        submit();
+        submit(nullptr, nullptr, 0, nullptr, 0, true);
         ps2_webgpu_queue_frame(reinterpret_cast<std::uintptr_t>(g_device), reinterpret_cast<std::uintptr_t>(g_queue),
                                reinterpret_cast<std::uintptr_t>(g_blit), reinterpret_cast<std::uintptr_t>(g_scratch), src.width * g_scale,
                                src.height * g_scale, current, previous, blend ? 1 : 0, g_options.widescreen ? 1 : 0);
@@ -3799,7 +3803,24 @@ bool restore_device() {
         EM_ASM({ if (Module.onHalt) Module.onHalt('Could not restore graphics. Export your memory card, then reload.'); });
         return false;
     };
-    if (!r.valid || r.overflow || g_surface || g_timestamps) return fail();
+    if (!r.valid || r.overflow || (g_surface && !g_buffered_surface) || g_timestamps) return fail();
+    const bool restore_surface = g_surface != nullptr;
+    if (restore_surface) {
+        // A scheduled animation callback must never submit old field bindings
+        // to the replacement canvas. The next frame starts a fresh RAF loop.
+        EM_ASM({
+            Module.surfaceFrames.length = 0;
+            Module.surfaceFrames = Module.surfaceClock = Module.surfaceFree = undefined;
+            Module.surfaceYield?.();
+            Module.surfaceYield = undefined;
+        });
+        wgpuBindGroupRelease(g_blit_group);
+        wgpuRenderPipelineRelease(g_blit);
+        retire_buffer(g_blit_params);
+        wgpuSurfaceRelease(g_surface);
+        g_surface = nullptr;
+        g_have_previous = false;
+    }
     // Settle old callbacks before reusing their slots on the new device.
     for (auto &c : g_copies) {
         if (c.busy && !c.complete) wait_until(c.complete, c.future);
@@ -3835,6 +3856,8 @@ bool restore_device() {
     wgpuAdapterRelease(g_adapter);
     wgpuInstanceRelease(g_instance);
     if (!init(g_mode)) return fail();
+    if (restore_surface && !attach_surface({SurfaceTarget::Canvas, nullptr, 0, nullptr, "#canvas", g_surface_width, g_surface_height}))
+        return fail();
     g_readback_cache.clear();
     g_decoded_used = 0;
     g_decoded_cache.clear();

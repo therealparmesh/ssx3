@@ -190,10 +190,10 @@ if (self.name !== 'em-pthread')
     });
     const agent = self.navigator?.userAgent || '';
     const chromium = /(?:Chrom(?:e|ium)|Edg)\//.test(agent);
-    const firefoxPresenter = config.splitPresenter && /Firefox\//.test(agent);
+    const firefoxPresenter = (config.splitPresenter || config.lowLatency) && /Firefox\//.test(agent);
     // FxiOS and CriOS use the mobile WebKit path, independently of branding.
     const iphone = /\biPhone\b/.test(agent);
-    const mobileWebKit = config.splitPresenter && !chromium && /AppleWebKit\/.*\bMobile\//.test(agent);
+    const mobileWebKit = (config.splitPresenter || config.lowLatency) && !chromium && /AppleWebKit\/.*\bMobile\//.test(agent);
     const shareDisplay = config.splitPresenter && (chromium || mobileWebKit);
     if (config.splitPresenter) {
       try {
@@ -213,7 +213,7 @@ if (self.name !== 'em-pthread')
         producer = ps2PixelProducer.create({
           canvas: config.canvas,
           port: config.presenterPort,
-          primeFrames: 3,
+          primeFrames: config.lowLatency ? 2 : 3,
           slotBytes: 4,
           prepareTexture: shareDisplay,
           url: assetUrl('pixel-presenter-worker.js'),
@@ -236,7 +236,9 @@ if (self.name !== 'em-pthread')
       noInitialRun: true,
       mainScriptUrlOrBlob: config.runtimeUrl,
       deferPthreads: !!config.threadPorts,
-      inlineVU: !!producer,
+      inlineVU: !!producer || !!config.lowLatency,
+      surfaceLimit: config.lowLatency ? 2 : 3,
+      recoverSurface: !producer && !!config.lowLatency,
       shareDisplay,
       locateFile: assetUrl,
       arguments: config.arguments,
@@ -253,7 +255,7 @@ if (self.name !== 'em-pthread')
       prepareCopyFrames: !!producer,
       // Coalesce graphics packet wakes. Present, download and other
       // synchronization commands still wake the consumer immediately.
-      batchRenderWakes: shareDisplay,
+      batchRenderWakes: shareDisplay || (!producer && !!config.lowLatency),
       yieldForBufferedFrames: true,
       stagedUploads: config.stagedUploads,
       print: (text) => host.event('log', text),
@@ -294,7 +296,7 @@ if (self.name !== 'em-pthread')
           else if (firefoxPresenter) ENV.PS2_GPU_SUBMIT_COMMANDS = '64';
           // Match the pool supplied by the client. A single helper owns both
           // EE and VU1, avoiding a second DMA stream and a separate 16 MiB ring.
-          if (producer) ENV.PS2_NO_VU_THREAD = '1';
+          if (Module.inlineVU) ENV.PS2_NO_VU_THREAD = '1';
           ENV.PS2_SCALE = config.scale;
           ENV.PS2_GPU_TIMESTAMPS = config.debug ? '1' : '0';
           if (config.lowPower) ENV.PS2_GPU_LOW_POWER = '1';

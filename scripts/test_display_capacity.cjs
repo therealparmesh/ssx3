@@ -55,6 +55,8 @@ const flush = () => new Promise((resolve) => setImmediate(resolve));
     [{ failed: true }, false],
     [{ stoppedForReload: true }, false],
     [{ surfaceFrames: [{}, {}] }, false],
+    [{ surfaceLimit: 2, surfaceFrames: [{}, {}] }, true],
+    [{ surfaceLimit: 2, surfaceFrames: [{}] }, false],
     [{ surfaceFrames: [{}] }, false],
     [{ surfaceFrames: [] }, false],
     [{ surfaceFrames: undefined }, false],
@@ -274,6 +276,27 @@ const flush = () => new Promise((resolve) => setImmediate(resolve));
     );
     f.Module.shownWaiters.shift()();
     await task;
+  }
+  {
+    const f = fixture();
+    const frames = [{}, {}, {}];
+    Object.assign(f.Module, {
+      bufferedSurface: false,
+      prepareCopyFrames: true,
+      surfaceLimit: 2,
+      blitFrames: frames,
+      blitClock: { refreshInterval: () => 1000 / 60 },
+    });
+    const task = f.wait(1);
+    for (const length of [3, 2]) {
+      assert.equal(frames.length, length);
+      assert.equal(f.safe(19), 1);
+      frames.pop();
+      f.wake();
+      await flush();
+    }
+    await task;
+    assert.equal(f.safe(19), 0, 'A single image leaves space for the second field');
   }
   for (const hz of [60, 90, 120, 144, 240]) {
     const f = fixture();

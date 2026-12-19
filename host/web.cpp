@@ -191,7 +191,7 @@ EM_JS(void, ps2web_frame_done, (int displayed), {
 EM_JS(int, ps2web_wait_capacity_safe, (double audio_ms), {
     if (Module.paused || Module.failed || Module.stoppedForReload) return 0;
     if (!Module.bufferedSurface) {
-        if (!Module.prepareCopyFrames || Module.blitFrames?.length !== 3) return 0;
+        if (!Module.prepareCopyFrames || (Module.blitFrames?.length !== 3 && Module.blitFrames?.length !== (Module.surfaceLimit || 3))) return 0;
         const refresh = Module.blitClock?.refreshInterval();
         // Copy preparation has already acknowledged the GS field. The EE can
         // refill audio while this renderer waits for an actual image slot.
@@ -199,7 +199,7 @@ EM_JS(int, ps2web_wait_capacity_safe, (double audio_ms), {
     }
     // A full queue needs capacity, not another completed image. Near 60 Hz,
     // use the actual presentation time rather than a potentially old RAF stamp.
-    if (Module.surfaceFrames?.length !== 3) return 0;
+    if (Module.surfaceFrames?.length !== 3 && Module.surfaceFrames?.length !== (Module.surfaceLimit || 3)) return 0;
     const refresh = Module.surfaceClock?.refreshInterval();
     // Rate conversion keeps audio within its reserve. Preserve each queued
     // image until presentation frees a slot, including on faster displays.
@@ -222,20 +222,23 @@ EM_ASYNC_JS(void, ps2web_wait_shown, (int capacity_only), {
     // tolerance. Keep the queued image while the split worker has a full
     // refresh of audio in reserve. A sustained slowdown still falls back to
     // the low-audio path instead of tying audio playback to a slow display.
-    const copy_capacity = frames?.length === 3 && Number.isFinite(refresh) && refresh > 0 &&
+    const full = () => frames?.length === 3 || frames?.length === (Module.surfaceLimit || 3);
+    const copy_capacity = full() && Number.isFinite(refresh) && refresh > 0 &&
         (refresh <= 1000 / 60 + 0.25 ||
          (Module.pixelProducer && !capacity_only && refresh < 20 && Module.audioQueuedMs() >= 40));
     const surface_refresh = Module.bufferedSurface ? Module.surfaceClock?.refreshInterval() : 0;
-    const controlled_surface = Module.bufferedSurface && frames?.length === 3 &&
+    // The low-latency surface normally waits at two. Its third slot remains
+    // available for low-audio fallback and must still apply backpressure.
+    const controlled_surface = Module.bufferedSurface && full() &&
         typeof Module._ps2web_audio_rate_stats === 'function' &&
         Number.isFinite(surface_refresh) && surface_refresh > 0 && surface_refresh <= 1000 / 60 + 0.25;
     if (controlled_surface || capacity_only || copy_capacity ||
-        (Module.yieldForBufferedFrames && Module.bufferedSurface && Module.surfaceFrames?.length === 3 &&
+        (Module.yieldForBufferedFrames && Module.bufferedSurface && full() &&
         Math.abs(Module.surfaceClock.refreshInterval() - 1000 / 60) <= 0.25)) {
         do {
             await new Promise(resolve => { Module.surfaceYield = resolve; });
         } while (!Module.paused && !Module.failed && !Module.stoppedForReload &&
-                 frames?.length === 3 && (controlled_surface || copy_capacity || Module.audioQueuedMs() >= (capacity_only ? 20 : 40)));
+                 full() && (controlled_surface || copy_capacity || Module.audioQueuedMs() >= (capacity_only ? 20 : 40)));
         return;
     }
     // Prepare the copy queue as well as the GPU queue before waiting. An
@@ -247,7 +250,7 @@ EM_ASYNC_JS(void, ps2web_wait_shown, (int capacity_only), {
 EM_JS(int, ps2web_should_wait_shown, (double audio_ms), {
     if (Module.paused || Module.failed || Module.stoppedForReload) return 0;
     const frames = Module.bufferedSurface || !Module.prepareCopyFrames ? Module.surfaceFrames : Module.blitFrames;
-    if (frames?.length === 3) {
+    if (frames?.length === 3 || frames?.length === (Module.surfaceLimit || 3)) {
         if (!Module.bufferedSurface && Module.prepareCopyFrames) {
             const refresh = Module.blitClock?.refreshInterval();
             if (Number.isFinite(refresh) && refresh > 0 &&

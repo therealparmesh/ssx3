@@ -12,7 +12,7 @@ execFileSync('python3', [
   root + '/web/frame-presentation.js',
   temp + '/frame-clock.js',
 ]);
-async function exercise(firefox, hasScheduler = false, hasAsyncWait = false, mobile = false) {
+async function exercise(firefox, hasScheduler = false, hasAsyncWait = false, mobile = false, primeFrames = 3, refill = true) {
   let raf,
     listener,
     shown = 0,
@@ -172,7 +172,7 @@ async function exercise(firefox, hasScheduler = false, hasAsyncWait = false, mob
     canvas: {},
     slotBytes: 4,
     prepareTexture: mobile,
-    primeFrames: 3,
+    primeFrames,
     onPresent() {
       ++shown;
     },
@@ -206,6 +206,27 @@ async function exercise(firefox, hasScheduler = false, hasAsyncWait = false, mob
   await publish(1);
   await publish(2);
   tick();
+  if (primeFrames === 2) {
+    assert.equal(shown, 1);
+    prepare();
+    assert.equal(wakes.length, 1, 'Arm before the producer publishes the spare');
+    const refresh = stamp + 1000 / 60;
+    if (refill) await publish(3);
+    stamp = wakeAt;
+    wakes.pop()('timed-out');
+    await Promise.resolve();
+    assert.equal(shown, refill ? 2 : 1, 'An early submission requires a spare at wake time');
+    stamp = refresh;
+    raf(stamp);
+    prepare();
+    assert.equal(shown, 2, 'Submit exactly once across the wake and refresh');
+    tick();
+    assert.deepEqual(pixels, refill ? [1, 2, 3] : [1, 2]);
+    assert.equal(producer.replacements, 0);
+    assert.deepEqual(failures, []);
+    producer.close();
+    return;
+  }
   assert.equal(shown, 0, 'Two images cannot satisfy full-depth startup');
   await publish(3);
   tick();
@@ -1171,6 +1192,8 @@ async function exercise(firefox, hasScheduler = false, hasAsyncWait = false, mob
   await exercise(false, false, false, true);
   await exercise(false, false, true, true);
   await exercise(true);
+  await exercise(true, false, true, false, 2);
+  await exercise(true, false, true, false, 2, false);
   await exercise(true, true, true);
   await exercise(false, true);
   await exercise(false, true, true);

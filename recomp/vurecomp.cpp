@@ -700,15 +700,47 @@ std::string generate(const Program &p, std::string &name, bool vu0 = false, std:
         }
     }
     std::set<int> shadowed;
-    for (std::uint32_t pc : pcs)
-        for (int reg : upper(word(p.code, pc + 4), true).shadow_reads) shadowed.insert(reg);
+    // Normalized shadows are local temporaries. The architectural register
+    // writes remain visible at every exit, including interpreter fallbacks.
+    // Propagate reads backwards over the same delay-slot edges as flag analysis.
+    const auto bit = [](int reg) { return std::uint64_t{1} << reg; };
+    std::map<std::uint32_t, std::uint64_t> needed, defined, used_after;
+    for (std::uint32_t pc : pcs) {
+        const auto u = upper(word(p.code, pc + 4), true);
+        for (int reg : u.shadow_reads) {
+            shadowed.insert(reg);
+            needed[pc] |= bit(reg);
+        }
+        // A lower write refreshes the entire shadow from architectural state.
+        // Masked arithmetic instead merges with the previous shadow.
+        if (lowers[pc].supported && lowers[pc].writes >= 0) defined[pc] |= bit(lowers[pc].writes);
+        if (u.target >= 0 && (!u.normalized || u.mask == 0xF)) defined[pc] |= bit(u.target);
+    }
+    auto work = pcs;
+    while (!work.empty()) {
+        const auto pc = work.back();
+        work.pop_back();
+        for (auto prev : preds[pc]) {
+            used_after[prev] |= needed[pc];
+            const auto extra = needed[pc] & ~defined[prev] & ~needed[prev];
+            if (extra) {
+                needed[prev] |= extra;
+                work.push_back(prev);
+            }
+        }
+    }
     name = std::format("vu{}_{:016X}", vu0 ? 0 : 1, p.key);
     std::string o = std::format(
         "void {}(Vu0Regs &r, std::uint8_t *mem) {{\n    if (!mem) return; // compilation warm-up, before any guest state access\n    FlagPipe fl;\n    fl.start(r);\n    bool pend = false, pendj = false, ending = false;\n    std::uint32_t jpc = 0;\n    (void)pend;\n    (void)pendj;\n    (void)ending;\n    (void)jpc;\n",
         name);
     if (!delay.empty())
         o += "    std::uint16_t bk = 0, next_bk = 0;\n    unsigned bi = 0;\n    (void)bk;\n    (void)next_bk;\n    (void)bi;\n";
-    for (int reg : shadowed) o += std::format("    v4u {} = vfix(vload({}));\n", shadow(reg), raw(reg));
+    for (int reg : shadowed) {
+        if (needed[p.entry & mask] & bit(reg))
+            o += std::format("    v4u {} = vfix(vload({}));\n", shadow(reg), raw(reg));
+        else
+            o += std::format("    v4u {};\n", shadow(reg));
+    }
     o += std::format("    goto {};\n", label(p.entry & mask));
     for (std::uint32_t pc : pcs) {
         const std::uint32_t lo = word(p.code, pc), hi = word(p.code, pc + 4);
@@ -748,9 +780,9 @@ std::string generate(const Program &p, std::string &name, bool vu0 = false, std:
         }
         o += body;
         const int lower_write = (hi & 0x80000000u) || !l.supported ? -1 : l.writes;
-        if (lower_write >= 0 && shadowed.count(lower_write))
+        if (lower_write >= 0 && (used_after[pc] & bit(lower_write)))
             o += std::format("{} = vfix(vload({})); ", shadow(lower_write), raw(lower_write));
-        if (u.target >= 0 && u.target != lower_write && shadowed.count(u.target)) {
+        if (u.target >= 0 && u.target != lower_write && (used_after[pc] & bit(u.target))) {
             if (!u.normalized)
                 o += std::format("{} = vfix(vload({})); ", shadow(u.target), raw(u.target));
             else if (u.mask == 0xF)

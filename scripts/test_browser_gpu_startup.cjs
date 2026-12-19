@@ -46,7 +46,7 @@ let browser;
               const base = ${JSON.stringify(new URL('.', url).href)};
               const originalImport = importScripts.bind(self);
               self.importScripts = (...urls) => originalImport(...urls.map(url => new URL(url, base).href));
-              let starts = 0, requests = 0;
+              let starts = 0, requests = 0, device;
               function observeThread(thread) {
                 const post = thread.postMessage.bind(thread);
                 thread.postMessage = (message, ...rest) => {
@@ -64,9 +64,22 @@ let browser;
               GPUAdapter.prototype.requestDevice = function(...args) {
                 ++requests;
                 if (${rejectDevice}) return Promise.reject(new Error('Controlled runtime device rejection'));
-                return requestDevice.apply(this, args);
+                return requestDevice.apply(this, args).then(value => (device = value));
               };
               self.addEventListener('message', ({data}) => {
+                if (data?.qaLoseSurface) {
+                  const notify = Module.onPresent;
+                  const old = device;
+                  let presented = 0;
+                  Module.onPresent = function(...args) {
+                    notify.apply(this, args);
+                    if (device !== old && ++presented === 60) {
+                      Module.onPresent = notify;
+                      self.postMessage({qaRestored: true, starts, requests});
+                    }
+                  };
+                  old.destroy();
+                }
                 if (data?.qaGpuStartup) self.postMessage({qaGpuStartupReply: data.id, starts, requests,
                   pauseReady: Module._ps2web_pause_ready?.()});
               });
@@ -148,6 +161,28 @@ let browser;
       const inline = url.searchParams.get('presenter') !== 'direct';
       assert.equal(workers.starts, inline ? 1 : 2, 'Unexpected number of native worker starts');
       assert(!state.failed && state.running);
+      if (url.searchParams.get('presenter') === 'gpu') {
+        await page.waitForFunction(() => Module._ps2web_frames() >= 180);
+        const restored = await page.evaluate(
+          () =>
+            new Promise((resolve, reject) => {
+              const timer = setTimeout(() => reject(Error('No presentations on replacement GPU')), 20000);
+              function reply({ data }) {
+                if (!data?.qaRestored) return;
+                clearTimeout(timer);
+                qaGpuRuntime.removeEventListener('message', reply);
+                resolve(data);
+              }
+              qaGpuRuntime.addEventListener('message', reply);
+              qaGpuRuntime.postMessage({ qaLoseSurface: true });
+            })
+        );
+        assert.equal(restored.requests, workers.requests + 1);
+        assert.equal(restored.starts, workers.starts);
+        assert.equal(await page.evaluate(() => !!Module.failed), false);
+        assert.deepEqual(errors, []);
+        observation.restored = restored;
+      }
     }
     await page.close();
   }

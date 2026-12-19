@@ -526,9 +526,10 @@ importScripts('./frame-clock.js');
     // A worker timeout can sit behind other browser tasks even with pixels ready.
     // Race it with a nonblocking wait at the predicted refresh. The private word
     // is never written or notified, so only the timeout can settle the wait.
-    // Firefox needs a spare on this path and checks for a completed upload
-    // again when the wait settles.
-    if (!wake || (firefox && (refill || pending.length < 2))) return;
+    // With a two-frame queue the next spare usually arrives after the upload
+    // task. Arm now, then require both the prepared image and its spare when
+    // the wait settles. Full-depth Firefox keeps the stricter arming check.
+    if (!wake || (firefox && (refill || (primeFrames === COUNT && pending.length < 2)))) return;
     const lead = firefox ? 0.75 : directTexture && !refill ? 2.5 : 0;
     const refresh = Math.max(nextStamp - lead, lastSubmit + 14);
     if (refresh > now) {

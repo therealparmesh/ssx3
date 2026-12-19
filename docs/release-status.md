@@ -3,6 +3,43 @@
 [Home](../README.md) · [Build guide](building.md) · [Validation](validation.md) ·
 [Earlier experiment log](https://github.com/therealparmesh/ssx3/blob/0cb7331922f05b3afcd6f11b777371028f56653d/docs/release-status.md)
 
+## December 19, 2026 · Two-frame WebGPU presentation
+
+The [two-frame mode](validation.md#two-frame-webgpu-presentation) keeps completed fields on
+the GPU in Chromium and runs vector instructions on the emulation thread. The compiler also skips normalized
+register copies that no instruction can read. Regenerating the game removed 6,511 of 16,079
+normalization expressions. This count measures generated source, not execution time.
+
+Chromium 159 on Linux ran Snow Jam through results with the iPhone worker policy, two logical
+CPUs and a Radeon 780M. Six windows covered 285 seconds and 17,101 submissions. The 99th
+percentile interval was 17.58 ms, the longest interval was 23.62 ms and the finish window
+peaked at 17.72 ms. The run recorded no screen-sized readbacks, image replacements or audio
+worklet underruns. Checkpoints and game data still require some GPU reads.
+
+The median time from queuing a GPU field to submitting it was 32.49 ms. A shorter queue
+reached 15.70 ms in a separate 30-second run but missed the timing gate at 28.63 ms.
+The two-field limit remains in place with a third slot for audio pressure. These times exclude
+input processing and physical scanout. The test did not measure iPhone hardware or speaker output.
+
+Firefox 162 on Linux recorded two late submissions at 32 commands per batch. Switching to
+64 commands reduced queue submissions from 14,149 to 8,860 in separate 30-second Snow Jam runs.
+The second run peaked at 23.06 ms, but a 90-second repeat missed twice and peaked at
+33.34 ms. A compute-only trial missed twice and a timer fallback missed four times. Neither
+trial was retained. The default Firefox presenter passed the same 90-second route with a
+23.92 ms maximum and no audio underruns.
+
+Desktop Firefox now uses an independent WebGPU presenter for the two-frame mode. It schedules
+a wake before the spare arrives and checks both images before submitting early. The change
+retains screen readbacks on Firefox. A 90-second test before the wake change passed once but
+missed twice on repeat. With the change, the 90-second test and six windows covering a full
+Snow Jam race through results passed on two logical CPUs. Across 22,500 submissions, the
+longest interval was 22.12 ms. The race peaked at 21.52 ms and its final window at 19.50 ms.
+No window recorded a replaced image, audio underrun, clipping, heap growth or clock mismatch.
+These measurements cover desktop Firefox 162.0.1 on Linux. The two-frame mode remains opt-in.
+
+Both browsers passed all 15 GPU fixture modes. During the worker startup test, each browser
+resumed presentation on one replacement device without starting another game worker.
+
 ## December 16, 2026 · Desktop WebGPU
 
 **All six runs passed the 25 ms timing gate.** The same local player submitted 32,399 frames over

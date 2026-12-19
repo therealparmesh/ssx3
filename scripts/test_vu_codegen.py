@@ -31,6 +31,28 @@ int main(int argc, char **argv) {
     const auto branch = [](unsigned op, unsigned is, unsigned it, unsigned from, unsigned to) {
         return (op << 25) | (is << 11) | (it << 16) | (((to - from - 8u) / 8u) & 0x7FFu);
     };
+    // VF3 is read after an ADD. A full definition makes its entry shadow
+    // unnecessary. A masked definition and a branch around the write both
+    // require the incoming value. The branch executes PC 8 as its delay slot.
+    for (int variant = 0; variant < 3; ++variant) {
+        Program p{0, 0, std::vector<std::uint8_t>(16384)};
+        const auto put = [&](unsigned pc, std::uint32_t lo, std::uint32_t hi) {
+            std::memcpy(p.code.data() + pc, &lo, 4);
+            std::memcpy(p.code.data() + pc + 4, &hi, 4);
+        };
+        const auto add = [](unsigned mask, unsigned fs, unsigned fd) {
+            return (mask << 21) | (2u << 16) | (fs << 11) | (fd << 6) | 0x28u;
+        };
+        put(0, variant == 2 ? branch(0x28, 1, 2, 0, 24) : nop, unop);
+        put(8, nop, unop);
+        put(16, nop, add(variant == 1 ? 8 : 15, 1, 3));
+        put(24, nop, add(15, 3, 4) | end);
+        put(32, nop, unop);
+        std::string name;
+        const auto code = generate(p, name);
+        const bool loads_entry = code.find("n3 = vfix(vload(r.vf[3]))") != std::string::npos;
+        if (loads_entry != (variant != 0) || code.find("n3 = ") == std::string::npos) return 2;
+    }
     for (int test = 0; test < 8; ++test) {
         Program p{static_cast<std::uint64_t>(test), 0, std::vector<std::uint8_t>(16384)};
         const auto put = [&](unsigned pc, std::uint32_t lo, std::uint32_t hi = unop) {

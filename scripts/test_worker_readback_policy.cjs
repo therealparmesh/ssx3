@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../web/game-runtime-worker.js'), 'utf8');
-async function exercise(userAgent, splitPresenter, failProducer = false, assetUrls, failDownload = false) {
+async function exercise(userAgent, splitPresenter, failProducer = false, assetUrls, failDownload = false, lowLatency = false) {
   let initialize,
     methods,
     producerUrl,
@@ -18,11 +18,11 @@ async function exercise(userAgent, splitPresenter, failProducer = false, assetUr
     poll,
     delay;
   const snapshots = [];
-  const firefoxPresenter = splitPresenter && /Firefox\//.test(userAgent);
-  const mobileWebKit = splitPresenter && /iPhone|iPad/.test(userAgent);
+  const firefoxPresenter = (splitPresenter || lowLatency) && /Firefox\//.test(userAgent);
+  const mobileWebKit = (splitPresenter || lowLatency) && /iPhone|iPad/.test(userAgent);
   const chromium = /(?:Chrom(?:e|ium)|Edg)\//.test(userAgent);
   const shareDisplay = splitPresenter && (mobileWebKit || chromium);
-  const adaptive = firefoxPresenter || shareDisplay;
+  const adaptive = splitPresenter && (firefoxPresenter || shareDisplay);
   const expected = Number(splitPresenter);
   const scope = {
     navigator: userAgent === undefined ? undefined : { userAgent },
@@ -88,6 +88,7 @@ async function exercise(userAgent, splitPresenter, failProducer = false, assetUr
     ps2PixelProducer: {
       create(options) {
         assert.equal(options.prepareTexture, shareDisplay);
+        assert.equal(options.primeFrames, lowLatency ? 2 : 3);
         producerUrl = String(options.url);
         if (failProducer) throw new Error('Controlled presenter failure');
         return { frames: [], close() {}, pause() {} };
@@ -107,7 +108,7 @@ async function exercise(userAgent, splitPresenter, failProducer = false, assetUr
   scope.self = scope;
   vm.runInContext(source, vm.createContext(scope));
   const threadPorts = /Firefox\//.test(userAgent)
-    ? Array.from({ length: splitPresenter ? 1 : 2 }, () => ({
+    ? Array.from({ length: splitPresenter || lowLatency ? 1 : 2 }, () => ({
         closed: false,
         close() {
           this.closed = true;
@@ -120,6 +121,7 @@ async function exercise(userAgent, splitPresenter, failProducer = false, assetUr
       session: 'fixture',
       config: {
         splitPresenter,
+        lowLatency,
         threadPorts,
         noCard: true,
         runtimeUrl: 'https://example.test/releases/player/ps2web.js',
@@ -146,7 +148,7 @@ async function exercise(userAgent, splitPresenter, failProducer = false, assetUr
       );
     assert.equal(
       scope.Module.batchRenderWakes,
-      mobileWebKit || (splitPresenter && /Chrom(?:e|ium)\//.test(userAgent))
+      (!splitPresenter && lowLatency) || shareDisplay
     );
     assert(imported);
     scope.Module.preRun[0]();
@@ -161,9 +163,11 @@ async function exercise(userAgent, splitPresenter, failProducer = false, assetUr
       'Unexpected split graphics command batch'
     );
     assert.equal(fatals, 0);
-    assert.equal(scope.Module.inlineVU, splitPresenter);
+    assert.equal(scope.Module.inlineVU, splitPresenter || lowLatency);
+    assert.equal(scope.Module.recoverSurface, !splitPresenter && lowLatency);
+    assert.equal(scope.Module.surfaceLimit, lowLatency ? 2 : 3);
     assert.equal(scope.Module.shareDisplay, shareDisplay);
-    assert.equal(scope.ENV.PS2_NO_VU_THREAD, splitPresenter ? '1' : undefined);
+    assert.equal(scope.ENV.PS2_NO_VU_THREAD, splitPresenter || lowLatency ? '1' : undefined);
     assert.equal(scope.PThread.unusedWorkers.length, threadPorts?.length ?? 0);
     if (threadPorts) {
       assert.deepEqual(scope.PThread.unusedWorkers, threadPorts);
@@ -314,7 +318,9 @@ async function exercise(userAgent, splitPresenter, failProducer = false, assetUr
   for (const agent of cases) {
     await exercise(agent, true);
     await exercise(agent, false);
+    await exercise(agent, false, false, undefined, false, true);
   }
+  await exercise('Firefox/162.0', true, false, undefined, false, true);
   await exercise('Chrome/156.0', true, false, undefined, true);
   await exercise('Chrome/156.0', true, true);
   await exercise('Firefox/159.0', true, true);
@@ -325,7 +331,7 @@ async function exercise(userAgent, splitPresenter, failProducer = false, assetUr
   await exercise('Chrome/156.0', true, false, mapped);
   await exercise('Firefox/159.0', true, false, mapped);
   console.log(
-    'PASS: 29 worker cases including status polling and pause acknowledgement; mapped/legacy presenter URLs, Chromium uncached Wasm streaming, MIME fallback and HTTP failures, Firefox/WebKit preservation, direct path and partial-startup cleanup'
+    'PASS: 42 worker cases including status polling and pause acknowledgement; mapped/legacy presenter URLs, Chromium uncached Wasm streaming, MIME fallback and HTTP failures, Firefox/WebKit preservation, direct path and partial-startup cleanup'
   );
 })().catch((error) => {
   console.error(error);

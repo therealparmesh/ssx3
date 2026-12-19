@@ -196,9 +196,10 @@ async function exercise(userAgent, query, expectedSplit, failureMode, assetUrls)
   assert.equal(calls[0][1].assetUrls, assetUrls || null);
   assert.equal(transferred, 1);
   assert.equal(initialized, 1);
+  const inline = expectedSplit || query === 'presenter=gpu';
   const helpers = workers.filter((w) => w.name === 'em-pthread');
-  assert.equal(helpers.length, userAgent.startsWith('Firefox/') ? (expectedSplit ? 1 : 2) : 0);
-  assert.equal(Module.inlineVU, expectedSplit);
+  assert.equal(helpers.length, userAgent.startsWith('Firefox/') ? (inline ? 1 : 2) : 0);
+  assert.equal(Module.inlineVU, inline);
   assert.equal(workers.length, (expectedSplit ? 2 : 1) + helpers.length);
   for (const [i, thread] of helpers.entries()) {
     const channel = ports[i + Number(expectedSplit)];
@@ -322,6 +323,7 @@ async function exercise(userAgent, query, expectedSplit, failureMode, assetUrls)
   assert.equal(Module._ps2web_audio_queued_ms(), 0);
   const config = calls[0][1];
   assert.equal(config.splitPresenter, expectedSplit);
+  assert.equal(config.lowLatency, query === 'presenter=gpu');
   assert.equal(config.discUrl, 'http://localhost/game/disc.iso');
   assert.equal(config.cardStorageOwned, true);
 }
@@ -332,6 +334,9 @@ async function exercise(userAgent, query, expectedSplit, failureMode, assetUrls)
     ['Firefox/158', 'presenter=direct', false],
     ['Chrome/156', 'presenter=direct', false],
     ['Chrome/156', 'presenter=pixels', true],
+    ['Firefox/158', 'presenter=gpu', true],
+    ['Chrome/156', 'presenter=gpu', false],
+    ['Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 FxiOS/156.0 Mobile/15E148', 'presenter=gpu', false],
   ])
     await exercise(userAgent, query, split);
   for (const failure of ['constructor', 'canvas', 'metadata', 'early'])

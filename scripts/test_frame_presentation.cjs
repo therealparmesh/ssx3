@@ -209,6 +209,10 @@ function makePresenter(kind) {
       assert.equal(ready().length + free().length, 3, 'The presentation pool never grows');
       if (gpu) assert.equal(uniforms, 4, 'GPU uniform buffers are allocated only once');
     },
+    retireSurface() {
+      Module.surfaceFrames = Module.surfaceFree = Module.surfaceClock = undefined;
+      uniforms = 0;
+    },
     sourceCanvases: () => canvases.length,
     resources: () => ({ writes, bundles, params }),
     resize(w, h) {
@@ -216,6 +220,20 @@ function makePresenter(kind) {
       Module.canvas.height = h;
     },
   };
+}
+
+// A device loss can leave an old RAF queued when the replacement device
+// has already published two fields. Only the new callback may consume them.
+{
+  const p = makePresenter('surface');
+  p.produce(1);
+  p.produce(2);
+  p.retireSurface();
+  p.produce(10);
+  p.produce(11);
+  p.refresh(0);
+  p.refresh(1000 / 60);
+  assert.deepEqual(p.presented.map((frame) => frame.value), [10, 11]);
 }
 
 // The fourth field reuses the first binding on the next cycle. The
