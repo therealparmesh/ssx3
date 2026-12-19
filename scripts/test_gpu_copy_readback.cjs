@@ -93,6 +93,7 @@ let browser;
       'normal',
       'compute-loss',
       'delayed-loss',
+      'hw-loss',
       'staged',
       'scale2',
       'scale3',
@@ -114,6 +115,7 @@ let browser;
       // Firefox also installs init scripts in the initial, insecure blank tab.
       if (typeof GPUAdapter === 'undefined') return;
       window.qaTestDeviceLoss = fault === 'compute-loss' || fault === 'delayed-loss';
+      window.qaTestHwDeviceLoss = fault === 'hw-loss';
       window.qaDelayedLoss = fault === 'delayed-loss';
       window.qaDevices = 0;
       window.qaBuffers = [];
@@ -300,9 +302,9 @@ let browser;
     assert.deepEqual(result.errors, []);
     assert.deepEqual(errors, []);
     assert.equal(result.native?.passed, true);
-    const recovery = mode === 'compute-loss' || mode === 'delayed-loss';
+    const recovery = mode === 'compute-loss' || mode === 'delayed-loss' || mode === 'hw-loss';
     assert.equal(result.devices, recovery ? 2 : 1);
-    if (recovery)
+    if (mode === 'compute-loss' || mode === 'delayed-loss')
       assert(
         result.buffers.some((b) => b.maxRead === 4194304 + 2048 && b.minRead < b.maxRead),
         'Exercise full and partial VRAM checkpoints on the same buffer'

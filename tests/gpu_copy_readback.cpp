@@ -694,12 +694,172 @@ void check_hw_direct_display(std::uint32_t scale) {
     std::uint32_t vram_word = 0;
     std::memcpy(&vram_word, vram.data() + off, 4);
     check(vram_word == 0x80c08040u, "HW direct display preserves fb_dirty for subsequent VRAM export");
+
+    // Exercise !b.zte -> b.zte HW target reuse on the same (fbp, fbw, fpsm, zbp, zpsm):
+    // Batch 1 activates HwTarget with ZTE=0; Batch 2 enables ZTE=1 and writes depth 0x00400000;
+    // a subsequent compute depth-tested sprite verifies t.z_range was initialized and exported.
+    {
+        ps2::gs::State s_noz{};
+        s_noz.prmodecont = s_noz.colclamp = 1;
+        s_noz.prim = 3u | 8u;
+        s_noz.ctx[0].frame = 1ull << 16;
+        s_noz.ctx[0].zbuf = 4ull | (1ull << 24); // PSMZ24 at page 4 (non-overlapping with fbp=0)
+        s_noz.ctx[0].scissor = (31ull << 16) | (15ull << 48);
+        s_noz.ctx[0].test = 0; // ZTE=0
+        ++ps2::gs::g_setup_generation;
+        auto emit_z_quad = [&](ps2::gs::State &st, int x0, int y0, int x1, int y1, std::uint32_t z, std::uint8_t r,
+                               std::uint8_t g, std::uint8_t b, std::uint8_t a) {
+            ps2::gs::Vertex q[4]{};
+            const int xs[4] = {x0, x1, x1, x0}, ys[4] = {y0, y0, y1, y1};
+            for (int i = 0; i < 4; ++i) {
+                q[i].x = xs[i] << 4;
+                q[i].y = ys[i] << 4;
+                q[i].z = z;
+                q[i].r = r;
+                q[i].g = g;
+                q[i].b = b;
+                q[i].a = a;
+                q[i].q = 1;
+            }
+            const ps2::gs::Vertex t0[3] = {q[0], q[1], q[2]};
+            const ps2::gs::Vertex t1[3] = {q[0], q[2], q[3]};
+            ps2::gs::gpu::draw(st, t0, 3);
+            ps2::gs::gpu::draw(st, t1, 3);
+        };
+        for (int i = 0; i < 8; ++i) emit_z_quad(s_noz, 0, 0, 32, 16, 0x00100000u, 0x10, 0x20, 0x30, 0x80);
+        // Flush Batch 1 (!b.zte) via kHwDisplay so HwTarget is active with empty z_range.
+        ps2::gs::gpu::display_async(color_source, output, width, height);
+        ps2::gs::gpu::wait_idle();
+        ps2::gs::gpu::service_recovery();
+        check(ps2::gs::gpu::take_ready_display(output, width, height, halved), "HW !zte batch flush");
+
+        ps2::gs::State s_z = s_noz;
+        s_z.ctx[0].test = (1ull << 16) | (1ull << 17); // ZTE=1, ZTST=ALWAYS
+        ++ps2::gs::g_setup_generation;
+        for (int i = 0; i < 8; ++i) emit_z_quad(s_z, 2, 2, 14, 14, 0x00400000u, 0x20, 0xa0, 0x40, 0x80);
+        // Compute depth-tested sprite at z=0x00200000 (must fail ZTST=GREATER against 0x00400000).
+        ps2::gs::State s_comp = s_z;
+        s_comp.prim = 6u; // Sprite -> compute
+        s_comp.ctx[0].test = (1ull << 16) | (3ull << 17); // ZTE=1, ZTST=GREATER
+        ++ps2::gs::g_setup_generation;
+        ps2::gs::Vertex sv[2]{};
+        sv[0].x = 4 << 4; sv[0].y = 4 << 4; sv[1].x = 12 << 4; sv[1].y = 12 << 4;
+        sv[1].z = 0x00200000u; sv[1].r = 0xff; sv[1].g = 0x00; sv[1].b = 0x00; sv[1].a = 0x80;
+        ps2::gs::gpu::draw(s_comp, sv, 2);
+        // Compute depth-tested sprite at z=0x00600000 (must pass ZTST=GREATER against 0x00400000).
+        sv[0].x = 8 << 4; sv[0].y = 4 << 4; sv[1].x = 12 << 4; sv[1].y = 12 << 4;
+        sv[1].z = 0x00600000u; sv[1].r = 0x00; sv[1].g = 0x00; sv[1].b = 0xff; sv[1].a = 0x80;
+        ps2::gs::gpu::draw(s_comp, sv, 2);
+        ps2::gs::gpu::download(vram.data(), 0, 8192, 0);
+        std::uint32_t fail_px = 0, pass_px = 0;
+        std::memcpy(&fail_px, vram.data() + ps2::gs::address32(0, 1, 6, 6), 4);
+        std::memcpy(&pass_px, vram.data() + ps2::gs::address32(0, 1, 10, 6), 4);
+        check(fail_px == 0x8040a020u, "HW !zte->zte transition exports depth to reject nearer compute sprite");
+        check(pass_px == 0x80ff0000u, "HW !zte->zte transition exports depth to accept farther compute sprite");
+    }
+}
+
+void check_hw_device_loss(std::uint32_t scale) {
+    const DisplaySource color_source{0, 1, ps2::gs::PSMCT32, 0, 0, 32, 16, false};
+    std::vector<std::uint32_t> bg(32 * 16, 0x80112233u);
+    ps2::gs::State transfer{};
+    transfer.bitbltbuf = 1ull << 48;
+    transfer.trxreg = 32 | (16ull << 32);
+    ps2::gs::gpu::image_begin(transfer);
+    ps2::gs::gpu::image_data(reinterpret_cast<const std::uint8_t *>(bg.data()), bg.size() * 4);
+    // Clear Z buffer at page 4 (PSMZ24) to 0x00100000.
+    std::vector<std::uint32_t> zbg(32 * 16, 0x00100000u);
+    transfer.bitbltbuf = (4ull << 32) | (1ull << 48) | (static_cast<std::uint64_t>(ps2::gs::PSMZ24) << 56);
+    ps2::gs::gpu::image_begin(transfer);
+    ps2::gs::gpu::image_data(reinterpret_cast<const std::uint8_t *>(zbg.data()), zbg.size() * 4);
+
+    ps2::gs::State state{};
+    state.prmodecont = state.colclamp = 1;
+    state.prim = 3u | 8u;
+    state.ctx[0].frame = 1ull << 16;
+    state.ctx[0].zbuf = 4ull | (1ull << 24);
+    state.ctx[0].scissor = (31ull << 16) | (15ull << 48);
+    state.ctx[0].test = (1ull << 16) | (2ull << 17); // ZTE=1, ZTST=GEQUAL
+    ++ps2::gs::g_setup_generation;
+    auto emit_quad = [&](int x0, int y0, int x1, int y1, std::uint32_t z, std::uint8_t r, std::uint8_t g, std::uint8_t b,
+                         std::uint8_t a) {
+        ps2::gs::Vertex q[4]{};
+        const int xs[4] = {x0, x1, x1, x0}, ys[4] = {y0, y0, y1, y1};
+        for (int i = 0; i < 4; ++i) {
+            q[i].x = xs[i] << 4;
+            q[i].y = ys[i] << 4;
+            q[i].z = z;
+            q[i].r = r;
+            q[i].g = g;
+            q[i].b = b;
+            q[i].a = a;
+            q[i].q = 1;
+        }
+        const ps2::gs::Vertex t0[3] = {q[0], q[1], q[2]};
+        const ps2::gs::Vertex t1[3] = {q[0], q[2], q[3]};
+        ps2::gs::gpu::draw(state, t0, 3);
+        ps2::gs::gpu::draw(state, t1, 3);
+    };
+    // Batch 1 (submitted via kHwDisplay): 18 opaque depth-tested triangles on left half,
+    // leaving HwTarget active with fb_dirty=true and z_dirty=true (no kHwExport yet).
+    for (int i = 0; i < 9; ++i) emit_quad(2, 2, 14, 14, 0x00500000u, 0x44, 0x88, 0xcc, 0x80);
+    std::vector<std::uint32_t> output;
+    std::uint32_t width = 0, height = 0;
+    ps2::gs::gpu::display_async(color_source, output, width, height);
+    ps2::gs::gpu::wait_idle();
+    ps2::gs::gpu::service_recovery();
+    bool halved = true;
+    check(ps2::gs::gpu::take_ready_display(output, width, height, halved), "Pre-loss HW direct display_async");
+    check(output[(6 * scale) * width + 6 * scale] == 0xffcc8844u, "Pre-loss HW left quad pixel");
+
+    // Queue a pending second HW batch on the right half, then destroy the WebGPU device
+    // while HwTarget is active, dirty, and has pending HW commands.
+    for (int i = 0; i < 9; ++i) emit_quad(18, 2, 30, 14, 0x00600000u, 0xee, 0x55, 0x22, 0x80);
+    EM_ASM({ window.qaLost = false; qaDevice.lost.then(() => { window.qaLost = true; }); qaDevice.destroy(); });
+    for (unsigned i = 0; i < 200 && !EM_ASM_INT({ return !!window.qaLost; }); ++i) emscripten_sleep(10);
+    check(EM_ASM_INT({ return !!window.qaLost; }), "HW device loss notification");
+
+    // 1. Direct HW display after recovery must show both the replayed left quad and pending right quad.
+    ps2::gs::gpu::display_async(color_source, output, width, height);
+    ps2::gs::gpu::wait_idle();
+    ps2::gs::gpu::service_recovery();
+    check(ps2::gs::gpu::take_ready_display(output, width, height, halved), "Post-loss HW direct display_async");
+    check(output[(0 * scale) * width + 0 * scale] == 0xff112233u, "Post-loss HW background pixel");
+    check(output[(6 * scale) * width + 6 * scale] == 0xffcc8844u, "Post-loss replayed HW left quad pixel");
+    check(output[(6 * scale) * width + 22 * scale] == 0xff2255eeu, "Post-loss pending HW right quad pixel");
+
+    // 2. HW -> compute depth transition after recovery: must export recovered dirty HW depth to VRAM.
+    ps2::gs::State comp = state;
+    comp.prim = 6u; // Sprite -> compute
+    comp.ctx[0].test = (1ull << 16) | (3ull << 17); // ZTE=1, ZTST=GREATER
+    ++ps2::gs::g_setup_generation;
+    ps2::gs::Vertex sv[2]{};
+    // Lower Z (0x00300000 < 0x00500000) must be rejected on left quad.
+    sv[0].x = 4 << 4; sv[0].y = 4 << 4; sv[1].x = 8 << 4; sv[1].y = 8 << 4;
+    sv[1].z = 0x00300000u; sv[1].r = 0xff; sv[1].g = 0x00; sv[1].b = 0x00; sv[1].a = 0x80;
+    ps2::gs::gpu::draw(comp, sv, 2);
+    // Higher Z (0x00700000 > 0x00600000) must pass on right quad.
+    sv[0].x = 20 << 4; sv[0].y = 4 << 4; sv[1].x = 24 << 4; sv[1].y = 8 << 4;
+    sv[1].z = 0x00700000u; sv[1].r = 0x10; sv[1].g = 0xf0; sv[1].b = 0x30; sv[1].a = 0x80;
+    ps2::gs::gpu::draw(comp, sv, 2);
+
+    // 3. Synchronous VRAM download after recovery + compute transition.
+    std::vector<std::uint8_t> vram(ps2::gs::kMemorySize);
+    ps2::gs::gpu::download(vram.data(), 0, 8192, 0);
+    std::uint32_t left_px = 0, right_comp_px = 0, right_hw_px = 0;
+    std::memcpy(&left_px, vram.data() + ps2::gs::address32(0, 1, 6, 6), 4);
+    std::memcpy(&right_comp_px, vram.data() + ps2::gs::address32(0, 1, 22, 6), 4);
+    std::memcpy(&right_hw_px, vram.data() + ps2::gs::address32(0, 1, 28, 10), 4);
+    check(left_px == 0x80cc8844u, "Post-loss VRAM preserves replayed HW color and rejects nearer compute sprite");
+    check(right_comp_px == 0x8030f010u, "Post-loss compute sprite passes farther depth over recovered HW RT");
+    check(right_hw_px == 0x802255eeu, "Post-loss VRAM preserves pending HW right quad outside compute sprite");
 }
 
 } // namespace
 int main() {
     const bool loss = EM_ASM_INT({ return !!window.qaTestDeviceLoss; });
-    if (loss) EM_ASM({ Module.transferFrame = function(){}; });
+    const bool hw_loss = EM_ASM_INT({ return !!window.qaTestHwDeviceLoss; });
+    if (loss || hw_loss) EM_ASM({ Module.transferFrame = function(){}; });
     ps2::gs::init();
     check(ps2::gs::gpu::mode() == ps2::gs::gpu::Mode::primary, "Actual GS GPU initialization");
     const std::uint32_t scale = std::getenv("PS2_SCALE") ? std::atoi(std::getenv("PS2_SCALE")) : 1;
@@ -848,6 +1008,7 @@ int main() {
     check_clipped_depth(scale);
     check_hw_triangles(scale);
     check_hw_direct_display(scale);
+    if (hw_loss) check_hw_device_loss(scale);
     ps2::gs::gpu::wait_idle();
     EM_ASM({window.qaProbe.result=({passed:true,frames:$0,pixels:$1,hash:$2>>>0,scale:$3,synchronous:true,nonzeroSourceOffset:$4,modulationCases:4,fadeCases:3,constantAlphaCases:1,varyingColorCases:3,varyingLineCases:3,failedReadbackCases:$5,disjointSetupSamples:6,coveragePixels:$6,combinedFadeTint:true,decodedTextureCases:5});},received,pixels,hash,scale,offset,failed_readback_cases,coverage_pixels);
     return 0;
