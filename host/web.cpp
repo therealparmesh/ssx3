@@ -167,12 +167,13 @@ EM_JS(double, ps2web_url_read, (const char *url, std::uint8_t *out, double size)
 });
 #endif
 EM_JS(char *, ps2web_disc_url, (), { return stringToNewUTF8(new URL(Module.discUrl, location.href).href); });
-EM_JS(void, ps2web_frame_done, (int displayed), {
-    if (Module.transferFrame) { if (Module.onFrame) Module.onFrame(!!displayed); return; }
+EM_JS(int, ps2web_frame_done, (int displayed, double budget_ms), {
+    if (Module.transferFrame) { if (Module.onFrame) Module.onFrame(!!displayed); return 0; }
     if (!Module.finishShown) {
         Module.shownWaiters = [];
         Module.finishShown = () => {
             Module.shownPending = false;
+            if (!Module.shownWaiters.length) return;
             const waiters = Module.shownWaiters;
             Module.shownWaiters = [];
             for (const resolve of waiters) resolve();
@@ -184,9 +185,18 @@ EM_JS(void, ps2web_frame_done, (int displayed), {
     // new frame's wait after the refresh has already been consumed.
     if (!Module.shownPending) {
         Module.shownPending = true;
-        requestAnimationFrame(Module.finishShown);
+        // The active GPU presenter already runs once per refresh. Before
+        // its first field (and on the copy path) keep a standalone wake.
+        if (Module.bufferedSurface && Module.surfaceFrames) Module.surfaceAck = Module.finishShown;
+        else requestAnimationFrame(Module.finishShown);
     }
     if (Module.onFrame) Module.onFrame(!!displayed);
+    // A texture-heavy field can finish after the refresh became due. If
+    // another render slice could cross that deadline, give the queued pair
+    // a chance to display first. The normal audio and capacity gates apply.
+    if (!Module.bufferedSurface || !Module.yieldForBufferedFrames || !(Module.surfaceFrames?.length >= 2)) return 0;
+    const refresh = Module.surfaceClock.refreshInterval();
+    return refresh > 0 && performance.now() - Module.surfacePresentedAt + budget_ms >= refresh ? 1 : 0;
 });
 EM_JS(int, ps2web_wait_capacity_safe, (double audio_ms), {
     if (Module.paused || Module.failed || Module.stoppedForReload) return 0;
@@ -1060,8 +1070,9 @@ int main(int argc, char **argv) {
     };
     for (;;) {
         bool displayed = false;
-        const ps2::Rendered rendered = ps2::render_pending(surface, copy ? blit : none, wait_shown, 6.0, &displayed);
-        if (rendered == ps2::Rendered::presented) ps2web_frame_done(displayed);
+        constexpr double slice_ms = 6.0;
+        const ps2::Rendered rendered = ps2::render_pending(surface, copy ? blit : none, wait_shown, slice_ms, &displayed);
+        if (rendered == ps2::Rendered::presented && ps2web_frame_done(displayed, slice_ms)) wait_shown();
         // Presentation already schedules a refresh wait before the next
         // image. Prepare its queued work immediately; another posted task
         // here can be delayed by input and waste that frame's render time.

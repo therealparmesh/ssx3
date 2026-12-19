@@ -1,4 +1,5 @@
 #include "gpu.hpp"
+#include "coverage.hpp"
 #include "hw_raster_wgsl.hpp"
 #include "readback_cache.hpp"
 #include "recovery_log.hpp"
@@ -182,6 +183,9 @@ EM_JS(void, ps2_webgpu_queue_frame,
                 }
             } else clock.reset();
             requestAnimationFrame(present);
+            const ack = Module.surfaceAck;
+            Module.surfaceAck = undefined;
+            if (ack) ack();
             const wake = Module.surfaceYield;
             Module.surfaceYield = undefined;
             if (wake) wake();
@@ -698,10 +702,23 @@ std::uint32_t push_params(const Params &values) {
     return static_cast<std::uint32_t>(g_param_records.size() - 1);
 }
 
+// WebGPU guarantees 65535 workgroups per dimension. Balance the rows
+// so only the last row has padding, bounded by the number of rows - 1.
+struct DispatchGrid {
+    std::uint32_t width, height;
+};
+
+constexpr DispatchGrid dispatch_grid(std::uint32_t groups) {
+    if (!groups) return {0, 0};
+    const auto rows = 1u + (groups - 1u) / 65535u;
+    return {1u + (groups - 1u) / rows, rows};
+}
+
 void dispatch_linear(Pipeline p, std::uint32_t items, std::uint32_t param) {
     const std::uint32_t groups = (items + 63) / 64;
     if (!groups) return;
-    g_commands.push_back({p, std::min(groups, 1024u), (groups + 1023) / 1024, param});
+    const auto grid = dispatch_grid(groups);
+    g_commands.push_back({p, grid.width, grid.height, param});
 }
 
 // Keep repeated uploads without reserving 16 MiB each on CPU and GPU.
@@ -1265,6 +1282,13 @@ bool plan_decodes(std::uint32_t prims, bool force_allow = false) {
         std::uint32_t key[9];
         key[0] = w[0] & 32768u;
         for (int j = 0; j < 8; ++j) key[j + 1] = w[kKey[j]];
+        // Only indexed formats consult the palette in convert(). Use an
+        // impossible slot so CLUT rotation cannot invalidate direct colors.
+        const auto psm = w[14];
+        if (psm != PSMT8 && psm != PSMT8H && psm != PSMT4 && psm != PSMT4HL && psm != PSMT4HH) {
+            key[5] = key[6] = 0;
+            key[8] = kClutSlots;
+        }
         const std::uint64_t h = hash_decode_key(key);
         bool shared = false;
         for (const CachedDecode &c : g_decoded_cache) {
@@ -1428,7 +1452,8 @@ RasterGrid build_grid(std::uint32_t prims) {
         const std::uint16_t prim = span.primitive;
         for (auto t = span.first; t < end; ++t) std::memcpy(halves + 2u * tile_fill[t]++, &prim, 2);
     }
-    return {tile_offset, list_offset, compact ? 1u : 0u, std::min(tiles, 1024u), (tiles + 1023) / 1024, tiles, total};
+    const auto grid = dispatch_grid(tiles);
+    return {tile_offset, list_offset, compact ? 1u : 0u, grid.width, grid.height, tiles, total};
 }
 
 void flush_batch() {
@@ -3233,6 +3258,11 @@ void draw(const State &st, const Vertex *v, int count) {
         miny = std::max(scay0, low(v[0].y, v[1].y, v[2].y, ofy));
         maxy = std::min(scay1, high(v[0].y, v[1].y, v[2].y, ofy));
         if (minx > maxx || miny > maxy) return;
+        // Skip empty microtriangles before packing attributes or building tile lists.
+        // Multisampling and hardware rasterization have their own coverage rules.
+        if (g_scale == 1 && !(g_hw.enabled && cache.hw_eligible) && (maxx - minx + 1) * (maxy - miny + 1) <= 16 &&
+            !covers_sample(v, area256 < 0, ofx + 16 * minx, ofy + 16 * miny, maxx - minx + 1, maxy - miny + 1))
+            return;
         // Store the original unsigned 12.4 components and their origin.
         // Subtract after unpacking so negative positions need no truncation.
         for (int i = 0; i < 3; ++i) rec[4 + i] = v[i].x | (v[i].y << 16);
@@ -3811,6 +3841,10 @@ bool restore_device() {
         EM_ASM({
             Module.surfaceFrames.length = 0;
             Module.surfaceFrames = Module.surfaceClock = Module.surfaceFree = undefined;
+            // The retired RAF cannot acknowledge an outstanding refresh.
+            const ack = Module.surfaceAck;
+            Module.surfaceAck = undefined;
+            if (ack) ack();
             Module.surfaceYield?.();
             Module.surfaceYield = undefined;
         });

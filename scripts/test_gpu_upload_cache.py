@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the renderer's actual upload-cache functions with poisoned backing storage."""
+"""Exercise texture decode keys and the upload cache with poisoned backing storage."""
 
 import argparse
 import re
@@ -22,8 +22,15 @@ initialize = next(
     for line in source.splitlines()
     if line.strip().startswith("g_cache_copy.") or line.strip().startswith("g_cache_copy =")
 )
+# Compile the same key construction used by plan_decodes. Palette slots
+# rotate independently of texture addresses, including after device recovery.
+plan = source.index("bool plan_decodes(")
+key_start = source.index("        std::uint32_t key[9];", plan)
+key_end = source.index("        const std::uint64_t h =", key_start)
+key_fields = source.index("    static const int kKey[]", plan)
 fixture = (
     r"""#include "gs/gpu/upload_history.hpp"
+#include "gs/gs.hpp"
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -44,6 +51,41 @@ void wgpuQueueWriteBuffer(void *, void *, std::uint64_t offset, const void *byte
     ++writes;
     std::memcpy(gpu.data() + offset, bytes, size);
 }
+"""
+    + source[
+        source.index("constexpr std::uint32_t kClutSlots =") : source.index("constexpr std::uint32_t kClutEntries =")
+    ]
+    + r"""
+namespace decode_test {
+using namespace ps2::gs;
+auto decode_key(const std::array<std::uint32_t, 25> &w) {
+"""
+    + source[key_fields : source.index("\n", key_fields) + 1]
+    + source[key_start:key_end]
+    + r"""
+    return std::to_array(key);
+}
+void check_decode_keys() {
+    const auto verify = [](Psm format, bool indexed) {
+        std::array<std::uint32_t, 25> setup{};
+        setup[14] = format;
+        const auto original = decode_key(setup);
+        check(original.back() == (indexed ? 0u : kClutSlots), "Palette eviction sentinel");
+        for (unsigned field : {16, 17, 22}) {
+            auto changed = setup;
+            changed[field] = 1;
+            check((decode_key(changed) != original) == indexed, "Palette dependency");
+        }
+        for (unsigned field : {12, 13, 15}) {
+            auto changed = setup;
+            changed[field] = 1;
+            check(decode_key(changed) != original, "Texture address or size ignored");
+        }
+    };
+    for (auto format : {PSMCT32, PSMCT24, PSMCT16, PSMCT16S, PSMZ32, PSMZ24, PSMZ16, PSMZ16S}) verify(format, false);
+    for (auto format : {PSMT8, PSMT4, PSMT8H, PSMT4HL, PSMT4HH}) verify(format, true);
+}
+} // namespace decode_test
 """
     + cache
     + r"""
@@ -69,6 +111,7 @@ void verify(std::uint64_t key, const std::vector<std::uint8_t> &bytes, std::uint
     check(!cache_find(key, collision.data(), collision.size(), found), "Hash collision returned another payload");
 }
 int main() {
+    decode_test::check_decode_keys();
     reset();
     // Fill the tail, retire that batch, then cross the wrap with an
     // outstanding upload. The two regions must never share one write.
@@ -114,7 +157,7 @@ int main() {
     verify(999, bytes, offset);
     std::vector<std::uint8_t> too_big(kCacheWords + 1, 0);
     check(!cache_insert(1000, too_big.data(), too_big.size(), offset), "Oversized entry was accepted");
-    std::puts("PASS: poisoned upload cache, 513 payloads, hash collisions, padding, ring wrap and pinned-entry eviction");
+    std::puts("PASS: texture keys, poisoned upload cache, 513 payloads, hash collisions, padding, ring wrap and pinned-entry eviction");
 }
 """
 )
@@ -130,6 +173,7 @@ with tempfile.TemporaryDirectory(prefix="ssx3-upload-cache-") as directory:
             "-O2",
             *flags,
             "-I" + str(root / "runtime/src"),
+            "-I" + str(root / "runtime/include"),
             str(cpp),
             "-o",
             str(binary),

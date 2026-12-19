@@ -5,7 +5,14 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../web/game-runtime-worker.js'), 'utf8');
-async function exercise(userAgent, splitPresenter, failProducer = false, assetUrls, failDownload = false, lowLatency = false) {
+async function exercise(
+  userAgent,
+  splitPresenter,
+  failProducer = false,
+  assetUrls,
+  failDownload = false,
+  lowLatency = false
+) {
   let initialize,
     methods,
     producerUrl,
@@ -146,10 +153,7 @@ async function exercise(userAgent, splitPresenter, failProducer = false, assetUr
           'https://example.test/releases/player/'
         ).href
       );
-    assert.equal(
-      scope.Module.batchRenderWakes,
-      (!splitPresenter && lowLatency) || shareDisplay
-    );
+    assert.equal(scope.Module.batchRenderWakes, (!splitPresenter && lowLatency) || shareDisplay);
     assert(imported);
     scope.Module.preRun[0]();
     assert.equal(
@@ -253,9 +257,9 @@ async function exercise(userAgent, splitPresenter, failProducer = false, assetUr
         assert.equal(firstPoll(), 3);
         scope.Module.paused = false;
       }
-      assert.equal(delay, splitPresenter ? 50 : 16);
+      assert.equal(delay, 50);
       scope.Module.onPresent();
-      assert.deepEqual(snapshots, splitPresenter ? [0, 1] : [0]);
+      assert.deepEqual(snapshots, [0, 1]);
       poll();
       assert.deepEqual(snapshots, [0, 1], 'No redundant sample after a release');
       poll();

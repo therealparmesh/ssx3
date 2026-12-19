@@ -212,8 +212,8 @@ fn cache_bits_at(offset: u32, bit: u32, count: u32) -> u32 {
 
 
 @compute @workgroup_size(64)
-fn upload(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = gid.x + gid.y * 64u * 1024u;
+fn upload(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) grid: vec3u) {
+    let i = gid.x + gid.y * 64u * grid.x;
     if (i >= prm(2u)) {
         return;
     }
@@ -256,8 +256,8 @@ fn upload(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 
 @compute @workgroup_size(64)
-fn copy_read(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = gid.x + gid.y * 64u * 1024u;
+fn copy_read(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) grid: vec3u) {
+    let i = gid.x + gid.y * 64u * grid.x;
     let w = prm(5u);
     let n = SCALE * SCALE;
     if (i >= w * prm(6u) * n) {
@@ -273,8 +273,8 @@ fn copy_read(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 
 @compute @workgroup_size(64)
-fn copy_write(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = gid.x + gid.y * 64u * 1024u;
+fn copy_write(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) grid: vec3u) {
+    let i = gid.x + gid.y * 64u * grid.x;
     let w = prm(5u);
     let h = prm(6u);
     let n = SCALE * SCALE;
@@ -1149,8 +1149,8 @@ fn shade_at(sp: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32, kind: u
 }
 
 @compute @workgroup_size(64)
-fn decode(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = gid.x + gid.y * 64u * 1024u;
+fn decode(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) grid: vec3u) {
+    let i = gid.x + gid.y * 64u * grid.x;
     let total = prm(2u);
     if (i >= total) {
         return;
@@ -1176,8 +1176,8 @@ fn decode(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 
 @compute @workgroup_size(64)
-fn snapshot(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = gid.x + gid.y * 64u * 1024u;
+fn snapshot(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) grid: vec3u) {
+    let i = gid.x + gid.y * 64u * grid.x;
     if (i >= prm(1u)) {
         return;
     }
@@ -1185,8 +1185,8 @@ fn snapshot(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 
 @compute @workgroup_size(64)
-fn resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = prm(0u) + gid.x + gid.y * 64u * 1024u;
+fn resolve(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) grid: vec3u) {
+    let i = prm(0u) + gid.x + gid.y * 64u * grid.x;
     if (i >= 1048576u) {
         return;
     }
@@ -1194,8 +1194,9 @@ fn resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 
 @compute @workgroup_size(16, 16)
-fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
-    let index = wid.x + wid.y * 1024u;
+fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>,
+          @builtin(num_workgroups) grid: vec3u) {
+    let index = wid.x + wid.y * grid.x;
     let grid_mode = prm(7u) & 3u;
     let no_wrap = (prm(7u) & 4u) != 0u;
     let direct = grid_mode == 2u;

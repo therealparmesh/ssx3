@@ -276,13 +276,10 @@ if (self.name !== 'em-pthread')
       // scheduling two DOM messages for every frame rendered in this worker.
       onPresent() {
         ++shown;
-        // The split renderer already receives one release per displayed frame.
-        // Sample after submission, keeping an independent 16 ms task out of
-        // the refresh window. Pauses still need prompt acknowledgement.
-        if (producer) {
-          publish();
-          publishedSincePoll = true;
-        }
+        // Sample after the direct submission or split presenter release.
+        // The watchdog below covers startup, pauses and stalled displays.
+        publish();
+        publishedSincePoll = true;
       },
       preRun: [
         () => {
@@ -332,12 +329,10 @@ if (self.name !== 'em-pthread')
           cardPendingAddress: Module._ps2web_card_pending_address(),
           cardExists: FS.analyzePath(card).exists,
         });
-        statusTimer = producer
-          ? setInterval(() => {
-              if (!publishedSincePoll || Module.paused) publish();
-              publishedSincePoll = false;
-            }, 50)
-          : setInterval(publish, 16);
+        statusTimer = setInterval(() => {
+          if (!publishedSincePoll || Module.paused) publish();
+          publishedSincePoll = false;
+        }, 50);
       },
     };
     if (producer) {

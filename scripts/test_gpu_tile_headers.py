@@ -20,6 +20,8 @@ layout_start = source.index("constexpr std::uint32_t kPrimWords")
 layout_end = source.index("constexpr std::uint32_t kSetupWords", layout_start)
 fixture = (
     r"""
+#include "gs/gpu/coverage.hpp"
+#include <random>
 #include <array>
 #include <cassert>
 #include <cstdint>
@@ -28,6 +30,7 @@ fixture = (
 #include <algorithm>
 #include <vector>
 """
+    + source[source.index("struct DispatchGrid {") : source.index("void dispatch_linear(")]
     + source[layout_start:layout_end]
     + r"""
 namespace geometry {
@@ -164,7 +167,48 @@ void check(unsigned stride, unsigned total) {
     assert(offset==total);
     if(total&1) assert((g_arena.words.back()>>16)==0);
 }
+struct Point { unsigned x, y; };
+
+void check_coverage() {
+    // Independent reference matching triangle_weights and edge_in. Test both
+    // windings, fractional positions, exact edge ties and clipped rectangles.
+    std::mt19937 random(123);
+    for (unsigned trial = 0; trial < 200000; ++trial) {
+        Point v[3];
+        const unsigned quantum = trial % 3 == 0 ? 16 : 1;
+        for (auto &p : v) p = {unsigned(64 + random()%129 / quantum * quantum),
+                               unsigned(64 + random()%129 / quantum * quantum)};
+        const auto cross = [](Point a, Point b, Point p) {
+            return (float(a.x) - p.x) * (float(b.y) - p.y) - (float(a.y) - p.y) * (float(b.x) - p.x);
+        };
+        const float area = cross(v[0], v[1], v[2]);
+        if (!area) continue;
+        const unsigned w = 1 + random()%16, h = 1 + random()%(16/w);
+        const unsigned x = 80 + random()%65, y = 80 + random()%65;
+        bool hit = false;
+        for (unsigned j = 0; j < h; ++j) for (unsigned i = 0; i < w; ++i) {
+            bool inside = true;
+            for (unsigned k = 0; k < 3; ++k) {
+                const Point a = v[k], b = v[(k+1)%3];
+                const bool inclusive = (a.y > b.y || (a.y == b.y && a.x < b.x)) != (area < 0);
+                const float weight = cross(a, b, {x + i*16, y + j*16}) / area;
+                inside &= weight > 0 || (inclusive && weight == 0);
+            }
+            hit |= inside;
+        }
+        assert(ps2::gs::gpu::covers_sample(v, area < 0, x, y, w, h) == hit);
+    }
+    Point large[] = {{65000, 0}, {65000, 1}, {65001, 1}};
+    assert(ps2::gs::gpu::covers_sample(large, true, 0, 0, 1, 1));
+}
 int main() {
+    check_coverage();
+    for (unsigned n : {0u, 1u, 1023u, 1024u, 1025u, 65535u, 65536u, 65537u, 262144u, 4194304u}) {
+        auto grid = dispatch_grid(n);
+        assert(grid.width <= 65535 && grid.height <= 65535);
+        assert(grid.width * grid.height >= n);
+        assert(n == 0 || grid.width * grid.height - n < grid.height);
+    }
     geometry::check();
     check_grid();
     for(auto stride : {128,256,384})
@@ -177,8 +221,8 @@ with tempfile.TemporaryDirectory() as directory:
     path.write_text(fixture)
     exe = path.with_suffix("")
     options = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"] if args.sanitize else []
-    subprocess.run([args.cxx, "-std=c++20", "-O2", *options, str(path), "-o", str(exe)], check=True)
+    subprocess.run([args.cxx, "-std=c++20", "-O2", "-I" + str(root / "runtime/src"), *options, str(path), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
 print(
-    "PASS: direct grids and 27 tile list cases across three scales, including 18-bit overflow and odd list tails"
+    "PASS: triangle coverage, direct grids and 27 tile list cases across three scales, including 18-bit overflow and odd list tails"
 )

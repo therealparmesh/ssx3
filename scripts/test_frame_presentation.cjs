@@ -160,6 +160,7 @@ function makePresenter(kind) {
   };
   const objects = [device, queue, { getBindGroupLayout: () => ({}) }, {}];
   const Module = {
+    bufferedSurface: gpu,
     canvas: { width: 8, height: 6, getContext: (name) => (name === 'webgpu' ? surface : copy) },
     paused: false,
     failed: false,
@@ -186,11 +187,18 @@ function makePresenter(kind) {
     ? 'device_ptr,queue_ptr,pipeline_ptr,pixels_ptr,width,height,current,previous,blend,wide'
     : 'rgba,width,height,wide';
   const send = vm.runInContext('(function(' + args + '){' + body + '})', context);
+  const host = fs.readFileSync(path.join(root, 'host/web.cpp'), 'utf8');
+  const doneStart = host.indexOf('EM_JS(int, ps2web_frame_done,');
+  assert(doneStart >= 0);
+  const doneBody = host.slice(host.indexOf(', {', doneStart) + 3, host.indexOf('\n});', doneStart));
+  const done = vm.runInContext('(function(displayed,budget_ms=6){' + doneBody + '})', context);
   const ready = () => (gpu ? Module.surfaceFrames : Module.blitFrames);
   const free = () => (gpu ? Module.surfaceFree : Module.blitFree);
   return {
     Module,
     presented,
+    done,
+    callbackCount: () => callbacks.length,
     produce(value, width = 4, height = 3, wide = 0) {
       if (gpu) send(0, 1, 2, 3, width, height, value, value - 1, 0, wide);
       else {
@@ -210,7 +218,13 @@ function makePresenter(kind) {
       if (gpu) assert.equal(uniforms, 4, 'GPU uniform buffers are allocated only once');
     },
     retireSurface() {
-      Module.surfaceFrames = Module.surfaceFree = Module.surfaceClock = undefined;
+      const start = source.indexOf(
+        'Module.surfaceFrames.length = 0;',
+        source.indexOf('bool restore_device() {')
+      );
+      const end = source.indexOf('\n        });', start);
+      assert(start >= 0 && end > start);
+      vm.runInContext('(function(){' + source.slice(start, end) + '})()', context);
       uniforms = 0;
     },
     sourceCanvases: () => canvases.length,
@@ -222,18 +236,86 @@ function makePresenter(kind) {
   };
 }
 
+// A field acknowledgement follows the same refresh even when the first
+// queued image is waiting for its spare. No parallel RAF or empty array churn.
+{
+  const p = makePresenter('surface');
+  p.produce(1);
+  p.done(true);
+  p.done(true);
+  assert.equal(p.callbackCount(), 1);
+  let wakes = 0;
+  p.Module.shownWaiters.push(() => ++wakes);
+  p.refresh(0);
+  assert.equal(wakes, 1);
+  assert.equal(p.Module.shownPending, false);
+  assert.equal(p.presented.length, 0);
+  const idleWaiters = p.Module.shownWaiters;
+  p.produce(2);
+  p.done(true);
+  p.refresh(1000 / 60);
+  assert.equal(p.Module.shownWaiters, idleWaiters);
+  assert.equal(p.Module.shownPending, false);
+  assert.equal(p.presented.length, 1);
+  assert.equal(wakes, 1);
+}
+{
+  const p = makePresenter('surface');
+  p.done(false);
+  p.done(false);
+  assert.equal(p.callbackCount(), 1, 'Coalesce standalone refresh before the first GPU field');
+}
+
+// A render slice may consume the rest of the refresh. Only yield early
+// with a spare image, a known presentation time and an active GPU presenter.
+{
+  const p = makePresenter('surface');
+  p.Module.yieldForBufferedFrames = true;
+  p.produce(1);
+  p.produce(2);
+  assert.equal(p.done(true), 0, 'No deadline before the first submission');
+  p.refresh(0);
+  p.Module.surfacePresentedAt = -15;
+  assert.equal(p.done(true), 0, 'Keep producing until a spare image exists');
+  p.produce(3);
+  assert.equal(p.done(true), 1, 'The next slice would cross the refresh deadline');
+  p.Module.surfacePresentedAt = -2;
+  assert.equal(p.done(true), 0, 'Enough time remains for another slice');
+  p.Module.surfacePresentedAt = -20;
+  assert.equal(p.done(true), 1, 'An overdue refresh takes priority');
+  assert.equal(p.callbackCount(), 1);
+  p.refresh(1000 / 60);
+  assert.deepEqual(
+    p.presented.map((frame) => frame.value),
+    [1, 2]
+  );
+}
+
 // A device loss can leave an old RAF queued when the replacement device
 // has already published two fields. Only the new callback may consume them.
 {
   const p = makePresenter('surface');
   p.produce(1);
   p.produce(2);
+  p.done(true);
+  const releases = [];
+  p.Module.shownWaiters.push(() => releases.push('shown'));
+  p.Module.surfaceYield = () => releases.push('yield');
   p.retireSurface();
+  assert.deepEqual(releases, ['shown', 'yield']);
+  assert.equal(p.Module.shownPending, false);
+  assert.equal(p.Module.surfaceAck, undefined);
   p.produce(10);
   p.produce(11);
+  p.done(true);
+  p.Module.shownWaiters.push(() => releases.push('replacement'));
   p.refresh(0);
+  assert.deepEqual(releases, ['shown', 'yield', 'replacement']);
   p.refresh(1000 / 60);
-  assert.deepEqual(p.presented.map((frame) => frame.value), [10, 11]);
+  assert.deepEqual(
+    p.presented.map((frame) => frame.value),
+    [10, 11]
+  );
 }
 
 // The fourth field reuses the first binding on the next cycle. The

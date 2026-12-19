@@ -40,6 +40,12 @@ python3 tests/test_asset_pack_http.py
 python3 scripts/test_web_workflow.py
 ```
 
+The tile test compares the CPU coverage check with a floating-point edge reference over 200,000
+randomized trials. It also checks dispatch sizes around the WebGPU limit of 65,535 workgroups per
+dimension. The upload test checks that palette changes invalidate indexed texture keys while
+preserving direct-color keys. Run the browser fixtures below as well to exercise the compiled
+shaders.
+
 Run the player checks in Bash. The loop stops at the first failure.
 
 ```bash
@@ -151,15 +157,15 @@ unverified.
 
 ### Two-frame WebGPU presentation
 
-The default worker runs vector instructions inline with two queued images. Chromium keeps
-the fields on the GPU. Desktop Firefox uses a separate WebGPU worker with shared pixel slots
-so rendering cannot block its refresh callback. Firefox on iOS follows the mobile WebKit path.
-All devices load the same release. Use matching worker scripts and Wasm.
+The default worker runs vector instructions inline with two queued images. Chromium keeps the fields
+on the GPU. Desktop Firefox uses a separate WebGPU worker with shared pixel slots so rendering
+cannot block its refresh callback. Firefox on iOS follows the mobile WebKit path. All devices load
+the same release. Use matching worker scripts and Wasm.
 
-After startup, the GPU startup test destroys the active GPU device. It requires one replacement device,
-60 more frame submissions and no additional game worker starts. The separate rejection case
-still checks that a failed startup preserves the memory card. Measure race pacing separately
-from deliberate device loss.
+After startup, the GPU startup test destroys the active GPU device. It requires one replacement
+device, 60 more frame submissions and no additional game worker starts. The separate rejection case
+still checks that a failed startup preserves the memory card. Measure race pacing separately from
+deliberate device loss.
 
 ### JSPI recovery
 
@@ -191,6 +197,29 @@ CPU affinity, profile state and course before each run.
 
 The [release criteria](release-status.md#release-criteria) apply to every measured window. A toolbar
 average cannot reveal an isolated late frame.
+
+### Course coverage
+
+Record the highlighted event, the briefing and the rider on the course for each selection. A moving
+frame counter can also mean the game is waiting at a card prompt. With the virtual card disabled,
+choose **Yes** to continue without saving before pressing Start. Use a separate browser profile with
+an unlocked career for later peaks.
+
+| Peak | Race, including rivals                | Freestyle, including rivals                          |
+| ---- | ------------------------------------- | ---------------------------------------------------- |
+| 1    | Snow Jam, Metro-City, Happiness       | R&B, Crow’s Nest, The Junction, Happiness Jam        |
+| 2    | Ruthless Ridge, Intimidator, Ruthless | Style Mile, Launch Time, Schizophrenia, Ruthless Jam |
+| 3    | Gravitude, The Throne                 | Kick Doubt, Much-2-Much, Perpendiculous, Throne Jam  |
+
+Track entry, completion and performance separately. Verify steering after the countdown, then finish
+and check results before marking a course complete. Run timing checks with a single active player
+instance. Concurrent instances compete for GPU time and audio processing.
+
+In **Conquer the Mountain**, ride, pause and check Transport, Session, Messages, Audio and Options.
+Save to a new slot in a disposable profile, overwrite it, return to the title, load that slot and
+verify the rider and progress. For **Multi Play**, connect both controllers before opening the menu.
+Select each rider with the corresponding controller and check steering in both halves of the split
+screen.
 
 ### Finish line and results
 
