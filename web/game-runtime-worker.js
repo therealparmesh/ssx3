@@ -192,6 +192,7 @@ if (self.name !== 'em-pthread')
     const chromium = /(?:Chrom(?:e|ium)|Edg)\//.test(agent);
     const firefoxPresenter = config.splitPresenter && /Firefox\//.test(agent);
     // FxiOS and CriOS use the mobile WebKit path, independently of branding.
+    const iphone = /\biPhone\b/.test(agent);
     const mobileWebKit = config.splitPresenter && !chromium && /AppleWebKit\/.*\bMobile\//.test(agent);
     const shareDisplay = config.splitPresenter && (chromium || mobileWebKit);
     if (config.splitPresenter) {
@@ -286,10 +287,10 @@ if (self.name !== 'em-pthread')
         () => {
           // Keep iPhone on WebGPU compute to avoid color/depth transfers
           // when mixed batches alternate between render and compute passes.
-          if (/\biPhone\b/.test(agent)) ENV.PS2_GPU_HW_RASTER = '0';
+          if (iphone) ENV.PS2_GPU_HW_RASTER = '0';
           // Amortize GPU process traffic across more commands.
           // The display copy still flushes the last partial batch each frame.
-          if (mobileWebKit) ENV.PS2_GPU_SUBMIT_COMMANDS = '128';
+          if (mobileWebKit) ENV.PS2_GPU_SUBMIT_COMMANDS = iphone ? '256' : '128';
           else if (firefoxPresenter) ENV.PS2_GPU_SUBMIT_COMMANDS = '64';
           // Match the pool supplied by the client. A single helper owns both
           // EE and VU1, avoiding a second DMA stream and a separate 16 MiB ring.

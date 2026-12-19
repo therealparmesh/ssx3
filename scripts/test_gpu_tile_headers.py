@@ -12,7 +12,7 @@ parser.add_argument("--sanitize", action="store_true")
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[1]
 source = (root / "runtime/src/gs/gpu/gpu.cpp").read_text()
-start = source.index("    const std::uint32_t tiles =", source.index("RasterGrid build_grid("))
+start = source.index("    std::uint32_t *const tile_count =", source.index("RasterGrid build_grid("))
 end = source.index("    return {tile_offset,", start)
 grid_start = source.index("struct RasterGrid {")
 grid_end = source.index("    g_touched.clear();", grid_start)
@@ -136,7 +136,6 @@ void check(unsigned stride, unsigned total) {
     const unsigned ids[] = {stride*stride-1,0,stride-1,stride,1};
     for (unsigned i = 0; i < total; ++i) {
         unsigned id = ids[i%5];
-        if (!g_tile_count[id]++) g_touched.push_back(id);
         g_spans.push_back({id,1,static_cast<std::uint16_t>(i/5)});
     }
 """

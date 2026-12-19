@@ -634,9 +634,16 @@ void check_hw_direct_display(std::uint32_t scale) {
             ps2::gs::gpu::draw(state, t0, 3);
             ps2::gs::gpu::draw(state, t1, 3);
         };
-        // 18 opaque triangles (>= 16) in one batch hitting HW render pipeline.
+        // Start with 18 triangles sharing one setup, then change scissor and mask.
         for (int i = 0; i < 8; ++i) emit_quad(2, 2, 14, 14, 0x40, 0x80, 0xc0, 0x80);
         emit_quad(18, 2, 30, 14, 0xe0, 0x50, 0x20, 0x40);
+        ctx.scissor = 4ull | (11ull << 16) | (1ull << 48);
+        ++ps2::gs::g_setup_generation;
+        emit_quad(0, 0, 32, 2, 0x11, 0x22, 0x33, 0x80);
+        ctx.scissor = 8ull | (15ull << 16) | (1ull << 48);
+        ctx.frame |= 0xffull << 32; // Preserve red from the previous run or background.
+        ++ps2::gs::g_setup_generation;
+        emit_quad(0, 0, 32, 2, 0x44, 0x55, 0x66, 0x80);
     }
     // Immediately call display_async() without any intervening compute draw or download:
     // this hits kHwDisplay directly from the resident HW color texture without rt_to_vram.
@@ -652,6 +659,10 @@ void check_hw_direct_display(std::uint32_t scale) {
     check(output.size() == static_cast<std::size_t>(width) * height, "HW direct display_async pixel count");
     const unsigned samples[][3] = {
         {0, 0, 0xff302010u},  // Untouched background (alpha forced to 0xFF)
+        {5, 1, 0xff332211u},  // First clipped run
+        {9, 1, 0xff665511u},  // Both runs, red preserved
+        {13, 1, 0xff665510u}, // Second run over background
+        {17, 1, 0xff302010u}, // Outside both scissors
         {6, 6, 0xffc08040u},  // Left HW quad (alpha forced to 0xFF)
         {16, 6, 0xff302010u}, // Gap between quads
         {22, 6, 0xff2050e0u}, // Right HW quad (alpha 0x40 forced to 0xFF)

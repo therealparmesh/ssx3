@@ -563,11 +563,14 @@ struct Batch {
     PrimitiveRun prims;
     AttributeTable attributes;
     std::vector<std::uint32_t> setups;
+    // Consecutive primitives share a setup. Record boundaries only for
+    // hardware candidates so flushing never needs to rescan the vertices.
+    std::vector<std::uint32_t> setup_starts;
     std::uint32_t setup_count = 0;
     std::uint64_t key = ~0ull, setup_version = 0;
     int minx = 1 << 30, miny = 1 << 30, maxx = -1, maxy = -1;
     std::uint32_t fbp = 0, fbw = 0, fpsm = 0, zbp = 0, zpsm = 0;
-    bool zte = false, zwrite = false, has_non_tri = false;
+    bool zte = false, zwrite = false, hw_eligible = true;
     std::uint32_t texflushes = 0;
     int rx0 = -2, ry0 = -2, rx1 = -2, ry1 = -2;
     bool rz = false;
@@ -581,6 +584,7 @@ struct SetupCache {
     std::uint32_t flags = 0;
     std::uint64_t key = 0;
     Range tex;
+    bool hw_eligible = false;
 } g_setup_cache;
 
 struct PreOp {
@@ -1182,15 +1186,9 @@ inline bool hw_setup_eligible(const std::uint32_t *w) {
 bool is_hw_candidate(std::uint32_t prims, bool no_wrap, std::uint32_t &req_w, std::uint32_t &req_h, Range &fb_rt_range,
                      Range &z_rt_range) {
     const Batch &b = g_batch;
-    if (!g_hw.enabled || prims < 16 || !no_wrap || b.has_non_tri) return false;
+    if (!g_hw.enabled || prims < 16 || !no_wrap || !b.hw_eligible) return false;
     if (b.fpsm != PSMCT32 && b.fpsm != PSMCT24) return false;
     if (b.zte && b.zpsm != PSMZ24 && b.zpsm != PSMZ16 && b.zpsm != PSMZ16S) return false;
-    const std::uint32_t *prim_data = b.prims.data();
-    for (std::uint32_t i = 0; i < prims; ++i)
-        if (primitive_kind(prim_data + i * kPrimWords) != 0) return false;
-    const std::uint32_t setups = static_cast<std::uint32_t>(b.setups.size() / kSetupWords);
-    for (std::uint32_t i = 0; i < setups; ++i)
-        if (!hw_setup_eligible(b.setups.data() + i * kSetupWords)) return false;
     const std::uint32_t max_native = std::min(2048u, g_hw.max_tex_dim / g_scale);
     const std::uint32_t fb_stride_w = std::max(1u, b.fbw) * 64u;
     if (static_cast<std::uint32_t>(b.maxx) >= fb_stride_w) return false;
@@ -1497,7 +1495,6 @@ void flush_batch() {
             g_commands.push_back({kHwImportDepth, rt_w, rt_h, dparam});
             t.z_valid = true;
         }
-        const std::uint32_t *prim_data = g_arena.data() + prim_offset;
         const std::uint32_t zmax_val = b.zte ? z_max(b.zpsm) : 0xFFFFFFu;
         std::uint32_t run_start = 0;
         auto setup_draw_state = [&](std::uint32_t si, std::uint32_t &pk, std::uint32_t &sc_xy, std::uint32_t &sc_wh) {
@@ -1511,16 +1508,17 @@ void flush_batch() {
             sc_wh = (sx1 > sx0 ? sx1 - sx0 : 0u) | ((sy1 > sy0 ? sy1 - sy0 : 0u) << 16);
         };
         std::uint32_t cur_pk = 0, cur_xy = 0, cur_wh = 0;
-        setup_draw_state(setup_index_of(prim_data), cur_pk, cur_xy, cur_wh);
+        setup_draw_state(0, cur_pk, cur_xy, cur_wh);
         auto emit_hw_run = [&](std::uint32_t first, std::uint32_t count, std::uint32_t pk, std::uint32_t sc_xy, std::uint32_t sc_wh) {
             if (!count || (sc_wh & 0xFFFFu) == 0 || (sc_wh >> 16) == 0) return;
             const std::uint32_t dp = push_params({prim_offset, setup_offset, attribute_offset, rt_w, rt_h, zmax_val, sc_xy, sc_wh, pk});
             g_commands.push_back({kHwDraw, first * 3u, count * 3u, dp});
         };
-        for (std::uint32_t i = 1; i < prims; ++i) {
+        for (std::uint32_t si = 1; si < b.setup_count; ++si) {
             std::uint32_t pk = 0, xy = 0, wh = 0;
-            setup_draw_state(setup_index_of(prim_data + i * kPrimWords), pk, xy, wh);
+            setup_draw_state(si, pk, xy, wh);
             if (pk != cur_pk || xy != cur_xy || wh != cur_wh) {
+                const auto i = b.setup_starts[si - 1];
                 emit_hw_run(run_start, i - run_start, cur_pk, cur_xy, cur_wh);
                 run_start = i;
                 cur_pk = pk;
@@ -1562,6 +1560,7 @@ void flush_batch() {
     b.prims.words = 0;
     b.attributes.clear();
     b.setups.clear();
+    b.setup_starts.clear();
     b.setup_count = 0;
     g_batch_reads.clear();
     b.key = ~0ull;
@@ -3185,6 +3184,7 @@ void draw(const State &st, const Vertex *v, int count) {
         cache.clut = g_clut_slot;
         const std::uint32_t *w = cache.setup;
         cache.flags = make_setup(st, attr, cache.setup);
+        cache.hw_eligible = hw_setup_eligible(w);
         cache.key = static_cast<std::uint64_t>(w[1]) | (static_cast<std::uint64_t>(w[2]) << 14) | (static_cast<std::uint64_t>(w[3]) << 20) |
                     (static_cast<std::uint64_t>(w[5]) << 26) | (static_cast<std::uint64_t>(w[6]) << 40);
         if (cache.flags & 2u) {
@@ -3318,12 +3318,11 @@ void draw(const State &st, const Vertex *v, int count) {
     const bool zte = flags & 512u;
     const std::uint64_t key = cache.key;
     const unsigned attribute_width = textured ? (fst ? 2 : 4) : 1;
-    const bool is_tri = prim == 3 || prim == 4 || prim == 5;
-    const bool hw_ok = is_tri && hw_setup_eligible(setup);
+    const bool hw_ok = g_hw.enabled && cache.hw_eligible && primitive_kind(rec) == 0;
     if (g_hw.enabled && !b.prims.empty()) {
-        if (hw_ok && b.has_non_tri)
+        if (hw_ok && !b.hw_eligible)
             emit_all();
-        else if (!hw_ok && !b.has_non_tri && b.prims.size() >= kPrimWords * 16)
+        else if (!hw_ok && b.hw_eligible && b.prims.size() >= kPrimWords * 16)
             emit_all();
     }
     if ((b.key != ~0ull && b.key != key) || b.attributes.used + attribute_width * attribute_count > AttributeTable::capacity)
@@ -3360,12 +3359,12 @@ void draw(const State &st, const Vertex *v, int count) {
         b.zpsm = setup[6];
         b.zte = false;
         b.zwrite = false;
-        b.has_non_tri = false;
+        b.hw_eligible = hw_ok;
         b.rx0 = -2;
     }
     b.zte = b.zte || zte;
     b.zwrite = b.zwrite || (zte && !(flags & 32u));
-    if (!hw_ok) b.has_non_tri = true;
+    b.hw_eligible &= hw_ok;
     const std::uint32_t setups = b.setup_count;
     const bool same_setup = setups && b.setup_version == cache.version;
     std::uint32_t setup_index;
@@ -3373,6 +3372,7 @@ void draw(const State &st, const Vertex *v, int count) {
         setup_index = setups - 1;
     } else {
         setup_index = setups;
+        if (setups && b.hw_eligible) b.setup_starts.push_back(static_cast<std::uint32_t>(b.prims.size() / kPrimWords));
         b.setups.insert(b.setups.end(), setup, setup + kSetupWords);
         ++b.setup_count;
     }

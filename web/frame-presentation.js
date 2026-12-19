@@ -17,7 +17,7 @@ addToLibrary({
   $ps2webFrameClock: function () {
     var period = 1000 / 60;
     var next = 0,
-      lastRefresh = 0,
+      lastRefresh = null,
       refreshPeriod = 0;
     var sampleTime = 0,
       sampleTicks = 0,
@@ -31,35 +31,41 @@ addToLibrary({
         return refreshPeriod || period;
       },
       due: function (now) {
-        var elapsed = now - lastRefresh;
+        var elapsed = lastRefresh === null ? 0 : now - lastRefresh;
         lastRefresh = now;
         var ticks = 1;
         if (elapsed > 0 && elapsed < period * 2) {
-          if (!refreshPeriod) refreshPeriod = elapsed;
-          ticks = Math.max(1, Math.round(elapsed / refreshPeriod));
-          sampleTime += elapsed;
-          sampleTicks += ticks;
-          ++sampleCount;
-          if (ticks < minSampleTicks) minSampleTicks = ticks;
-          if (sampleTicks >= 16) {
-            // Firefox timestamps can vary by ~1 ms at a steady refresh rate.
-            // Average several refreshes before selecting a display multiple.
-            // If every callback in the window was >= 2x the old estimate (e.g.
-            // an adaptive 120 Hz display stepping down to 60 Hz), re-anchor to
-            // the actual callback period instead of locking onto the submultiple.
-            var measured =
-              minSampleTicks >= 2 && sampleCount >= 6 ? sampleTime / sampleCount : sampleTime / sampleTicks;
-            // A short burst of late/early timestamps must not repeatedly
-            // switch a steady 120 Hz display into fractional pacing.
-            // Adopt a real display-rate change promptly, while damping
-            // smaller timestamp fluctuations within the same display mode.
-            refreshPeriod =
-              !haveAverage || Math.abs(measured - refreshPeriod) > refreshPeriod * 0.1
-                ? measured
-                : refreshPeriod * 0.75 + measured * 0.25;
-            haveAverage = true;
-            sampleTime = sampleTicks = sampleCount = 0;
-            minSampleTicks = 999;
+          if (!refreshPeriod) {
+            // Seed the estimate without counting this potentially partial
+            // interval as evidence for the display rate.
+            refreshPeriod = elapsed;
+          } else {
+            ticks = Math.max(1, Math.round(elapsed / refreshPeriod));
+            sampleTime += elapsed;
+            sampleTicks += ticks;
+            ++sampleCount;
+            if (ticks < minSampleTicks) minSampleTicks = ticks;
+            // A tiny seed can predict many ticks per callback. Require
+            // enough real observations to detect that submultiple.
+            if (sampleTicks >= 16 && sampleCount >= 6) {
+              // Firefox timestamps can vary by ~1 ms at a steady refresh rate.
+              // Average several refreshes before selecting a display multiple.
+              // If every callback in the window was >= 2x the old estimate (e.g.
+              // an adaptive 120 Hz display stepping down to 60 Hz), re-anchor to
+              // the actual callback period instead of locking onto the submultiple.
+              var measured = minSampleTicks >= 2 ? sampleTime / sampleCount : sampleTime / sampleTicks;
+              // A short burst of late/early timestamps must not repeatedly
+              // switch a steady 120 Hz display into fractional pacing.
+              // Adopt a real display-rate change promptly, while damping
+              // smaller timestamp fluctuations within the same display mode.
+              refreshPeriod =
+                !haveAverage || Math.abs(measured - refreshPeriod) > refreshPeriod * 0.1
+                  ? measured
+                  : refreshPeriod * 0.75 + measured * 0.25;
+              haveAverage = true;
+              sampleTime = sampleTicks = sampleCount = 0;
+              minSampleTicks = 999;
+            }
           }
         } else {
           sampleTime = sampleTicks = sampleCount = 0;
@@ -91,7 +97,8 @@ addToLibrary({
         ticksSincePresented = 0;
       },
       reset: function () {
-        next = lastRefresh = refreshPeriod = sampleTime = sampleTicks = sampleCount = ticksSincePresented = 0;
+        lastRefresh = null;
+        next = refreshPeriod = sampleTime = sampleTicks = sampleCount = ticksSincePresented = 0;
         minSampleTicks = 999;
         haveAverage = false;
       },

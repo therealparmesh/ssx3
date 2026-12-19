@@ -19,9 +19,9 @@ async function exercise(userAgent, splitPresenter, failProducer = false, assetUr
     delay;
   const snapshots = [];
   const firefoxPresenter = splitPresenter && /Firefox\//.test(userAgent);
-  const iphone = splitPresenter && /iPhone/.test(userAgent);
+  const mobileWebKit = splitPresenter && /iPhone|iPad/.test(userAgent);
   const chromium = /(?:Chrom(?:e|ium)|Edg)\//.test(userAgent);
-  const shareDisplay = splitPresenter && (iphone || chromium);
+  const shareDisplay = splitPresenter && (mobileWebKit || chromium);
   const adaptive = firefoxPresenter || shareDisplay;
   const expected = Number(splitPresenter);
   const scope = {
@@ -146,7 +146,7 @@ async function exercise(userAgent, splitPresenter, failProducer = false, assetUr
       );
     assert.equal(
       scope.Module.batchRenderWakes,
-      iphone || (splitPresenter && /Chrom(?:e|ium)\//.test(userAgent))
+      mobileWebKit || (splitPresenter && /Chrom(?:e|ium)\//.test(userAgent))
     );
     assert(imported);
     scope.Module.preRun[0]();
@@ -157,7 +157,7 @@ async function exercise(userAgent, splitPresenter, failProducer = false, assetUr
     );
     assert.equal(
       scope.ENV.PS2_GPU_SUBMIT_COMMANDS,
-      iphone ? '128' : firefoxPresenter ? '64' : undefined,
+      mobileWebKit ? (/iPhone/.test(userAgent) ? '256' : '128') : firefoxPresenter ? '64' : undefined,
       'Unexpected split graphics command batch'
     );
     assert.equal(fatals, 0);
@@ -306,6 +306,7 @@ async function exercise(userAgent, splitPresenter, failProducer = false, assetUr
     'Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 CriOS/156.0 Mobile/15E148 Safari/604.1',
     'Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 FxiOS/156.0 Mobile/15E148 Safari/605.1',
     'Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 Version/26.0 Mobile/15E148 Safari/605.1',
+    'Mozilla/5.0 (iPad) AppleWebKit/605.1.15 Version/26.0 Mobile/15E148 Safari/605.1',
     'Mozilla/5.0 Version/26.0 Safari/605.1',
     '',
     undefined,
@@ -324,7 +325,7 @@ async function exercise(userAgent, splitPresenter, failProducer = false, assetUr
   await exercise('Chrome/156.0', true, false, mapped);
   await exercise('Firefox/159.0', true, false, mapped);
   console.log(
-    'PASS: 27 worker cases including status polling and pause acknowledgement; mapped/legacy presenter URLs, Chromium uncached Wasm streaming, MIME fallback and HTTP failures, Firefox/WebKit preservation, direct path and partial-startup cleanup'
+    'PASS: 29 worker cases including status polling and pause acknowledgement; mapped/legacy presenter URLs, Chromium uncached Wasm streaming, MIME fallback and HTTP failures, Firefox/WebKit preservation, direct path and partial-startup cleanup'
   );
 })().catch((error) => {
   console.error(error);

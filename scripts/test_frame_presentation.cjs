@@ -16,6 +16,25 @@ execFileSync('python3', [
 ]);
 const exportedClock = fs.readFileSync(clockTemp + '/clock.js', 'utf8');
 
+// A short callback pair on startup or resume must not lock the clock to
+// a fraction of the display period and disable 60 Hz deadline protection.
+for (const hz of [60, 90, 120, 144, 240]) {
+  const clock = vm.runInNewContext(exportedClock + '\nps2webFrameClock()');
+  const tick = (now) => {
+    if (clock.due(now)) clock.presented(now);
+  };
+  for (let gap = 1; gap <= 33; ++gap) {
+    const start = gap * 2000;
+    tick(start);
+    tick(start + gap);
+    for (let i = 1; i <= 40; ++i) {
+      tick(start + gap + Math.round((i * 1000) / hz));
+      if (i >= 32)
+        assert(Math.abs(clock.refreshInterval() - 1000 / hz) < 0.3, `Recalibrate ${hz} Hz after ${gap} ms`);
+    }
+  }
+}
+
 // Measured gaps after 60 Hz callbacks stalled in Chromium and Firefox.
 // A single noisy sample after the stall must not disable the 60 Hz guard.
 for (const gaps of [
