@@ -151,6 +151,11 @@ async function exercise(userAgent, splitPresenter, failProducer = false, assetUr
     assert(imported);
     scope.Module.preRun[0]();
     assert.equal(
+      scope.ENV.PS2_GPU_HW_RASTER,
+      /iPhone/.test(userAgent) ? '0' : undefined,
+      `Unexpected raster policy for ${userAgent} (split=${splitPresenter})`
+    );
+    assert.equal(
       scope.ENV.PS2_GPU_SUBMIT_COMMANDS,
       iphone ? '128' : firefoxPresenter ? '64' : undefined,
       'Unexpected split graphics command batch'

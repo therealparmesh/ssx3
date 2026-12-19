@@ -284,6 +284,9 @@ if (self.name !== 'em-pthread')
       },
       preRun: [
         () => {
+          // Keep iPhone on WebGPU compute to avoid color/depth transfers
+          // when mixed batches alternate between render and compute passes.
+          if (/\biPhone\b/.test(agent)) ENV.PS2_GPU_HW_RASTER = '0';
           // Amortize GPU process traffic across more commands.
           // The display copy still flushes the last partial batch each frame.
           if (mobileWebKit) ENV.PS2_GPU_SUBMIT_COMMANDS = '128';
