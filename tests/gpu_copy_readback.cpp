@@ -802,6 +802,7 @@ void check_hw_device_loss(std::uint32_t scale) {
     };
     // Batch 1 (submitted via kHwDisplay): 18 opaque depth-tested triangles on left half,
     // leaving HwTarget active with fb_dirty=true and z_dirty=true (no kHwExport yet).
+    EM_ASM({ window.qaHwLossPhase = 'beforeLoss'; });
     for (int i = 0; i < 9; ++i) emit_quad(2, 2, 14, 14, 0x00500000u, 0x44, 0x88, 0xcc, 0x80);
     std::vector<std::uint32_t> output;
     std::uint32_t width = 0, height = 0;
@@ -820,6 +821,7 @@ void check_hw_device_loss(std::uint32_t scale) {
     check(EM_ASM_INT({ return !!window.qaLost; }), "HW device loss notification");
 
     // 1. Direct HW display after recovery must show both the replayed left quad and pending right quad.
+    EM_ASM({ window.qaHwLossPhase = 'recoveredDisplay'; });
     ps2::gs::gpu::display_async(color_source, output, width, height);
     ps2::gs::gpu::wait_idle();
     ps2::gs::gpu::service_recovery();
@@ -829,6 +831,7 @@ void check_hw_device_loss(std::uint32_t scale) {
     check(output[(6 * scale) * width + 22 * scale] == 0xff2255eeu, "Post-loss pending HW right quad pixel");
 
     // 2. HW -> compute depth transition after recovery: must export recovered dirty HW depth to VRAM.
+    EM_ASM({ window.qaHwLossPhase = 'computeTransition'; });
     ps2::gs::State comp = state;
     comp.prim = 6u; // Sprite -> compute
     comp.ctx[0].test = (1ull << 16) | (3ull << 17); // ZTE=1, ZTST=GREATER
@@ -853,6 +856,7 @@ void check_hw_device_loss(std::uint32_t scale) {
     check(left_px == 0x80cc8844u, "Post-loss VRAM preserves replayed HW color and rejects nearer compute sprite");
     check(right_comp_px == 0x8030f010u, "Post-loss compute sprite passes farther depth over recovered HW RT");
     check(right_hw_px == 0x802255eeu, "Post-loss VRAM preserves pending HW right quad outside compute sprite");
+    EM_ASM({ window.qaHwLossPhase = null; });
 }
 
 } // namespace

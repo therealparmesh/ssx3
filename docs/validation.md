@@ -112,7 +112,7 @@ for browser in firefox chrome; do
 done
 ```
 
-The 14 modes exercise ordered frames, staged uploads, scaling, device loss and read failures. The
+The 15 modes exercise ordered frames, staged uploads, scaling, device loss and read failures. The
 texture checks cover both fully decoded batches and batches that still need direct reads. One case
 samples beyond the decoded region between two draws that share a texture key. A negative control
 corrupts only the specialized raster shader to verify that the test exercises it. The alpha fixture
@@ -124,6 +124,9 @@ ordering test also takes one completed image between display requests, checks it
 rejects a second take. Negative controls must detect incorrect shader behavior. Use
 `SSX3_GPU_TEST_PROFILE=1` to exercise the optional timestamp-query path. Allocation counts describe
 API objects and cannot establish resident GPU memory.
+
+Hardware device-loss coverage checks the draw and direct display before and after recovery, then
+verifies that switching to compute exports the hardware targets to VRAM.
 
 ## Player integration
 

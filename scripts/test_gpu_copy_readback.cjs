@@ -116,6 +116,35 @@ let browser;
       if (typeof GPUAdapter === 'undefined') return;
       window.qaTestDeviceLoss = fault === 'compute-loss' || fault === 'delayed-loss';
       window.qaTestHwDeviceLoss = fault === 'hw-loss';
+      if (window.qaTestHwDeviceLoss) {
+        window.qaHwLoss = Object.fromEntries(
+          ['beforeLoss', 'recoveredDisplay', 'computeTransition'].map((phase) => [
+            phase,
+            { hw_vs: 0, hw_display: 0, rt_to_vram: 0 },
+          ])
+        );
+        for (const [method, shaderStage, encoder] of [
+          ['createRenderPipeline', 'vertex', GPURenderPassEncoder.prototype],
+          ['createComputePipeline', 'compute', GPUComputePassEncoder.prototype],
+        ]) {
+          const pipelines = new WeakMap();
+          const createPipeline = GPUDevice.prototype[method];
+          GPUDevice.prototype[method] = function (descriptor) {
+            const pipeline = createPipeline.call(this, descriptor);
+            const entry = descriptor[shaderStage].entryPoint;
+            if (entry === 'hw_vs' || entry === 'hw_display' || entry === 'rt_to_vram')
+              pipelines.set(pipeline, entry);
+            return pipeline;
+          };
+          const setPipeline = encoder.setPipeline;
+          encoder.setPipeline = function (pipeline) {
+            const phase = window.qaHwLossPhase;
+            const entry = pipelines.get(pipeline);
+            if (phase && entry) ++qaHwLoss[phase][entry];
+            return setPipeline.call(this, pipeline);
+          };
+        }
+      }
       window.qaDelayedLoss = fault === 'delayed-loss';
       window.qaDevices = 0;
       window.qaBuffers = [];
@@ -254,6 +283,7 @@ let browser;
       errors: qaProbe.errors,
       messages: qaProbe.messages,
       gpu: qaGpu,
+      hwLoss: window.qaHwLoss,
       constantFaults: qaConstantFaults,
       expectedReadFailures: qaExpectedReadFailures,
       checkpointReadFailures: qaCheckpointReadFailures,
@@ -304,6 +334,18 @@ let browser;
     assert.equal(result.native?.passed, true);
     const recovery = mode === 'compute-loss' || mode === 'delayed-loss' || mode === 'hw-loss';
     assert.equal(result.devices, recovery ? 2 : 1);
+    if (mode === 'hw-loss') {
+      const { beforeLoss, recoveredDisplay, computeTransition } = result.hwLoss;
+      assert(beforeLoss.hw_vs > 0, 'Draw into hardware render targets before losing the device');
+      assert(beforeLoss.hw_display > 0, 'Read directly from the dirty hardware color target before loss');
+      assert.equal(beforeLoss.rt_to_vram, 0, 'Leave the hardware targets dirty at device loss');
+      assert(
+        recoveredDisplay.hw_vs > 0,
+        'Draw hardware triangles during recovery and pending command replay'
+      );
+      assert(recoveredDisplay.hw_display > 0, 'Read directly from the recovered hardware color target');
+      assert(computeTransition.rt_to_vram > 0, 'Export hardware targets during the compute transition');
+    }
     if (mode === 'compute-loss' || mode === 'delayed-loss')
       assert(
         result.buffers.some((b) => b.maxRead === 4194304 + 2048 && b.minRead < b.maxRead),
@@ -339,7 +381,11 @@ let browser;
     if (mode === 'profile')
       assert(result.profileBytes > 0, 'Profiling test requires GPU timestamp-query support');
     if (mode === 'normal') await checkFormats(page);
-    console.log('PASS', mode, JSON.stringify({ native: result.native, gpu: result.gpu }));
+    console.log(
+      'PASS',
+      mode,
+      JSON.stringify({ native: result.native, gpu: result.gpu, hwLoss: result.hwLoss })
+    );
     // Destroy only the device created by this fixture, after collecting errors.
     await page.evaluate(() => {
       Module.onHalt = () => {};
