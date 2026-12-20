@@ -2,6 +2,7 @@
 #include "ps2/system.hpp"
 #include "ps2/warmup.hpp"
 #include "audio_resampler.hpp"
+#include "pad_input.hpp"
 
 #include <emscripten.h>
 #include <emscripten/threading.h>
@@ -357,6 +358,9 @@ EM_JS(void, ps2web_blit, (const std::uint32_t *rgba, int width, int height, int 
 
 namespace {
 
+web::PadInput g_pads[2]{{.buttons = {0x10000}}, {}};
+std::uint32_t g_pad_sequence[2]{};
+
 constexpr std::size_t kChunk = 256u << 10;
 constexpr std::uint32_t kSlots = 256;
 constexpr std::uint64_t kReadAhead = 16;
@@ -519,6 +523,7 @@ void advance(std::uint64_t index) {
 void read_ahead(std::uint64_t index, const Slot *keep = nullptr, std::uint64_t keep_first = 1, std::uint64_t keep_last = 0) {
     // Grow the speculative window by one chunk per consecutive read. Short
     // runs should not fetch twice as much data ahead as they have used.
+    if (keep_first <= keep_last && keep_last - keep_first + 1 >= g_active_slots) return;
     const std::uint64_t limit = std::min(g_run, kReadAhead);
     bool woke = false;
     for (std::uint64_t k = 1; k <= limit; ++k) {
@@ -535,33 +540,57 @@ void fail(const char *reason) {
     }, reason);
 }
 
-const Slot *chunk(std::uint64_t index, std::uint64_t keep_first, std::uint64_t keep_last) {
-    Slot *s = want(index, nullptr, keep_first, keep_last);
+std::uint32_t wait_for_fetch(Slot &s) {
+    std::uint32_t state = s.state.load();
+    if (state == kReady || state == kFailed) return state;
+    const double began = emscripten_get_now();
+    g_disc_wait_started.store(began);
+    g_disc_wait_active.fetch_add(1);
+    g_disc_wait_count.fetch_add(1);
+    do {
+        emscripten_futex_wait(&s.state, state, INFINITY);
+        state = s.state.load();
+    } while (state != kReady && state != kFailed);
+    const double ended = emscripten_get_now();
+    const auto elapsed = static_cast<std::uint64_t>(std::max(0.0, ended - began) * 1000.0);
+    g_disc_wait_us.fetch_add(elapsed);
+    auto maximum = g_disc_max_wait_us.load();
+    while (elapsed > maximum && !g_disc_max_wait_us.compare_exchange_weak(maximum, elapsed)) {
+    }
+    g_disc_wait_ended.store(ended);
+    g_disc_wait_active.fetch_sub(1);
+    return state;
+}
+
+// Only the current cache window can be pinned at once. Each completed
+// copy releases one slot for the next chunk of an oversized transfer.
+std::uint64_t window_end(std::uint64_t first, std::uint64_t last) { return std::min(last, first + g_active_slots - 1); }
+
+const Slot *chunk(std::uint64_t index, std::uint64_t last) {
+    const auto end = window_end(index, last);
+    Slot *s = want(index, nullptr, index, end);
+    if (!s) {
+        // A seek can find every reusable slot still loading. Only this
+        // thread retags slots, so a completed fetch stays evictable.
+        Slot *oldest = nullptr;
+        for (std::uint32_t i = 0; i < g_active_slots; ++i) {
+            Slot &slot = g_slots[i];
+            if (slot.index >= index && slot.index <= end) continue;
+            if (slot.state.load() != kLoading) {
+                oldest = nullptr;
+                break;
+            }
+            if (!oldest || slot.used < oldest->used) oldest = &slot;
+        }
+        if (oldest) wait_for_fetch(*oldest);
+        s = want(index, nullptr, index, end);
+    }
     advance(index);
     // A cache hit may be the oldest ready slot. Keep it reserved while
     // prefetch allocates other slots, until read_disc has copied its bytes.
-    read_ahead(std::max(index, g_last_chunk), s, keep_first, keep_last);
+    read_ahead(std::max(index, g_last_chunk), s, index, end);
     while (s) {
-        std::uint32_t state = s->state.load();
-        if (state != kReady && state != kFailed) {
-            const double began = emscripten_get_now();
-            g_disc_wait_started.store(began);
-            g_disc_wait_active.fetch_add(1);
-            g_disc_wait_count.fetch_add(1);
-            do {
-                emscripten_futex_wait(&s->state, state, INFINITY);
-                state = s->state.load();
-            } while (state != kReady && state != kFailed);
-            const double ended = emscripten_get_now();
-            const auto elapsed = static_cast<std::uint64_t>(std::max(0.0, ended - began) * 1000.0);
-            g_disc_wait_us.fetch_add(elapsed);
-            auto maximum = g_disc_max_wait_us.load();
-            while (elapsed > maximum && !g_disc_max_wait_us.compare_exchange_weak(maximum, elapsed)) {
-            }
-            g_disc_wait_ended.store(ended);
-            g_disc_wait_active.fetch_sub(1);
-        }
-        if (s->state.load() == kReady) {
+        if (wait_for_fetch(*s) == kReady) {
             s->used = ++g_use_clock;
             return s;
         }
@@ -576,12 +605,14 @@ const Slot *chunk(std::uint64_t index, std::uint64_t keep_first, std::uint64_t k
 }
 
 bool disc_ready(std::uint64_t offset, std::size_t size) {
-    if (!size) return true;
+    // Match read_disc's short read at EOF. The guest polls this probe
+    // before copying and would wait forever for an out-of-range chunk.
+    if (!size || offset >= g_disc_size) return true;
     const std::uint64_t first = offset / kChunk;
-    const std::uint64_t last = (offset + size - 1) / kChunk;
+    const auto last = window_end(first, (offset + std::min<std::uint64_t>(size, g_disc_size - offset) - 1) / kChunk);
     bool ready = true;
-    // Preserve every requested chunk while allocating demand and speculative
-    // reads. Returning true must not leave the immediate read waiting for HTTP.
+    // Preserve the whole requested range when it fits. Larger reads
+    // start once the first window is ready and stream the rest in read_disc.
     for (std::uint64_t index = first; index <= last; ++index) {
         Slot *s = want(index, nullptr, first, last);
         if (s && s->state.load(std::memory_order_acquire) == kFailed) {
@@ -608,7 +639,7 @@ std::size_t read_disc(std::uint64_t offset, void *out, std::size_t size) {
     while (done < size && offset + done < g_disc_size) {
         const std::uint64_t at = offset + done;
         // Copied chunks can be reused; only the unread range remains reserved.
-        const Slot *c = chunk(at / kChunk, at / kChunk, last);
+        const Slot *c = chunk(at / kChunk, last);
         if (!c) break;
         const std::size_t within = static_cast<std::size_t>(at % kChunk);
         const std::size_t take = std::min<std::size_t>(size - done, c->size - within);
@@ -844,20 +875,10 @@ extern "C" EMSCRIPTEN_KEEPALIVE void ps2web_start_fetch(int slot) {
     ps2web_fetch(g_disc_url, static_cast<double>(s.index * kChunk), static_cast<int>(s.size), s.data, &s.state, &s.attempts);
 }
 
-extern "C" EMSCRIPTEN_KEEPALIVE void ps2web_pad(int pad, int buttons, int lx, int ly, int rx, int ry) {
-    ps2::set_pad_buttons(static_cast<std::uint16_t>(buttons), pad);
-    ps2::set_pad_axis(0, static_cast<std::uint8_t>(rx), pad);
-    ps2::set_pad_axis(1, static_cast<std::uint8_t>(ry), pad);
-    ps2::set_pad_axis(2, static_cast<std::uint8_t>(lx), pad);
-    ps2::set_pad_axis(3, static_cast<std::uint8_t>(ly), pad);
-}
+extern "C" EMSCRIPTEN_KEEPALIVE const void *ps2web_pad_input() { return g_pads; }
 
-extern "C" EMSCRIPTEN_KEEPALIVE void ps2web_pad_connected(int pad, int connected) { ps2::set_pad_connected(pad, connected != 0); }
-
-extern "C" EMSCRIPTEN_KEEPALIVE void ps2web_pressure(int pad, int a, int b, int c, int d) {
-    const int packed[4] = {a, b, c, d};
-    for (int i = 0; i < 16; ++i)
-        ps2::set_pad_pressure(i, static_cast<std::uint8_t>(static_cast<unsigned>(packed[i / 4]) >> (i % 4 * 8)), pad);
+extern "C" EMSCRIPTEN_KEEPALIVE void ps2web_neutral_pads() {
+    for (auto &pad : g_pads) pad.neutral();
 }
 
 extern "C" EMSCRIPTEN_KEEPALIVE int ps2web_rumble(int pad) { return ps2::pad_rumble(pad); }
@@ -968,6 +989,7 @@ int main(int argc, char **argv) {
     ps2::g_options.full_visual_effects = EM_ASM_INT({ return Module.fullEffects ? 1 : 0; }) != 0;
     g_share_display = EM_ASM_INT({ return Module.shareDisplay ? 1 : 0; }) != 0;
     ps2::g_options.on_vblank = on_vblank;
+    ps2::set_pad_sampler([](int port) { g_pads[port].sample(port, g_pad_sequence[port]); });
 #ifdef PS2_DEVELOPER_TOOLS
     ps2::g_options.on_vu_program = [](const std::string &name, const std::uint8_t *code, std::size_t size) {
         static bool unsupported = false;

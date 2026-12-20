@@ -12,7 +12,15 @@ execFileSync('python3', [
   root + '/web/frame-presentation.js',
   temp + '/frame-clock.js',
 ]);
-async function exercise(firefox, hasScheduler = false, hasAsyncWait = false, mobile = false, primeFrames = 3, refill = true) {
+async function exercise(
+  firefox,
+  hasScheduler = false,
+  hasAsyncWait = false,
+  mobile = false,
+  primeFrames = 3,
+  refill = true,
+  supplySpare = true
+) {
   let raf,
     listener,
     shown = 0,
@@ -216,12 +224,70 @@ async function exercise(firefox, hasScheduler = false, hasAsyncWait = false, mob
     wakes.pop()('timed-out');
     await Promise.resolve();
     assert.equal(shown, refill ? 2 : 1, 'An early submission requires a spare at wake time');
-    stamp = refresh;
-    raf(stamp);
+    // When a spare arrives just after an early draw, preparation can
+    // reserve a refill timer before the covered RAF callback arrives.
+    if (refill) {
+      prepare();
+      assert.equal(wakes.length, 0, 'The refill cannot submit early without a real callback');
+      await publish(4);
+    }
+    stamp = refresh + 4;
+    raf(refresh);
     prepare();
     assert.equal(shown, 2, 'Submit exactly once across the wake and refresh');
-    tick();
-    assert.deepEqual(pixels, refill ? [1, 2, 3] : [1, 2]);
+    if (refill) {
+      assert.equal(wakes.length, 1, 'Reuse the timer and restore its independent Firefox wake');
+      stamp = wakeAt;
+      wakes.pop()('timed-out');
+      await Promise.resolve();
+      assert.equal(shown, 3, 'A prepared image and spare can cover the next delayed task');
+      stamp = refresh + 1000 / 60;
+      raf(stamp);
+      prepare();
+      assert.equal(shown, 3, 'A covered callback cannot consume the spare');
+      // Reach a steady phase with the next texture prepared and one spare.
+      // These refresh stamps alternate around the 60 Hz period like Firefox.
+      for (let value = 4; value <= 12; ++value) {
+        await publish(value + 1);
+        const expected = stamp + (value % 2 === 0 ? 16.1 : 17.2);
+        assert.equal(wakes.length, 1);
+        assert(wakeAt < expected);
+        stamp = wakeAt;
+        wakes.pop()('timed-out');
+        await Promise.resolve();
+        assert.equal(shown, value);
+        prepare();
+        if (value < 12) {
+          stamp = expected;
+          raf(expected);
+          prepare();
+          assert.equal(shown, value);
+        }
+      }
+      // Omit the callback for the last early draw. Only a refilled queue
+      // may cover one more interval, even when the second task runs late.
+      const last = stamp;
+      assert.equal(wakes.length, 0);
+      if (supplySpare) await publish(14);
+      stamp = last + 15.9;
+      prepare();
+      assert.equal(shown, 12, 'Keep the prepared texture for a full period');
+      stamp = last + 20;
+      prepare();
+      assert.equal(shown, supplySpare ? 13 : 12, 'Leave room for browser dispatch inside 25 ms');
+      prepare();
+      if (supplySpare) await publish(15);
+      stamp = last + 39;
+      prepare();
+      assert.equal(shown, supplySpare ? 13 : 12, 'Never chain another extension without a refresh');
+      assert.deepEqual(
+        pixels,
+        Array.from({ length: supplySpare ? 14 : 13 }, (_, i) => i + 1)
+      );
+    } else {
+      tick();
+      assert.deepEqual(pixels, [1, 2]);
+    }
     assert.equal(producer.replacements, 0);
     assert.deepEqual(failures, []);
     producer.close();
@@ -1193,6 +1259,7 @@ async function exercise(firefox, hasScheduler = false, hasAsyncWait = false, mob
   await exercise(false, false, true, true);
   await exercise(true);
   await exercise(true, false, true, false, 2);
+  await exercise(true, false, true, false, 2, true, false);
   await exercise(true, false, true, false, 2, false);
   await exercise(true, true, true);
   await exercise(false, true);

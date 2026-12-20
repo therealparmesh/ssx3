@@ -220,20 +220,12 @@ let qaBrowser;
     window.padEvents = [];
     window.plugEvents = [];
     window.pressureEvents = [];
-    const pad = Module._ps2web_pad,
-      plug = Module._ps2web_pad_connected,
-      pressure = Module._ps2web_pressure;
+    const pad = Module._ps2web_pad;
     Module._ps2web_pad = (...args) => {
-      padEvents.push(args);
+      padEvents.push(args.slice(0, 6));
+      plugEvents.push([args[0], Number(args[6])]);
+      pressureEvents.push([args[0], ...args[7]]);
       return pad(...args);
-    };
-    Module._ps2web_pad_connected = (...args) => {
-      plugEvents.push(args);
-      return plug(...args);
-    };
-    Module._ps2web_pressure = (...args) => {
-      pressureEvents.push(args);
-      return pressure(...args);
     };
   });
   await page.keyboard.down('ArrowLeft');

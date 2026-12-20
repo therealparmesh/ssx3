@@ -58,6 +58,22 @@ int main(){
     if(c.budget!=2 || c.r[17].w[0]!=4 || writes!=2)return 6;
 }
 """)
+    clean = source.read_text()
+    for generated in [
+        clean.replace(":\n    ", ":\n    ++block_counts[12];\n    "),
+        clean.replace("ld32((c.r[16]", "inline_mem::ld32((c.r[16]"),
+    ]:
+        source.write_text(generated)
+        assert apply(d) == 1
+        assert apply(d) == 0
+        assert source.read_text().count("block_counts[12]") == generated.count("block_counts[12]")
+        source.write_text(generated.replace("72u", "76u"))
+        try:
+            apply(d)
+            raise AssertionError("Incorrect startup offset accepted")
+        except ValueError:
+            pass
+    source.write_text(clean)
     assert apply(d) == 1
     expected = source.read_text()
     assert apply(d) == 0 and source.read_text() == expected

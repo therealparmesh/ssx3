@@ -4,8 +4,8 @@
 [Browser setup](../../docs/validation.md#browser-setup) ·
 [Release status](../../docs/release-status.md)
 
-The controller suite checks how the production browser player forwards input to native worker
-exports. It needs a private game build. Run it separately from frame timing tests.
+The controller suite checks the two shared input records the game reads during play. It needs a
+private game build. Run it separately from frame timing tests.
 
 ## Run both browsers
 
@@ -35,8 +35,10 @@ directory.
 | Pause and resume   | Both ports clear after pause acknowledgement and held input returns before native play resumes               |
 | Failure handling   | Button input continues after vibration errors, and application errors fail the test                          |
 
-The driver supplies standard Gamepad API snapshots. A [test-only observer](worker_observer.js)
-forwards calls unchanged and records their arguments. This verifies the browser-to-worker path.
+The driver supplies standard Gamepad API snapshots. A [test-only observer](worker_observer.js) reads
+each port from shared memory and captures both ports immediately before resume. The native
+[runtime regression test](../runtime.cpp) also polls the emulated controller during an unfinished
+update and verifies that buttons, axes and pressure all come from the previous complete sample.
 Physical pairing, wireless latency and device-specific mappings require a real controller.
 
 ## Failure checks

@@ -53,6 +53,10 @@ void bad(Cpu &c, std::uint32_t pc, std::uint32_t w) {
     kernel::fault("unknown instruction");
 }
 
+#ifdef PS2_IOP_LOOPS
+#include "iop_loops.inc"
+#endif
+
 } // namespace
 
 void execute(Cpu &c, std::int64_t &budget) {
@@ -235,7 +239,23 @@ void execute(Cpu &c, std::int64_t &budget) {
             r[rt] = (mem << shift) | (shift ? (r[rt] & ((1u << shift) - 1u)) : 0u);
             break;
         }
-        case 0x23: r[rt] = read32(r[rs] + static_cast<std::uint32_t>(simm(w))); break;
+        case 0x23:
+#ifdef PS2_IOP_LOOPS
+            // Only ordinary sequential LW entries are eligible. The compiled
+            // path charges the load itself and returns at an iteration boundary.
+            if (cur_pc == pc + 4) {
+                auto left = rem + 1;
+                const auto next = run_load_loop(pc, r, left);
+                if (left <= rem) {
+                    rem = left;
+                    cur_pc = next;
+                    cur_npc = next + 4;
+                    break;
+                }
+            }
+#endif
+            r[rt] = read32(r[rs] + static_cast<std::uint32_t>(simm(w)));
+            break;
         case 0x24: r[rt] = read8(r[rs] + static_cast<std::uint32_t>(simm(w))); break;
         case 0x25: r[rt] = read16(r[rs] + static_cast<std::uint32_t>(simm(w))); break;
         case 0x26: {

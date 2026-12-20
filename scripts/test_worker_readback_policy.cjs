@@ -169,7 +169,7 @@ async function exercise(
     assert.equal(fatals, 0);
     assert.equal(scope.Module.inlineVU, splitPresenter || lowLatency);
     assert.equal(scope.Module.recoverSurface, !splitPresenter && lowLatency);
-    assert.equal(scope.Module.surfaceLimit, lowLatency ? 2 : 3);
+    assert.equal(scope.Module.surfaceLimit, lowLatency && !(splitPresenter && firefoxPresenter) ? 2 : 3);
     assert.equal(scope.Module.shareDisplay, shareDisplay);
     assert.equal(scope.ENV.PS2_NO_VU_THREAD, splitPresenter || lowLatency ? '1' : undefined);
     assert.equal(scope.PThread.unusedWorkers.length, threadPorts?.length ?? 0);
@@ -235,6 +235,7 @@ async function exercise(
         'rumble',
         'audio_queued_ms',
         'audio_ring',
+        'pad_input',
         'card_pending_address',
         'pause',
       ])

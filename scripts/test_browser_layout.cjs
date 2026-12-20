@@ -297,6 +297,28 @@ async function geometry() {
   await gesture('touchEnd', []);
   assert.deepEqual((await query()).pads[0], [0, 128, 128, 128, 128]);
   checks.push({ label: 'steer-with-held-button-and-slide', reads, passed: true });
+  // TouchEvent.touches spans the document. A contact that began on
+  // the canvas must never become a face button while another is held.
+  const outside = await page.$eval('#canvas', (el) => {
+    const { x, y, width, height } = el.getBoundingClientRect();
+    return { x: x + width / 2, y: y + height / 2, id: 1 };
+  });
+  await gesture('touchStart', [outside]);
+  await gesture('touchStart', [outside, slide]);
+  await frames(2);
+  assert.equal(await page.evaluate(() => fingers.size), 1);
+  await gesture('touchMove', [
+    { ...held, id: 1 },
+    { ...slide, x: slide.x + 7 },
+  ]);
+  await frames(2);
+  assert.equal((await query()).pads[0][0], 0x8000, 'Canvas contact pressed Cross');
+  await gesture('touchEnd', []);
+  await frames(2);
+  assert.equal(await page.evaluate(() => fingers.size), 0);
+  assert.equal((await query()).pads[0][0], 0);
+  checks.push({ label: 'ignore-canvas-contacts-during-pad-gestures', passed: true });
+
   await stress.detach();
   await shot('portrait-playing');
   await page.click('#pause');

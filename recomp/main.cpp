@@ -13,6 +13,7 @@
 #include <iterator>
 #include <map>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -41,6 +42,29 @@ Entries read_entries(const std::string &path) {
             entries.modules[token.substr(0, colon)].push_back(static_cast<std::uint32_t>(std::stoul(token.substr(colon + 1), nullptr, 16)));
     }
     return entries;
+}
+
+std::set<std::uint32_t> hot_blocks(const std::string &path) {
+    // Bound code growth even for a long exploration. A profile influences
+    // only the choice of helper, never which instructions are translated.
+    constexpr std::size_t limit = 1500;
+    std::ifstream input(path);
+    if (!input) throw std::runtime_error("cannot open block profile " + path);
+    std::vector<std::pair<std::uint64_t, std::uint32_t>> blocks;
+    std::uint32_t pc;
+    std::uint64_t hits;
+    while (input >> std::ws && !input.eof()) {
+        if (!(input >> std::hex >> pc >> std::dec >> hits)) throw std::runtime_error("invalid block profile " + path);
+        if (hits) blocks.emplace_back(hits, pc);
+    }
+    std::sort(blocks.begin(), blocks.end(),
+              [](const auto &a, const auto &b) { return a.first != b.first ? a.first > b.first : a.second < b.second; });
+    std::set<std::uint32_t> result;
+    for (const auto &[count, address] : blocks) {
+        if (result.size() == limit) break;
+        result.insert(address);
+    }
+    return result;
 }
 
 std::set<std::uint32_t> dynamic_sites(const Links &links) {
@@ -156,7 +180,8 @@ std::vector<std::pair<std::uint32_t, std::uint32_t>> checks_for_window(const Snr
 int usage() {
     std::fprintf(
         stderr,
-        "usage: eerecomp <elf> [--entries file] [--modules dir] [--overlays dir] [--probes file] [--out dir] [--stats] [--no-tail-calls]\n");
+        "usage: eerecomp <elf> [--entries file] [--modules dir] [--overlays dir] [--probes file] [--record-blocks | --hot-blocks file] "
+        "[--out dir] [--stats] [--no-tail-calls]\n");
     return 2;
 }
 
@@ -164,8 +189,8 @@ int usage() {
 
 int main(int argc, char **argv) {
     if (argc < 2) return usage();
-    std::string elf_path = argv[1], entries_path, out, probes_path, modules_dir, overlays_dir;
-    bool stats = false, tail_calls = true;
+    std::string elf_path = argv[1], entries_path, out, probes_path, blocks_path, modules_dir, overlays_dir;
+    bool stats = false, tail_calls = true, record_blocks = false;
     for (int i = 2; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--entries" && i + 1 < argc)
@@ -178,6 +203,10 @@ int main(int argc, char **argv) {
             out = argv[++i];
         else if (arg == "--probes" && i + 1 < argc)
             probes_path = argv[++i];
+        else if (arg == "--record-blocks" && blocks_path.empty())
+            record_blocks = true;
+        else if (arg == "--hot-blocks" && !record_blocks && i + 1 < argc)
+            blocks_path = argv[++i];
         else if (arg == "--modules" && i + 1 < argc)
             modules_dir = argv[++i];
         else if (arg == "--overlays" && i + 1 < argc)
@@ -307,6 +336,8 @@ int main(int argc, char **argv) {
             CodegenOptions options;
             options.output = out;
             options.tail_calls = tail_calls;
+            options.record_blocks = record_blocks;
+            if (!blocks_path.empty()) options.hot_blocks = hot_blocks(blocks_path);
             if (!probes_path.empty())
                 for (std::uint32_t a : read_entries(probes_path).main) options.probes.insert(a);
             generate(translations, options);

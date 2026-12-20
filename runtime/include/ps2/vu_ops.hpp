@@ -21,6 +21,7 @@ void kick(int unit, std::uint32_t address);
 std::uint32_t top();
 std::uint32_t itop();
 void interpret(int unit, std::uint32_t pc);
+inline constexpr unsigned kIssueLimit = 1'000'000;
 void resume_vu0(std::uint32_t pc, unsigned executed);
 
 using ProgramFn = void (*)(Vu0Regs &r, std::uint8_t *mem);
@@ -71,6 +72,21 @@ inline bool is_branch(std::uint32_t lo) {
     const std::uint32_t op = lower_major(lo);
     return op == 0x20 || op == 0x21 || op == 0x24 || op == 0x25 || (op >= 0x28 && op <= 0x2F && op != 0x2A && op != 0x2B);
 }
+
+// A new MAC result becomes readable four cycles after issue. Within that
+// window a lower instruction can still observe the previous result. A
+// branch paired with this write, or immediately before it (delay slot),
+// can put a reader at a nonsequential PC. Keep the old flags in that case.
+inline bool may_read_previous_flags(const auto &lowers, std::uint32_t pc, std::uint32_t mask) {
+    for (int step = -1; step <= 3; ++step) {
+        const auto it = lowers.find((pc + static_cast<std::uint32_t>(step * 8)) & mask);
+        if (it == lowers.end()) continue;
+        const auto &op = it->second;
+        if (op.branch || op.jump || (step > 0 && op.reads_flags)) return true;
+    }
+    return false;
+}
+
 inline bool is_jump_register(std::uint32_t lo) { return lower_major(lo) == 0x24 || lower_major(lo) == 0x25; }
 inline bool is_unconditional(std::uint32_t lo) { return lower_major(lo) == 0x20 || lower_major(lo) == 0x21; }
 inline bool links(std::uint32_t lo) { return lower_major(lo) == 0x21 || lower_major(lo) == 0x25; }
@@ -435,6 +451,30 @@ PS2_VU_INLINE v4u vsubn(v4u a, v4u b) { return vout((v4f)a - (v4f)b); }
 PS2_VU_INLINE v4u vmuln(v4u a, v4u b) { return vout((v4f)a * (v4f)b); }
 PS2_VU_INLINE v4u vmaddn(v4u acc, v4u a, v4u b) { return vout((v4f)acc + vnorm((v4f)a * (v4f)b)); }
 PS2_VU_INLINE v4u vmsubn(v4u acc, v4u a, v4u b) { return vout((v4f)acc - vnorm((v4f)a * (v4f)b)); }
+
+// Each MADD normalizes its product and its result separately. Keep the
+// accumulator *before* the last addition, which writes a different register.
+template <class... Terms> [[gnu::noinline]] v4u normalized_sum(v4u &acc, v4f first, Terms... terms) {
+    v4u sum = vout(first);
+    ((acc = sum, sum = vout((v4f)sum + vnorm(terms))), ...);
+    return sum;
+}
+
+template <class... Terms> PS2_VU_INLINE v4u sum_products(v4u &acc, v4f first, Terms... terms) {
+    // If every nonzero product is at least 2^-103 in magnitude, all terms
+    // are multiples of 2^-126. No ordered partial sum can be subnormal.
+    // Either signed zero wraps to UINT_MAX in the unsigned minimum.
+    const auto weight = [](v4f value) { return ((v4u)value & 0x7FFFFFFFu) - 1u; };
+    v4u low = weight(first);
+    v4f sum = first;
+    ((low = __builtin_elementwise_min(low, weight(terms)), acc = (v4u)sum, sum = sum + terms), ...);
+    // Any overflow propagates to a nonfinite final sum, even if opposite
+    // infinities cancel. In that case redo the additions with every clamp.
+    const v4u exceptional = (v4u)(low < 0x0BFFFFFFu) | (v4u)(((v4u)sum & 0x7FFFFFFFu) >= 0x7F800000u);
+    if (__builtin_reduce_or((v4i)exceptional)) [[unlikely]]
+        return normalized_sum(acc, first, terms...);
+    return (v4u)sum;
+}
 PS2_VU_INLINE v4u vadd(v4u a, v4u b) { return vaddn(vfix(a), vfix(b)); }
 PS2_VU_INLINE v4u vsub(v4u a, v4u b) { return vsubn(vfix(a), vfix(b)); }
 PS2_VU_INLINE v4u vmul(v4u a, v4u b) { return vmuln(vfix(a), vfix(b)); }
@@ -534,12 +574,11 @@ PS2_VU_INLINE std::uint32_t clip_value(const Vu0Regs &r, const Reg128 &s, std::u
     return ((r.clip << 6) | clip_bits(s, w)) & 0xFFFFFFu;
 }
 
-PS2_VU_INLINE void clip(Vu0Regs &r, const Reg128 &s, std::uint32_t w) {
-    r.clip = ((r.clip << 6) | clip_bits(s, w)) & 0xFFFFFFu;
-}
+PS2_VU_INLINE void clip(Vu0Regs &r, const Reg128 &s, std::uint32_t w) { r.clip = ((r.clip << 6) | clip_bits(s, w)) & 0xFFFFFFu; }
 
 struct FlagPipe {
-    std::uint32_t t = 16;
+    static constexpr std::uint32_t kInitialTime = 16;
+    std::uint32_t t = kInitialTime;
     std::uint32_t mac_ts[8] = {}, mac_v[8] = {}, status_v[8] = {}, clip_ts[8] = {}, clip_v[8] = {};
     unsigned mh = 0, ch = 0;
     std::uint32_t q_value = 0, q_ready = 0;

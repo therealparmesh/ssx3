@@ -1,6 +1,8 @@
 #include "ps2/vu_ops.hpp"
 
 #include <algorithm>
+#include <array>
+#include <iterator>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -10,6 +12,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -23,13 +26,16 @@ struct Program {
     std::uint64_t key;
     std::uint32_t entry;
     std::vector<std::uint8_t> code;
+    std::vector<std::uint32_t> leaf{};
 };
 
-std::uint32_t word(const std::vector<std::uint8_t> &code, std::uint32_t at) {
+std::uint32_t load32(const std::uint8_t *src) {
     std::uint32_t v;
-    std::memcpy(&v, code.data() + (at & kMask), 4);
+    std::memcpy(&v, src, 4);
     return v;
 }
+
+std::uint32_t word(const std::vector<std::uint8_t> &code, std::uint32_t at) { return load32(code.data() + (at & kMask)); }
 
 std::string label(std::uint32_t pc) { return std::format("L_{:04X}", pc); }
 
@@ -37,6 +43,8 @@ bool lane(unsigned dest, int i) { return dest & (8u >> i); }
 
 struct Upper {
     std::string pre, post;
+    std::string product;
+    bool accumulate = false;
     bool sets_flags = false;
     int target = -1;
     unsigned mask = 0;
@@ -224,6 +232,11 @@ Upper upper(std::uint32_t hi, bool flags_live) {
         // multiplying it by +1 preserves every bit, including negative zero.
         // Keep the usual delayed write, lane mask and flag updates below.
         const bool times_one = src == Bc && ft == 0 && bc == 3;
+        // Only full accumulator writes with dead flags may be postponed.
+        if ((kind == Mul || kind == Madd) && (target != kAcc || (!flags_live && d == 0xF))) {
+            u.product = times_one ? std::format("(v4f)({})", ns) : std::format("(v4f)({}) * (v4f)({})", ns, nb);
+            u.accumulate = kind == Madd;
+        }
         std::string result;
         switch (kind) {
         case Add: result = std::format("vaddn({}, {})", ns, nb); break;
@@ -298,7 +311,7 @@ struct Lower {
     std::string code;
     int writes = -1;
     bool reads_flags = false, reads_status = false;
-    bool branch = false, jump = false;
+    bool branch = false, jump = false, kick = false;
     std::uint32_t target = 0;
     bool supported = true;
 };
@@ -426,7 +439,10 @@ Lower lower(std::uint32_t w, std::uint32_t pc) {
             break;
         case 0x68: c = std::format("set_vi(r, {}, vu::top()); ", it); break;
         case 0x69: c = std::format("set_vi(r, {}, vu::itop()); ", it); break;
-        case 0x6C: c = std::format("vu::kick(1, r.vi[{}]); ", is); break;
+        case 0x6C:
+            l.kick = true;
+            c = std::format("vu::kick(1, r.vi[{}]); ", is);
+            break;
         case 0x70:
         case 0x71:
         case 0x72:
@@ -599,6 +615,47 @@ int vi_written(const std::string &code) {
     return std::atoi(code.c_str() + at + 10);
 }
 
+// MULA, MADDA ... MADD form an ordered sum. Capture each product before
+// its paired lower instruction can overwrite a source. Delay only the
+// unobservable ACC writes, never a memory access, flag update or branch.
+struct ProductChain {
+    std::vector<Upper *> terms;
+    unsigned temporaries = 0;
+
+    void append(Upper &u) {
+        if (u.product.empty()) {
+            if (u.target == kAcc || std::find(u.shadow_reads.begin(), u.shadow_reads.end(), kAcc) != u.shadow_reads.end()) terms.clear();
+            return;
+        }
+        if (!u.accumulate) terms.clear();
+        if (u.target == kAcc) {
+            terms.push_back(&u);
+            return;
+        }
+        if (terms.empty()) return;
+
+        // The first MADDA may read an accumulator produced outside this
+        // straight-line region. Limit live temporaries for long reductions.
+        const bool initial = terms.front()->accumulate;
+        const unsigned count = static_cast<unsigned>(terms.size()) + 1;
+        if (count + initial >= 4 && count + initial <= 10) {
+            temporaries = std::max(temporaries, count);
+            std::string args = initial ? ", (v4f)nacc" : "";
+            for (unsigned i = 0; i < count; ++i) {
+                Upper &term = i < terms.size() ? *terms[i] : u;
+                term.pre = std::format("product{} = {}; ", i, term.product);
+                args += std::format(", product{}", i);
+                if (term.target == kAcc) {
+                    term.post.clear();
+                    term.target = -1;
+                }
+            }
+            u.pre += std::format("const v4u uv = sum_products(nacc{}); vstore(r.acc, nacc); ", args);
+        }
+        terms.clear();
+    }
+};
+
 std::string generate(const Program &p, std::string &name, bool vu0 = false, std::vector<std::uint32_t> pcs = {}) {
     const std::uint32_t mask = vu0 ? 4095u : kMask;
     bool image_flags = false;
@@ -618,6 +675,7 @@ std::string generate(const Program &p, std::string &name, bool vu0 = false, std:
             }
         }
     const bool leaf = vu0 && !pcs.empty();
+    std::set<unsigned> returns;
     if (pcs.empty()) pcs = ps2::vu::reachable(p.code.data(), mask, p.entry);
     std::set<std::uint32_t> in(pcs.begin(), pcs.end());
     std::map<std::uint32_t, Lower> lowers;
@@ -633,6 +691,9 @@ std::string generate(const Program &p, std::string &name, bool vu0 = false, std:
         any_flags = any_flags || l.reads_flags;
         any_q = any_q || l.code.find("fl.end_q(") != std::string::npos;
         lowers[pc] = l;
+        // A verified VU0 caller stays compiled across a local JR. Keep
+        // all return addresses in the data flow and branch-delay analyses.
+        if (vu0 && !leaf && l.branch && (lo >> 25) == 0x21) returns.insert(pc + 16);
     }
     std::map<std::uint32_t, bool> live_in;
     const auto successors = [&](std::uint32_t pc) {
@@ -642,7 +703,8 @@ std::string generate(const Program &p, std::string &name, bool vu0 = false, std:
             const Lower &pl = lowers[prev];
             const std::uint32_t phi = word(p.code, prev + 4);
             if (pl.branch) s.push_back(pl.target);
-            if (pl.jump || (phi & 0x40000000u)) s.push_back(-1);
+            if (pl.jump) s.insert(s.end(), returns.begin(), returns.end());
+            if ((pl.jump && returns.empty()) || (phi & 0x40000000u)) s.push_back(-1);
         }
         return s;
     };
@@ -655,12 +717,7 @@ std::string generate(const Program &p, std::string &name, bool vu0 = false, std:
             for (std::int64_t s : successors(pc))
                 out = out || s < 0 || !in.count(static_cast<std::uint32_t>(s)) || live_in[static_cast<std::uint32_t>(s)];
             const std::uint32_t hi = word(p.code, pc + 4);
-            bool reader_near = false;
-            for (std::uint32_t k = 1; k <= 3; ++k) {
-                const std::uint32_t q = (pc + 8u * k) & mask;
-                if (in.count(q) && (lowers[q].reads_flags || lowers[q].branch || lowers[q].jump)) reader_near = true;
-            }
-            const bool kills = upper_sets_flags(hi) && !reader_near;
+            const bool kills = upper_sets_flags(hi) && !ps2::vu::may_read_previous_flags(lowers, pc, mask);
             const bool v = lowers[pc].reads_flags || (!kills && out);
             if (v != live_in[pc]) {
                 live_in[pc] = v;
@@ -670,7 +727,7 @@ std::string generate(const Program &p, std::string &name, bool vu0 = false, std:
     }
     std::map<std::uint32_t, int> def;
     std::map<std::uint32_t, std::vector<std::uint32_t>> preds;
-    std::set<std::uint32_t> targets;
+    std::set<std::uint32_t> targets = returns;
     for (std::uint32_t pc : pcs) {
         const std::uint32_t lo = word(p.code, pc), hi = word(p.code, pc + 4);
         def[pc] = (hi & 0x80000000u) || ps2::vu::branch_delay_exempt(lo) ? -1 : vi_written(lowers[pc].code);
@@ -705,8 +762,15 @@ std::string generate(const Program &p, std::string &name, bool vu0 = false, std:
     // Propagate reads backwards over the same delay-slot edges as flag analysis.
     const auto bit = [](int reg) { return std::uint64_t{1} << reg; };
     std::map<std::uint32_t, std::uint64_t> needed, defined, used_after;
+    std::map<std::uint32_t, Upper> uppers;
+    ProductChain products;
     for (std::uint32_t pc : pcs) {
-        const auto u = upper(word(p.code, pc + 4), true);
+        const auto hi = word(p.code, pc + 4);
+        const auto next = successors(pc);
+        bool out_live = false;
+        for (std::int64_t s : next)
+            out_live = out_live || s < 0 || !in.count(static_cast<std::uint32_t>(s)) || live_in[static_cast<std::uint32_t>(s)];
+        auto &u = uppers[pc] = upper(hi, vu0 ? image_flags : (any_status || (any_flags && out_live)));
         for (int reg : u.shadow_reads) {
             shadowed.insert(reg);
             needed[pc] |= bit(reg);
@@ -715,6 +779,16 @@ std::string generate(const Program &p, std::string &name, bool vu0 = false, std:
         // Masked arithmetic instead merges with the previous shadow.
         if (lowers[pc].supported && lowers[pc].writes >= 0) defined[pc] |= bit(lowers[pc].writes);
         if (u.target >= 0 && (!u.normalized || u.mask == 0xF)) defined[pc] |= bit(u.target);
+
+        if (vu0) continue;
+        // A branch target can enter midway through a chain. Keep both the
+        // control transfer and its delay slot outside the folded region.
+        if (pc == (p.entry & mask) || targets.count(pc) || !in.count((pc - 8u) & mask)) products.terms.clear();
+        const auto &l = lowers[pc];
+        if (!l.supported || l.branch || l.jump || l.kick || (hi & 0x40000000u) || next.size() != 1)
+            products.terms.clear();
+        else
+            products.append(u);
     }
     auto work = pcs;
     while (!work.empty()) {
@@ -741,13 +815,11 @@ std::string generate(const Program &p, std::string &name, bool vu0 = false, std:
         else
             o += std::format("    v4u {};\n", shadow(reg));
     }
+    for (unsigned i = 0; i < products.temporaries; ++i) o += std::format("    v4f product{};\n", i);
     o += std::format("    goto {};\n", label(p.entry & mask));
     for (std::uint32_t pc : pcs) {
         const std::uint32_t lo = word(p.code, pc), hi = word(p.code, pc + 4);
-        bool out_live = false;
-        for (std::int64_t s : successors(pc))
-            out_live = out_live || s < 0 || !in.count(static_cast<std::uint32_t>(s)) || live_in[static_cast<std::uint32_t>(s)];
-        const Upper u = upper(hi, vu0 ? image_flags : (any_status ? true : (any_flags && out_live)));
+        const auto &u = uppers[pc];
         const Lower &l = lowers[pc];
         std::string body;
         if (keep_bk.count(pc)) body += std::format("next_bk = r.vi[{}]; ", def[pc]);
@@ -770,7 +842,9 @@ std::string generate(const Program &p, std::string &name, bool vu0 = false, std:
         if (keep_bk.count(pc)) body += "bk = next_bk; ";
         if (set_bi.count(pc)) body += std::format("bi = {}u; ", std::max(def[pc], 0));
         body += u.post;
-        o += std::format("{}: {{ ++fl.t; ", label(pc));
+        o += std::format("{}: {{ ", label(pc));
+        if (!returns.empty()) o += "if (fl.t == FlagPipe::kInitialTime + vu::kIssueLimit) goto budget; ";
+        o += "++fl.t; ";
         if (any_q && ps2::vu::reads_q(hi)) {
             const ps2::vu::QRead kind = ps2::vu::q_read_kind(p.code.data(), mask, pc);
             if (kind == ps2::vu::kQNew)
@@ -809,7 +883,13 @@ std::string generate(const Program &p, std::string &name, bool vu0 = false, std:
         const std::uint32_t next = (pc + 8u) & mask;
         if (!in.count(next)) o += std::format("    vu::interpret({}, {}u);\n    return;\n", vu0 ? 0 : 1, next);
     }
-    if (leaf)
+    if (!returns.empty()) {
+        // Commit localized VI registers before reporting budget exhaustion.
+        o += "budget:\n    vu::resume_vu0(" + std::to_string(p.entry) + "u, vu::kIssueLimit); return;\n";
+        o += "dispatch:\n    switch (jpc) {\n";
+        for (auto target : returns) o += std::format("    case {}u: goto {};\n", target, label(target));
+        o += "    default: vu::resume_vu0(jpc, fl.t - FlagPipe::kInitialTime); return;\n    }\n}\n\n";
+    } else if (leaf)
         o += std::format("dispatch:\n    vu::resume_vu0(jpc, {}u);\n    return;\n}}\n\n", pcs.size());
     else
         o += std::format("dispatch:\n    vu::interpret({}, jpc);\n    return;\n}}\n\n", vu0 ? 0 : 1);
@@ -856,9 +936,9 @@ bool constant_exit(const Program &p, unsigned pc) {
     return true;
 }
 
-bool vu0_upper_supported(unsigned hi) {
+bool vu0_upper_supported(unsigned hi, bool q = false) {
     const unsigned f = hi & 63u;
-    if (ps2::vu::reads_q(hi)) return false;
+    if (!q && ps2::vu::reads_q(hi)) return false;
     if (f < 0x3C) {
         if (f > 0x2F) return false;
     } else {
@@ -869,7 +949,7 @@ bool vu0_upper_supported(unsigned hi) {
     return true;
 }
 
-// Keep dynamic control flow, Q operations and hardware callbacks interpreted.
+// Straight-line, counted-loop and constant-exit programs need no issue counter.
 bool vu0_bounded(const Program &p) {
     if (p.entry >= 4096 || (p.entry & 7u)) return false;
     bool ending = false;
@@ -951,29 +1031,126 @@ std::vector<unsigned> vu0_leaf(const Program &p) {
     return {};
 }
 
-void generate_vu0(const fs::path &input, const fs::path &output) {
+// A complete forward path can keep a division in the ordinary Q pipeline.
+// Require a single producer before the first branch and a common clean exit.
+// A loop or a hand-off with a pending value would invalidate that proof.
+bool vu0_division(const Program &p) {
+    if (p.entry >= 4096 || (p.entry & 7u)) return false;
+    bool divided = false;
+    unsigned exit = 4096, delay = 0;
+    for (unsigned pc = p.entry; pc < 4088; pc += 8) {
+        const auto lo = word(p.code, pc), hi = word(p.code, pc + 4);
+        if (!vu0_upper_supported(hi, true)) return false;
+        if (hi & 0x40000000u) return divided && pc == exit && pc - p.entry >= 14 * 8 && constant_exit(p, pc);
+        if (hi & 0x80000000u) continue;
+        const auto op = lo >> 25;
+        const auto l = lower(lo, pc);
+        if (!l.supported) return false;
+        if (op == 0x40) {
+            const auto f = lo & 63u;
+            if (f == 0x30 || f == 0x31 || f == 0x32 || f == 0x34 || f == 0x35 || (lo & 0x7ffu) == 0x33cu) continue;
+            if ((lo & 0x7ffu) != 0x3bcu || divided || exit != 4096) return false;
+            divided = true;
+        } else if (op == 0x28 || op == 0x29) {
+            if ((delay && pc <= delay) || l.target <= pc + 8 || l.target >= 4088 || (exit != 4096 && exit != l.target)) return false;
+            delay = pc + 8;
+            exit = l.target;
+        } else if (op != 0x12 && op != 0x16 && op != 8 && op != 9)
+            return false;
+    }
+    return false;
+}
+
+// Subroutines live below the caller entry. Only BAL crosses into them,
+// only JR crosses back, and a single preserved VI register links the two.
+// Conditional loops retain the interpreter's instruction limit.
+bool vu0_calls(const Program &p, const std::vector<std::uint32_t> &pcs) {
+    if (p.entry >= 4096 || (p.entry & 7u) || pcs.size() < 16) return false;
+    std::set<unsigned> targets{p.entry}, slots;
+    unsigned link = 0, written = 0, returned = 0;
+    for (auto pc : pcs) {
+        const auto lo = word(p.code, pc), hi = word(p.code, pc + 4);
+        if (hi & 0x80000000u || !vu0_upper_supported(hi)) return false;
+        const auto l = lower(lo, pc);
+        if (!l.supported) return false;
+        const auto op = lo >> 25;
+        const bool callee = pc < p.entry;
+        const bool end = hi & 0x40000000u;
+        if (end && (callee || l.branch || l.jump)) return false;
+        if (l.branch || l.jump || end) {
+            if (pc + 8 >= 4096 || slots.contains(pc)) return false;
+            slots.insert(pc + 8);
+        }
+        if (op == 0x21) {
+            const auto reg = (lo >> 16) & 15u;
+            if (callee || !reg || (link && link != reg) || l.target >= p.entry || pc + 16 >= 4096) return false;
+            link = reg;
+            targets.insert(pc + 16);
+        } else if (op == 0x24) {
+            if (!callee || word(p.code, pc + 8) != 0x8000033Cu || word(p.code, pc + 12) != 0x2FFu) return false;
+            returned |= 1u << ((lo >> 11) & 15u);
+        } else {
+            if (op != 0x28 && op != 0x29 && op != 0 && op != 8 && op != 0x1A && op != 0x1C &&
+                !(op == 0x40 && ((lo & 0x7FFu) == 0x33Cu || (lo & 63u) < 0x3Cu)))
+                return false;
+            if (const int reg = vi_written(l.code); reg > 0) written |= 1u << reg;
+        }
+        if (l.branch) {
+            if (l.target >= 4096 || (op != 0x21 && (l.target < p.entry) != callee)) return false;
+            targets.insert(l.target);
+        }
+        // No fallthrough from the subroutines to the caller, or past the image.
+        if (pc + 8 == p.entry || pc + 8 == 4096) {
+            if (!slots.contains(pc)) return false;
+            if ((word(p.code, pc - 8) >> 25) != 0x24 && !(word(p.code, pc - 4) & 0x40000000u)) return false;
+        }
+    }
+    if (!link || returned != (1u << link) || (written & returned)) return false;
+    for (auto target : targets)
+        if (slots.contains(target)) return false;
+    return true;
+}
+
+// Both recorders save whole code images. Validate before walking the code,
+// and choose a single file per entry when a directory contains case variants.
+std::vector<Program> read_programs(const fs::path &input, bool vu0) {
+    const unsigned size = vu0 ? 4096u : kMask + 1;
+    std::set<fs::path> inputs;
+    for (const auto &e : fs::directory_iterator(input))
+        if (e.path().extension() == ".bin") inputs.insert(e.path());
     std::vector<Program> programs;
-    for (const auto &e : fs::directory_iterator(input)) {
-        if (e.path().extension() != ".bin") continue;
+    std::set<std::uint64_t> keys;
+    for (const auto &path : inputs) {
         unsigned long long key = 0;
         unsigned entry = 0;
-        if (std::sscanf(e.path().stem().string().c_str(), "%llx_%x", &key, &entry) != 2) continue;
-        Program p{key, entry, std::vector<std::uint8_t>(4096)};
-        std::ifstream f(e.path(), std::ios::binary);
-        f.read(reinterpret_cast<char *>(p.code.data()), 4096);
-        if (f.gcount() != 4096 || f.peek() != std::char_traits<char>::eof()) continue;
-        if (entry >= 4096 || (entry & 7u)) continue;
-        const auto pcs = ps2::vu::reachable(p.code.data(), 4095u, entry);
-        if (ps2::vu::program_key(p.code.data(), pcs, entry) != key || (!vu0_bounded(p) && vu0_leaf(p).empty())) continue;
-        programs.push_back(std::move(p));
+        if (std::sscanf(path.stem().string().c_str(), "%llx_%x", &key, &entry) != 2 || entry >= size || (entry & 7u)) continue;
+        Program p{key, entry, std::vector<std::uint8_t>(size)};
+        std::ifstream f(path, std::ios::binary);
+        f.read(reinterpret_cast<char *>(p.code.data()), size);
+        if (f.gcount() != size || f.peek() != std::char_traits<char>::eof()) continue;
+        const auto pcs = ps2::vu::reachable(p.code.data(), size - 1, entry);
+        if (ps2::vu::program_key(p.code.data(), pcs, entry) != key) {
+            std::fprintf(stderr, "%s: key mismatch, skipped\n", path.filename().c_str());
+            continue;
+        }
+        if (vu0 && !vu0_bounded(p) && !vu0_division(p) && !vu0_calls(p, pcs)) {
+            p.leaf = vu0_leaf(p);
+            if (p.leaf.empty()) continue;
+        }
+        if (keys.insert(key).second) programs.push_back(std::move(p));
     }
+    return programs;
+}
+
+void generate_vu0(const fs::path &input, const fs::path &output) {
+    auto programs = read_programs(input, true);
     std::sort(programs.begin(), programs.end(), [](const Program &a, const Program &b) { return a.key < b.key; });
     std::string text =
         "#include \"ps2/vu_ops.hpp\"\n#include \"ps2/warmup.hpp\"\nnamespace gen {\nusing namespace ps2;using namespace ps2::vuops;\n";
     std::vector<std::string> names;
     for (std::size_t i = 0; i < programs.size(); ++i) {
         std::string name;
-        text += generate(programs[i], name, true, vu0_leaf(programs[i]));
+        text += generate(programs[i], name, true, std::move(programs[i].leaf));
         names.push_back(name);
         text += std::format("alignas(16) const std::uint8_t vu0_image_{}[4096] = {{", i);
         for (auto byte : programs[i].code) text += std::format("{},", byte);
@@ -983,41 +1160,107 @@ void generate_vu0(const fs::path &input, const fs::path &output) {
     for (std::size_t i = 0; i < programs.size(); ++i)
         text +=
             std::format("if(address=={}u && vu0_code_matches(code,gen::vu0_image_{}))return gen::{};\n", programs[i].entry, i, names[i]);
-    text += "return nullptr;\n}\n}\nnamespace gen {\nvoid warm_vu0(){ps2::Vu0Regs r{};\n";
-    for (const auto &name : names) text += std::format("{}(r,nullptr);\n", name);
-    text += "}\n}\nvoid register_generated_vu0(){ps2::register_code_warmup(gen::warm_vu0); }\n";
+    text += "return nullptr;\n}\n}\nnamespace gen {\nvoid warm_vu0(unsigned count){ps2::Vu0Regs r{};\n";
+    for (const auto &name : names) text += std::format("for(unsigned i=0;i<count;++i){}(r,nullptr);\n", name);
+    text += "}\n}\nvoid register_generated_vu0(){ps2::register_batched_warmup(gen::warm_vu0); }\n";
     std::ofstream(output / "vu0_table.cpp") << text;
     std::printf("%zu bounded VU0 programs\n", programs.size());
+}
+
+// A full inline VIF upload may contain entry points the recorded route never
+// reached. First mark instructions accounted for by known programs. Accept
+// the remaining ranges only when every one is self-contained. The runtime
+// still matches the actual instruction bytes before calling generated code.
+void accept_upload(const std::vector<std::uint8_t> &code, unsigned length, std::vector<Program> &programs, std::set<std::uint64_t> &keys) {
+    std::array<bool, (kMask + 1) / 8> covered{};
+    for (const Program &p : programs) {
+        if (p.entry >= length) continue;
+        const auto pcs = ps2::vu::reachable(code.data(), kMask, p.entry);
+        if (pcs.back() < length && ps2::vu::program_key(code.data(), pcs, p.entry) == p.key)
+            for (const auto pc : pcs) covered[pc / 8] = true;
+    }
+
+    std::vector<std::pair<std::uint64_t, unsigned>> found;
+    for (unsigned entry = 0; entry < length; entry += 8) {
+        if (covered[entry / 8]) continue;
+        const auto pcs = ps2::vu::reachable(code.data(), kMask, entry);
+        if (pcs.front() != entry || pcs.back() >= length || pcs.back() - entry + 8 != pcs.size() * 8) return;
+        bool ends = false;
+        for (const auto pc : pcs) {
+            if (covered[pc / 8]) return;
+            if (pc < pcs.back() && (word(code, pc + 4) & 0x40000000u)) ends = true;
+        }
+        if (!ends) return;
+        found.emplace_back(ps2::vu::program_key(code.data(), pcs, entry), entry);
+        entry = pcs.back();
+    }
+    for (const auto &[key, entry] : found)
+        if (keys.insert(key).second) programs.push_back({key, entry, code});
+}
+
+// Recognize aligned NOP/MPG packets starting at micro address zero, followed
+// by consecutive 256-pair packets and a final short packet. Ignore fragments,
+// gaps, interrupted transfers and writes that would wrap micro memory.
+bool add_uploads(const fs::path &file, std::vector<Program> &programs, std::set<std::uint64_t> &keys) {
+    std::ifstream input(file, std::ios::binary);
+    if (!input) return false;
+    const std::vector<std::uint8_t> data{std::istreambuf_iterator<char>(input), {}};
+    if (input.bad()) return false;
+    const auto packet = [&](std::size_t at, unsigned address) {
+        return at + 8 <= data.size() && data[at + 7] == 0x4a && load32(data.data() + at) == 0 &&
+               (load32(data.data() + at + 4) & 0xffffu) == address;
+    };
+    for (std::size_t start = 0; start + 8 <= data.size(); start += 8) {
+        if (!packet(start, 0) || data[start + 6]) continue;
+        std::vector<std::uint8_t> code(kMask + 1);
+        unsigned bytes = 0;
+        for (std::size_t pos = start; packet(pos, bytes / 8);) {
+            const unsigned count = data[pos + 6];
+            const unsigned size = (count ? count : 256u) * 8;
+            pos += 8;
+            if (pos + size > data.size() || bytes + size > code.size()) break;
+            std::memcpy(code.data() + bytes, data.data() + pos, size);
+            bytes += size;
+            pos += size;
+            if (count) {
+                accept_upload(code, bytes, programs, keys);
+                break;
+            }
+        }
+    }
+    return true;
 }
 
 } // namespace
 
 int main(int argc, char **argv) {
-    if (!(argc == 3 || (argc == 5 && std::strcmp(argv[3], "--vu0-straightline") == 0))) {
-        std::fprintf(stderr, "usage: vurecomp <VU1 programs dir> <out dir> [--vu0-straightline <VU0 programs dir>]\n");
+    const char *vu0 = nullptr, *uploads = nullptr;
+    auto usage = [] {
+        std::fprintf(stderr,
+                     "usage: vurecomp <VU1 programs dir> <out dir> [--vu0-straightline <VU0 programs dir>] [--vu1-uploads <executable>]\n");
         return 1;
+    };
+    if (argc < 3 || argc % 2 == 0) return usage();
+    for (int i = 3; i < argc; i += 2) {
+        if (!vu0 && std::strcmp(argv[i], "--vu0-straightline") == 0)
+            vu0 = argv[i + 1];
+        else if (!uploads && std::strcmp(argv[i], "--vu1-uploads") == 0)
+            uploads = argv[i + 1];
+        else
+            return usage();
     }
     const fs::path in_dir = argv[1], out_dir = argv[2];
-    std::vector<Program> programs;
-    for (const auto &e : fs::directory_iterator(in_dir)) {
-        if (e.path().extension() != ".bin") continue;
-        unsigned long long key = 0;
-        unsigned entry = 0;
-        if (std::sscanf(e.path().stem().string().c_str(), "%llx_%x", &key, &entry) != 2) continue;
-        std::ifstream f(e.path(), std::ios::binary);
-        Program p{key, entry, std::vector<std::uint8_t>(kMask + 1)};
-        f.read(reinterpret_cast<char *>(p.code.data()), static_cast<std::streamsize>(p.code.size()));
-        const auto pcs = ps2::vu::reachable(p.code.data(), kMask, entry);
-        if (ps2::vu::program_key(p.code.data(), pcs, entry) != key) {
-            std::fprintf(stderr, "%s: key mismatch, skipped\n", e.path().filename().c_str());
-            continue;
-        }
-        programs.push_back(std::move(p));
-    }
+    auto programs = read_programs(in_dir, false);
     std::set<std::uint64_t> keys;
     for (const Program &p : programs) keys.insert(p.key);
     const std::size_t recorded = programs.size();
-    for (std::size_t i = 0; i < recorded; ++i) {
+    // With complete upload images and a recording of register jumps we no
+    // longer need to guess jump addresses from arbitrary integer constants.
+    if (uploads && !add_uploads(uploads, programs, keys)) {
+        std::fprintf(stderr, "cannot read VU1 uploads from %s\n", uploads);
+        return 1;
+    }
+    for (std::size_t i = 0; !uploads && i < recorded; ++i) {
         std::set<std::uint32_t> targets;
         for (std::uint32_t pc : ps2::vu::reachable(programs[i].code.data(), kMask, programs[i].entry)) {
             const std::uint32_t lo = word(programs[i].code, pc), hi = word(programs[i].code, pc + 4);
@@ -1053,20 +1296,22 @@ int main(int argc, char **argv) {
     table += "\nconst ps2::vu::Program kVuPrograms[] = {\n";
     for (std::size_t i = 0; i < programs.size(); ++i) table += std::format("    {{0x{:016X}ull, {}}},\n", programs[i].key, names[i]);
     if (programs.empty()) table += "    {0, nullptr},\n";
-    table += "};\n\nvoid warm_vu() {\n    ps2::Vu0Regs registers{};\n"
+    table += "};\n\nvoid warm_vu(unsigned count) {\n    ps2::Vu0Regs registers{};\n"
              "    for (const auto &program : kVuPrograms)\n"
-             "        if (program.function) program.function(registers, nullptr);\n}\n\n}\n\n";
-    if (argc == 5) {
-        generate_vu0(argv[4], out_dir);
+             "        if (const auto fn = program.function)\n"
+             "            for (unsigned i = 0; i < count; ++i) fn(registers, nullptr);\n}\n\n}\n\n";
+    if (vu0) {
+        generate_vu0(vu0, out_dir);
         table += "void register_generated_vu0();\n";
     } else {
         fs::remove(out_dir / "vu0_table.cpp");
     }
     table += "void register_generated_vu() { ";
-    if (argc == 5) table += "register_generated_vu0(); ";
+    if (vu0) table += "register_generated_vu0(); ";
     table +=
-        std::format("ps2::vu::register_programs(gen::kVuPrograms, {}u); ps2::register_code_warmup(gen::warm_vu); }}\n", programs.size());
+        std::format("ps2::vu::register_programs(gen::kVuPrograms, {}u); ps2::register_batched_warmup(gen::warm_vu); }}\n", programs.size());
     std::ofstream(out_dir / "vu1_table.cpp") << table;
-    std::printf("%zu VU1 programs, %zu of them jump targets\n", programs.size(), programs.size() - recorded);
+    std::printf("%zu VU1 programs, %zu from %s\n", programs.size(), programs.size() - recorded,
+                uploads ? "inline uploads" : "jump targets");
     return 0;
 }

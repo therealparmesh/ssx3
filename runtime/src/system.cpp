@@ -391,8 +391,8 @@ bool save_state(const std::string &path) {
 #ifdef __cpp_exceptions
             throw std::runtime_error("cannot write " + path);
 #else
-            std::fprintf(stderr, "[state] cannot save: cannot write %s\n", path.c_str());
-            return false;
+        std::fprintf(stderr, "[state] cannot save: cannot write %s\n", path.c_str());
+        return false;
 #endif
         }
         std::fprintf(stderr, "[state] saved frame %llu to %s (%zu KB)\n", static_cast<unsigned long long>(g_frames), path.c_str(),
@@ -756,6 +756,7 @@ EM_JS(void, ps2_browser_yield, (), {
     // owns rewind handling, so a resumed call cannot take this fast path again.
     // JSPI uses the same callback through its supported promise adapter.
     return Asyncify.handleSleep(resolve => {
+        Module.presentIfDue?.();
         // With two completed images buffered, give the display its next refresh
         // before preparing more work. Posted-task continuations can otherwise
         // occupy the main thread across that refresh despite a healthy queue.
@@ -786,6 +787,7 @@ EM_JS(void, ps2_browser_yield, (), {
             // Split presentation has no per-slice RAF to win this race. A
             // task delivered after a whole refresh needs the same bounded
             // catch-up; otherwise every following slice can lose a refresh.
+            Module.presentIfDue?.();
             const delayedWorkerTask = Module.pixelProducer && now - began >= 1000 / 60;
             if (typeof stamp === 'number' || delayedWorkerTask) {
                 Module.yieldResumeUntil = now + (recovered ? 1 : 3);
@@ -858,6 +860,7 @@ void browser_yield() {}
 
 std::uint64_t frames_run() { return g_frames.load(std::memory_order_relaxed); }
 std::uint64_t primitives_drawn() { return gs::primitives_drawn(); }
+void set_pad_sampler(void (*sample)(int)) { iop::sio2::set_sampler(sample); }
 void set_pad_buttons(std::uint16_t pressed, int pad) { iop::sio2::set_buttons(pad, pressed); }
 void set_pad_axis(int axis, std::uint8_t value, int pad) { iop::sio2::set_axis(pad, axis, value); }
 void set_pad_pressure(int button, std::uint8_t value, int pad) { iop::sio2::set_pressure(pad, button, value); }

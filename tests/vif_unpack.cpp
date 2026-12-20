@@ -10,6 +10,30 @@ namespace {
 using Word = std::uint32_t;
 constexpr Word row[] = {0xaabbccdd, 0x01234567, 0x89abcdef, 0x3f800000};
 
+bool split_unpack(int unit) {
+    auto *memory = unit ? ps2::g_vu1_mem : ps2::g_vu0_mem;
+    const auto send = [unit](const Word *p, Word count) { ps2::vif::transfer(unit, reinterpret_cast<const std::uint8_t *>(p), count); };
+    constexpr Word payload[] = {1, 2, 3, 4, 5, 6, 7, 8, 0x0700002a, 0, 0, 0};
+    for (Word first : {1u, 2u, 3u}) {
+        ps2::vif::reset();
+        std::memset(memory, 0, 32);
+        // Two V4-32 vectors with an interrupt. The last quadword is a
+        // following MARK that must wait even if it arrives with the payload.
+        constexpr Word tag[] = {0x01000101, 0, 0, 0xec020000};
+        send(tag, 1);
+        if (ps2::vif::stalled(unit) || memory[0]) return false;
+        send(payload, first);
+        if (first == 1 && (ps2::vif::stalled(unit) || memory[0])) return false;
+        if (first < 3) send(payload + first * 4, 3 - first);
+        if (!ps2::vif::stalled(unit) || ps2::vif::read(unit, 0x80) != tag[3] || ps2::vif::read(unit, 0x30) != 0 ||
+            std::memcmp(memory, payload, 32) != 0)
+            return false;
+        ps2::vif::write(unit, 0x10, 8);
+        if (ps2::vif::stalled(unit) || ps2::vif::read(unit, 0x30) != 42) return false;
+    }
+    return true;
+}
+
 bool transfer_matches(int unit, std::vector<Word> &packet, const std::vector<Word> &expected) {
     const auto *memory = unit ? ps2::g_vu1_mem : ps2::g_vu0_mem;
     while (packet.size() % 4) packet.push_back(0);
@@ -97,6 +121,10 @@ bool check_four(int unit, Word bits, Word width, Word stride, Word count, bool u
 
 int main() {
     for (int unit : {0, 1}) {
+        if (!split_unpack(unit)) {
+            std::fprintf(stderr, "VIF%d split UNPACK, interrupt or resume failed\n", unit);
+            return 1;
+        }
         for (Word bits : {5, 16}) {
             for (Word width : {1, 2, 4}) {
                 for (Word stride : {width, width + 2, 255u}) {

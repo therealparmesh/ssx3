@@ -3,6 +3,8 @@ const assert = require('node:assert/strict'),
   vm = require('node:vm'),
   path = require('node:path');
 const source = fs.readFileSync(path.join(__dirname, '../web/game-runtime-client.js'), 'utf8');
+const shell = fs.readFileSync(path.join(__dirname, '../web/shell.html'), 'utf8');
+const publisher = shell.slice(shell.indexOf('let padWords;'), shell.indexOf('const keys = new Set();'));
 async function exercise(userAgent, query, expectedSplit, failureMode, assetUrls) {
   const calls = [],
     status = { pauseSequence: 0, pauseReady: 0 },
@@ -42,7 +44,11 @@ async function exercise(userAgent, query, expectedSplit, failureMode, assetUrls)
         return;
       }
       this.phase = 'ready';
-      resolveReady({ audioRing: 32, cardPendingAddress: failureMode === 'metadata' ? -1 : 64 });
+      resolveReady({
+        audioRing: 32,
+        cardPendingAddress: failureMode === 'metadata' ? -1 : 64,
+        padInput: failureMode === 'truncated' ? 204 : failureMode === 'unaligned' ? 103 : 128,
+      });
     },
     notify(method, args) {
       calls.push([method, ...args]);
@@ -141,6 +147,8 @@ async function exercise(userAgent, query, expectedSplit, failureMode, assetUrls)
   const context = vm.createContext({
     Module,
     canvas,
+    setTimeout,
+    clearTimeout,
     URL,
     Uint8Array,
     Int32Array,
@@ -171,6 +179,7 @@ async function exercise(userAgent, query, expectedSplit, failureMode, assetUrls)
     },
   });
   vm.runInContext(source, context);
+  vm.runInContext(publisher + '\nModule._ps2web_pad = publishPad;', context);
   const operation = vm.runInContext("startWorkerPlayer(new URL('http://localhost/game/ps2web.js'))", context);
   if (failureMode && failureMode !== 'thread') {
     await assert.rejects(operation);
@@ -281,7 +290,13 @@ async function exercise(userAgent, query, expectedSplit, failureMode, assetUrls)
   status.pauseSequence = 1;
   status.pauseReady = 1;
   assert.equal(Module._ps2web_pause_ready(), 1);
-  Module._ps2web_pad(0, 0x4000, 128, 0, 128, 128);
+  const inputs = new Int32Array(heap.buffer, 128, 14);
+  inputs[0] = -2;
+  Module._ps2web_pad(0, 0x4100, 128, 0, 255, 64, true, [-1, -1, -103, -1]);
+  assert.deepEqual([...inputs.slice(0, 7)], [0, 0x14100, 0x8040ff, -1, -1, -103, -1]);
+  Module._ps2web_pad(1, 0, 128, 128, 128, 128, false, [-1, -1, -1, -1]);
+  assert.equal(inputs[1], 0x14100);
+  assert.deepEqual([...inputs.slice(7)], [2, 0, 0x80808080 | 0, -1, -1, -1, -1]);
   Module._ps2web_pause(0);
   Module._ps2web_pause(1);
   assert.equal(Module._ps2web_pause_ready(), false, 'A new pause cannot reuse an old acknowledgement');
@@ -293,8 +308,8 @@ async function exercise(userAgent, query, expectedSplit, failureMode, assetUrls)
   status.pauseReady = 1;
   assert.equal(Module._ps2web_pause_ready(), 1);
   assert.deepEqual(
-    calls.filter((c) => ['pad', 'pause'].includes(c[0])).map((c) => c[0]),
-    ['pause', 'pad', 'pause', 'pause']
+    calls.filter((c) => ['pad', 'connected', 'pressure', 'pause'].includes(c[0])).map((c) => c[0]),
+    ['pause', 'pause', 'pause']
   );
   assert.equal((await Module.cardFS.analyzePath()).exists, true);
   let syncResult = 'unset';
@@ -302,6 +317,34 @@ async function exercise(userAgent, query, expectedSplit, failureMode, assetUrls)
     syncResult = error;
   });
   assert.equal(syncResult, null);
+  assert.equal(
+    workers.some((thread) => thread.name === 'ssx3-card'),
+    false
+  );
+  const request = bridge.request;
+  bridge.request = (method, args) =>
+    method === 'syncCard' && args?.[0]
+      ? Promise.resolve({ entry: { contents: Uint8Array.of(9, 2, 5) } })
+      : request(method, args);
+  for (const failure of [null, 'Quota exceeded', 'Worker stopped']) {
+    let acknowledgement = 'pending';
+    const saved = Module.cardFS.syncfs(false, (error) => {
+      acknowledgement = error?.message || null;
+    });
+    await new Promise(setImmediate);
+    const writer = workers.at(-1);
+    assert.equal(writer.name, 'ssx3-card');
+    assert.equal(writer.url, workers[0].url);
+    const [{ message, transfer }] = writer.messages;
+    assert.equal(transfer[0], message.entry.contents.buffer);
+    assert.equal(acknowledgement, 'pending');
+    if (failure === 'Worker stopped') writer.onerror({ message: failure });
+    else writer.onmessage({ data: failure });
+    await saved;
+    assert.equal(acknowledgement, failure);
+    assert.equal(writer.terminated, 1);
+  }
+  bridge.request = request;
   bridge.phase = 'failed';
   onFatal(new Error('Worker crashed'));
   assert.equal(
@@ -336,7 +379,7 @@ async function exercise(userAgent, query, expectedSplit, failureMode, assetUrls)
     ['Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 FxiOS/156.0 Mobile/15E148', 'presenter=gpu', false],
   ])
     await exercise(userAgent, query, split);
-  for (const failure of ['constructor', 'canvas', 'metadata', 'early'])
+  for (const failure of ['constructor', 'canvas', 'metadata', 'truncated', 'unaligned', 'early'])
     await exercise('Firefox/159', '', true, failure);
   await exercise('Firefox/159', '', true, 'first-helper');
   await exercise('Firefox/159', '', true, 'thread');

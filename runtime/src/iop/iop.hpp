@@ -28,6 +28,7 @@ struct Cpu {
 };
 
 extern Cpu g_cpu;
+void execute(Cpu &c, std::int64_t &budget);
 
 inline std::uint32_t phys(std::uint32_t a) { return a & 0x1FFFFFFFu; }
 

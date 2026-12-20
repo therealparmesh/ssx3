@@ -41,11 +41,21 @@ int main(int argc, char **argv) {
     word(0x50C, addiu(7, 7, 1));
     word(0x520, (31u << 21) | 8u); // next function begins after the loop
     word(0x524, addiu(2, 0, 17));
+    // Identical hot and cold stores followed by a load in a delay slot.
+    for (auto offset : {0x540u, 0x560u}) {
+        word(offset, (43u << 26) | (5u << 21) | (4u << 16));
+        word(offset + 4, (31u << 21) | 8u);
+        word(offset + 8, (35u << 26) | (5u << 21) | (2u << 16));
+    }
     const auto image = recomp::Image::raw(base, std::move(bytes), {0, 0x600});
-    auto program = recomp::analyse(image, {base, base + 0xF8, base + 0x200, base + 0x300, base + 0x4FC, base + 0x500, base + 0x520});
+    auto program = recomp::analyse(
+        image, {base, base + 0xF8, base + 0x200, base + 0x300, base + 0x4FC, base + 0x500, base + 0x520, base + 0x540, base + 0x560});
     recomp::CodegenOptions options;
     options.output = argv[1];
     options.unit_bits = 8;
-    options.tail_calls = std::string_view(argv[2]) == "tail";
+    const std::string_view mode = argv[2];
+    options.tail_calls = mode != "trampoline";
+    options.record_blocks = mode == "profile";
+    if (mode == "trampoline") options.hot_blocks.insert(base + 0x540);
     recomp::generate({{&image, &program}}, options);
 }

@@ -23,7 +23,9 @@ fixture = (
 #include "gs/gpu/coverage.hpp"
 #include <random>
 #include <array>
+#include <bit>
 #include <cassert>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -65,10 +67,48 @@ void check() {
             assert(g_arena[offset-1] == 99);
         } else {
             assert(offset == 1 && g_arena[1+run.size()] == 99);
-            assert(run.spill.capacity() == 0);
+            assert(run.spill.capacity == 0);
         }
         for (unsigned i=0; i<run.size(); ++i) assert(run.data()[i] == i/kPrimWords+1);
         run.words = 0;
+    }
+}
+
+void check_strips() {
+    AttributeTable table;
+    std::array<VertexAttributes,3> tri{};
+    std::array<std::uint32_t,3> prev{};
+    unsigned width = 0, count = 0;
+    std::vector<std::uint32_t> expected;
+    std::mt19937 rnd(0xA70);
+    for (unsigned t=0;t<4000;++t) {
+        const unsigned w = t%31 < 25 ? 4 : (t%2 ? 2 : 1);
+        const unsigned n = t%13 ? 3 : 1+rnd()%2;
+        tri[0]=tri[1]; tri[1]=tri[2];
+        for(auto &a:tri[2]) a=rnd();
+        if (t%5==0) tri[t%2][t%4]^=1;
+        if (t%7==0) tri[2]=tri[t%2];
+        if (t%11==0) tri[0]=tri[1];
+        if (t%1000==0) { table.clear(); expected.clear(); count=0; }
+        std::array<std::uint32_t,3> ids{};
+        for (unsigned v=0;v<n;++v) {
+            const auto match=[&](unsigned i) {
+                return std::equal(tri[v].begin(),tri[v].begin()+w,expected.begin()+i);
+            };
+            auto idx=expected.size();
+            if(width==w)
+                for(unsigned j=0;j<count;++j)
+                    if(match(prev[j])) { idx=prev[j]; break; }
+            if(idx==expected.size())
+                for(unsigned j=0;j<v;++j)
+                    if(match(ids[j])) { idx=ids[j]; break; }
+            if(idx==expected.size()) expected.insert(expected.end(),tri[v].begin(),tri[v].begin()+w);
+            ids[v]=idx;
+        }
+        const auto actual=w==4?table.append<4>(tri.data(),n):w==2?table.append<2>(tri.data(),n):table.append<1>(tri.data(),n);
+        assert(actual==ids && table.used==expected.size());
+        for (unsigned j=0;j<n;++j) assert(std::equal(tri[j].begin(),tri[j].begin()+w,table.words.get()+ids[j]));
+        prev=ids; width=w; count=n;
     }
 }
 }
@@ -128,6 +168,16 @@ struct Arena {
         return words.data() + pos;
     }
 };
+
+void check_order() {
+    // Include a full batch in a single tile, ties, and holes in the grid.
+    unsigned counts[] = {0,8,2,0,65536,31,3,64,1,32,9,63};
+    unsigned tiles[] = {10,5,4,2,9,6,11,8,1,7};
+    unsigned next[12];
+    order_tiles(tiles,10,counts,next);
+    const unsigned expected[] = {4,7,9,11,5,10,1,2,6,8};
+    assert(std::equal(std::begin(tiles),std::end(tiles),std::begin(expected)));
+}
 
 void check(unsigned stride, unsigned total) {
     Arena g_arena;
@@ -201,7 +251,38 @@ void check_coverage() {
     Point large[] = {{65000, 0}, {65000, 1}, {65001, 1}};
     assert(ps2::gs::gpu::covers_sample(large, true, 0, 0, 1, 1));
 }
+void check_copy_bounds() {
+    using ps2::gs::gpu::copy_texel_max;
+    // Last covered row stays on the original page. A bilinear tap on the
+    // last column, however, can still reach the next page.
+    assert(copy_texel_max(-0.5f, 447, 446, 8, 7160, 512, true) == 447);
+    assert(copy_texel_max(479.5f, 32, 511, 7680, 8192, 1024, true) == 512);
+    assert(copy_texel_max(479.5f, 32, 511, 7680, 8192, 512, true) == 511);
+    assert(copy_texel_max(0, 32, 31, 0, 1024, 512, false) == -1);
+    assert(copy_texel_max(0, 0, 0, 0, 0, 512, true) == -1);
+    std::mt19937 rng(279);
+    for (unsigned i = 0; i < 50000; ++i) {
+        int length = 16 + rng()%16368;
+        int start = int(rng()%(16384-length));
+        int x = int(rng()%32768) - length/2;
+        int left = std::max(0,(x+15)>>4), right = std::min(2047,(x+length-1)>>4);
+        if (right < left) continue;
+        const int last = left + rng()%(right-left+1), extent = 1 << (rng()%11);
+        const bool linear = i & 1;
+        if (i & 2) {start += length; x += length; length = -length;}
+        const float origin = x / 16.0f, span = length / 16.0f;
+        const int bound = copy_texel_max(origin, span, last, start, start+length, extent, linear);
+        for (int pixel = left; pixel <= last; ++pixel) {
+            const float ratio = (float(pixel)-origin)/span;
+            const float u = (float(start) + float(length)*ratio)/16.0f;
+            const int high = int(std::floor(u - (linear ? 0.5f : 0.f))) + int(linear);
+            assert(std::clamp(high,0,extent-1) <= bound && bound < extent);
+        }
+    }
+}
 int main() {
+    check_order();
+    check_copy_bounds();
     check_coverage();
     for (unsigned n : {0u, 1u, 1023u, 1024u, 1025u, 65535u, 65536u, 65537u, 262144u, 4194304u}) {
         auto grid = dispatch_grid(n);
@@ -210,6 +291,7 @@ int main() {
         assert(n == 0 || grid.width * grid.height - n < grid.height);
     }
     geometry::check();
+    geometry::check_strips();
     check_grid();
     for(auto stride : {128,256,384})
         for(auto total : {0,1,4,5,6,262142,262143,262144,262145}) check(stride,total);
@@ -221,8 +303,20 @@ with tempfile.TemporaryDirectory() as directory:
     path.write_text(fixture)
     exe = path.with_suffix("")
     options = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"] if args.sanitize else []
-    subprocess.run([args.cxx, "-std=c++20", "-O2", "-I" + str(root / "runtime/src"), *options, str(path), "-o", str(exe)], check=True)
+    subprocess.run(
+        [
+            args.cxx,
+            "-std=c++20",
+            "-O2",
+            "-I" + str(root / "runtime/src"),
+            *options,
+            str(path),
+            "-o",
+            str(exe),
+        ],
+        check=True,
+    )
     subprocess.run([str(exe)], check=True)
 print(
-    "PASS: triangle coverage, direct grids and 27 tile list cases across three scales, including 18-bit overflow and odd list tails"
+    "PASS: sprite bounds, triangle coverage, direct grids and 27 tile list cases across three scales, including 18-bit overflow and odd list tails"
 )

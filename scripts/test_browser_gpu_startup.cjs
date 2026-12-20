@@ -25,7 +25,12 @@ let browser;
         }
   );
   const results = [];
-  for (const rejectDevice of [false, true]) {
+  // Firefox presents pixels on a separate worker. Only a canvas attached
+  // to the game worker can lose its device before allocating a field queue.
+  const scenarios = kind === 'chrome' ? ['running', 'attached', 'reject'] : ['running', 'reject'];
+  for (const mode of scenarios) {
+    const rejectDevice = mode === 'reject';
+    const beforeFirst = mode === 'attached';
     const page = await browser.newPage(),
       errors = [],
       warnings = [];
@@ -33,16 +38,17 @@ let browser;
     page.on('console', (message) => {
       if (message.type() === 'warn') warnings.push(message.text());
     });
-    await page.evaluateOnNewDocument((rejectDevice) => {
-      const NativeWorker = Worker;
-      window.Worker = class extends NativeWorker {
-        constructor(url, options) {
-          const runtime =
-            options?.name === 'ssx3-runtime' &&
-            new URL(url, location.href).pathname.endsWith('/game-runtime-worker.js');
-          let target = url;
-          if (runtime) {
-            const code = `
+    await page.evaluateOnNewDocument(
+      (rejectDevice, beforeFirst) => {
+        const NativeWorker = Worker;
+        window.Worker = class extends NativeWorker {
+          constructor(url, options) {
+            const runtime =
+              options?.name === 'ssx3-runtime' &&
+              new URL(url, location.href).pathname.endsWith('/game-runtime-worker.js');
+            let target = url;
+            if (runtime) {
+              const code = `
               const base = ${JSON.stringify(new URL('.', url).href)};
               const originalImport = importScripts.bind(self);
               self.importScripts = (...urls) => originalImport(...urls.map(url => new URL(url, base).href));
@@ -60,6 +66,32 @@ let browser;
               self.addEventListener('message', ({data}) => {
                 if (data?.type === 'init') data.config.threadPorts?.forEach(observeThread);
               });
+              let lostBeforeFirst = false;
+              function loseDevice() {
+                const notify = Module.onPresent;
+                const old = device;
+                let presented = 0;
+                Module.onPresent = function(...args) {
+                  notify.apply(this, args);
+                  if (device !== old && ++presented === 60) {
+                    Module.onPresent = notify;
+                    self.postMessage({qaRestored: true, starts, requests, lostBeforeFirst});
+                  }
+                };
+                old.destroy();
+              }
+              if (${beforeFirst}) {
+                const configure = GPUCanvasContext.prototype.configure;
+                GPUCanvasContext.prototype.configure = function(config) {
+                  configure.apply(this, arguments);
+                  if (config.device !== device || !Module.recoverSurface) return;
+                  GPUCanvasContext.prototype.configure = configure;
+                  queueMicrotask(() => {
+                    lostBeforeFirst = !Module.surfaceFrames;
+                    loseDevice();
+                  });
+                };
+              }
               const requestDevice = GPUAdapter.prototype.requestDevice;
               GPUAdapter.prototype.requestDevice = function(...args) {
                 ++requests;
@@ -67,30 +99,27 @@ let browser;
                 return requestDevice.apply(this, args).then(value => (device = value));
               };
               self.addEventListener('message', ({data}) => {
-                if (data?.qaLoseSurface) {
-                  const notify = Module.onPresent;
-                  const old = device;
-                  let presented = 0;
-                  Module.onPresent = function(...args) {
-                    notify.apply(this, args);
-                    if (device !== old && ++presented === 60) {
-                      Module.onPresent = notify;
-                      self.postMessage({qaRestored: true, starts, requests});
-                    }
-                  };
-                  old.destroy();
-                }
+                if (data?.qaLoseSurface) loseDevice();
                 if (data?.qaGpuStartup) self.postMessage({qaGpuStartupReply: data.id, starts, requests,
                   pauseReady: Module._ps2web_pause_ready?.()});
               });
               importScripts(${JSON.stringify(new URL(url, location.href).href)});`;
-            target = URL.createObjectURL(new Blob([code], { type: 'application/javascript' }));
+              target = URL.createObjectURL(new Blob([code], { type: 'application/javascript' }));
+            }
+            super(target, options);
+            if (runtime) {
+              window.qaGpuRuntime = this;
+              if (beforeFirst)
+                this.addEventListener('message', ({ data }) => {
+                  if (data?.qaRestored) window.qaRecovered = data;
+                });
+            }
           }
-          super(target, options);
-          if (runtime) window.qaGpuRuntime = this;
-        }
-      };
-    }, rejectDevice);
+        };
+      },
+      rejectDevice,
+      beforeFirst
+    );
     const url = new URL(process.env.SSX3_TEST_URL || 'http://127.0.0.1:8681/');
     if (!rejectDevice) url.searchParams.set('nocard', '');
     await page.goto(url.href);
@@ -106,9 +135,9 @@ let browser;
       });
     await page.click('#start');
     await page.waitForFunction(
-      (rejectDevice) => (rejectDevice ? Module.failed : Module._ps2web_frames() >= 5),
+      (beforeFirst) => Module.failed || (beforeFirst ? window.qaRecovered : Module._ps2web_frames() >= 5),
       { timeout: 120000 },
-      rejectDevice
+      beforeFirst
     );
     // A stopped UI alone is insufficient: the old implementation subsequently
     // launched the game workers and loaded guest state behind the error screen.
@@ -136,10 +165,11 @@ let browser;
       audio: audio?.state,
       start: document.getElementById('start').textContent,
     }));
-    const observation = { rejectDevice, workers, state, errors, warnings };
+    const observation = { rejectDevice, beforeFirst, workers, state, errors, warnings };
     results.push(observation);
     fs.writeFileSync(path.join(output, 'result.json'), JSON.stringify(results, null, 2) + '\n');
-    await page.screenshot({ path: path.join(output, rejectDevice ? 'gpu-rejected.png' : 'gpu-ready.png') });
+    const screenshot = rejectDevice ? 'gpu-rejected.png' : beforeFirst ? 'gpu-attached.png' : 'gpu-ready.png';
+    await page.screenshot({ path: path.join(output, screenshot) });
     assert(workers.requests > 0, 'Observe the native runtime device request');
     assert.deepEqual(errors, []);
     if (rejectDevice) {
@@ -160,6 +190,15 @@ let browser;
     } else {
       assert.equal(workers.starts, 1, 'Unexpected number of native worker starts');
       assert(!state.failed && state.running);
+      if (beforeFirst) {
+        const restored = await page.evaluate(() => window.qaRecovered);
+        assert(restored.lostBeforeFirst, 'Destroy the first device before the frame queue exists');
+        assert.equal(restored.requests, 2, 'Exactly one replacement device');
+        assert.equal(restored.starts, workers.starts);
+        observation.restored = restored;
+        await page.close();
+        continue;
+      }
       await page.waitForFunction(() => Module._ps2web_frames() >= 180);
       const restored = await page.evaluate(
         () =>
@@ -184,7 +223,7 @@ let browser;
     await page.close();
   }
   fs.writeFileSync(path.join(output, 'result.json'), JSON.stringify(results, null, 2) + '\n');
-  console.log('PASS', kind, 'healthy GPU starts workers; rejected native GPU starts none');
+  console.log('PASS', kind, 'GPU startup, recovery and rejection');
 })()
   .catch((error) => {
     fs.writeFileSync(

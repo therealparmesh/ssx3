@@ -48,14 +48,31 @@ browser variant.
 | Regenerate using existing discoveries          | `bash scripts/build_ssx3.sh "/path/to/game.iso" --no-explore`  |
 | Build the native runner only                   | `bash scripts/build_ssx3.sh "/path/to/game.iso" --native-only` |
 
-The wrapper forwards `--frames`, `--rounds` and repeatable `--press FRAME:BUTTON` arguments to
-[the port script](../scripts/port.sh). Its defaults allow eight exploration runs of 3,600 frames
-each. The browser translation disables tail calls independently of the native translation.
+### What exploration records
 
-When changing the recompiler, rebuild the translation tools with `bash scripts/setup.sh` before
-regenerating. The browser translator can move a 16 KiB boundary to a nearby function entry to keep a
-short loop in one compiled function. It retains the original dispatch entries and limits each shift
-to 4 KiB. Rebuilding only the runtime reuses the existing layout.
+The default SSX 3 route uses a disposable memory card, enters Single Event and rides Snow Jam.
+[The port script](../scripts/port.sh) allows up to eight runs of 3,600 frames each. Use `--frames`
+or `--rounds` to change those limits. Supplying any `--press FRAME:BUTTON` arguments replaces the
+default input sequence. Check `games/ssx3/shots` to confirm where the run ended.
+
+The native explorer records vector programs and counts visits to blocks of translated CPU code.
+After a full run, `games/ssx3/block-profile.txt` guides the browser build. It inlines memory
+accesses in up to 1,500 frequently executed blocks. Both players run without counters.
+
+With a profile, the vector compiler checks the executable for complete VIF uploads. It uses the
+recorded VU1 entry points to identify which instructions the run exercised, then compiles additional
+programs only when their instructions fit entirely inside the upload. This catches effects that
+appear later in a race. The player still checks the code in vector memory at runtime. The browser
+can compile new programs during play, and both players retain the interpreter.
+
+`--no-explore` reuses recordings and the profile when present. Run exploration once after upgrading
+an older checkout to capture gameplay. A build without a profile uses the standard memory helpers.
+Keep the profile, recordings and generated code private.
+
+The browser translation disables tail calls independently of the native translation. The browser
+translator can move a 16 KiB boundary to a nearby function entry to keep a short loop in one
+compiled function. It retains the original dispatch entries and limits each shift to 4 KiB.
+Rebuilding only the runtime reuses the existing layout.
 
 ## Dedicated game worker
 
@@ -82,8 +99,8 @@ same environment variables when building and serving.
 | Main-thread Asyncify | `PS2_WEB_WORKER=OFF` | `web-ssx3-asyncify/`        |
 | Main-thread JSPI     | `PS2_WEB_ASYNC=jspi` | `web-ssx3/`                 |
 
-JSPI requires browser support and cannot be combined with the dedicated worker. Use `?debug`
-for the statistics overlay and supported GPU timestamps.
+JSPI requires browser support and cannot be combined with the dedicated worker. Use `?debug` for the
+statistics overlay and supported GPU timestamps.
 
 ### Developer builds
 
@@ -96,10 +113,12 @@ again.
 
 Optional 4 KiB VU0 recordings live in `games/<game>/vu0` and use
 `<reachable-program-key>_<hex-entry>.bin`. Compile them with
-`vurecomp <vu1-dir> <output-dir> --vu0-straightline <vu0-dir>`. The compiler accepts
-straight-line code, comparisons with constant exits, and a single loop with a proven bound. It can
-also compile a fixed call to a branch-free subroutine and resume interpretation after the return
-when no pipeline updates are pending. Quadword transfers wrap within VU0’s 4 KiB of data memory.
+`vurecomp <vu1-dir> <output-dir> --vu0-straightline <vu0-dir>`. The compiler accepts straight-line
+code, comparisons with constant exits, a counted loop, and forward paths with a single division and
+a shared exit. Local calls stay compiled when the compiler can prove all return targets and verify
+that the link register survives each call. These loops share the interpreter’s instruction limit.
+For a branch-free subroutine with an unsupported continuation, execution can resume in the
+interpreter at a clean pipeline boundary. Quadword transfers wrap within VU0’s 4 KiB of data memory.
 The first call at each entry checks the full image. Code writes and state restores invalidate all
 cached matches and misses. Keep recordings and generated code private.
 

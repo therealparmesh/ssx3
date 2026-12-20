@@ -9,7 +9,7 @@ struct Layout {
     std::uint32_t flags = 0;
 };
 
-enum Import : std::uint32_t { kMac, kStatus, kClip, kForceMac, kEfu, kKick, kTop, kItop, kInterpret, kImports };
+enum Import : std::uint32_t { kMac, kStatus, kClip, kForceMac, kQ, kEfu, kKick, kTop, kItop, kInterpret, kImports };
 
 extern const char *const kImportNames[kImports];
 

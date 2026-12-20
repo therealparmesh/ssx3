@@ -74,15 +74,12 @@ function fixture() {
     running: true,
     paused: true,
     failed: false,
-    _ps2web_pad(port, ...state) {
+    _ps2web_pad(port, buttons, lx, ly, rx, ry, plugged, pressure) {
+      const state = [buttons, lx, ly, rx, ry];
       calls.push({ name: 'pad', port, state: [...state], paused: nativePaused, ready: pauseReady });
       nativePads[port] = state;
-    },
-    _ps2web_pressure(port, ...state) {
-      nativePressure[port] = state;
-    },
-    _ps2web_pad_connected(port, value) {
-      connected[port] = value;
+      nativePressure[port] = [...pressure];
+      connected[port] = Number(plugged);
     },
     _ps2web_rumble() {
       return 0;

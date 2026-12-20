@@ -20,6 +20,7 @@ with tempfile.TemporaryDirectory(prefix="ps2 web workflow ") as temporary:
         "play_ssx3.sh",
         "host_ssx3.sh",
         "web_config.sh",
+        "iop_loops.py",
         "compress_web_assets.py",
     ]:
         shutil.copy2(source / "scripts" / name, scripts / name)
@@ -52,6 +53,16 @@ with open(os.environ['SSX3_CLI_TRACE'],'a') as output:
     )
     executable(tools / "vurecomp", "Path(sys.argv[2],'vectors.txt').write_text('recorded vectors')\n")
     executable(
+        binaries / "ps2run",
+        """dest=Path(os.environ['PS2_VU0_RECORD'])
+dest.mkdir(exist_ok=True)
+(dest/'fixture.bin').write_bytes(b'fixture')
+if Path(sys.argv[0]).parent.name.startswith('explore-'):
+ Path(os.environ['PS2_BLOCK_PROFILE']).write_text('00100000 9000\\n')
+print('[ee] halted: frame limit reached')
+""",
+    )
+    executable(
         binaries / "cmake",
         "out=Path(sys.argv[sys.argv.index('-B')+1]);out.mkdir(parents=True,exist_ok=True);(out/'build.ninja').touch()\n",
     )
@@ -68,6 +79,8 @@ with open(os.environ['SSX3_CLI_TRACE'],'a') as output:
     executable(
         binaries / "ninja",
         """out=Path(sys.argv[sys.argv.index('-C')+1]);out.mkdir(parents=True,exist_ok=True)
+if 'ps2run' in sys.argv and not (out/'ps2run').exists():
+ (out/'ps2run').symlink_to(Path(sys.argv[0]).with_name('ps2run'))
 if 'ps2web' in sys.argv:
  (out/'ps2web.html').write_text('<script>const built = true;</script>')
  for name in ['ps2web.js','ps2web.wasm','ps2web.data',*"""
@@ -132,6 +145,7 @@ os.execv(sys.executable,[sys.executable,*sys.argv[1:]])
         "--optional-visual",
         "002E30D0",
     )
+    assert not any("--vu1-uploads" in e for e in events())
     normal = root / "generated/ssx3"
     compatible = root / "generated/ssx3-asyncify"
     assert (normal / "generated-mode.txt").read_text() == "tail"
@@ -198,6 +212,39 @@ os.execv(sys.executable,[sys.executable,*sys.argv[1:]])
     assert not any(e[0] == "emcmake" for e in events()[before:]), (
         "Native-only must not configure a browser build"
     )
+    ssx3 = [scripts / "port.sh", "ssx3", root / "games/ssx3/disc.iso", "--ssx3-fast-boot"]
+    profile = root / "games/ssx3/block-profile.txt"
+    assert not profile.exists()
+    before = len(events())
+    run(*ssx3)
+    trace_run = events()[before:]
+    discovery = next(e for e in trace_run if e[0] == "ps2run")
+    assert "--fast-boot" in discovery and any(":lup:" in p for p in discovery)
+    assert profile.read_text() == "00100000 9000\n"
+    explore, native, browser = [e for e in trace_run if e[0] == "eerecomp"]
+    assert "--record-blocks" in explore and "--hot-blocks" not in explore
+    assert "--record-blocks" not in native and "--hot-blocks" not in native
+    assert "--record-blocks" not in browser and browser[browser.index("--hot-blocks") + 1] == str(profile)
+    vector_commands = [e for e in trace_run if e[0] == "vurecomp"]
+    assert len(vector_commands) == 2
+    for command in vector_commands:
+        assert "--vu0-straightline" in command
+        assert Path(command[command.index("--vu1-uploads") + 1]) == root / "games/ssx3/disc/SLUS_207.72"
+    # This explorer produces no RAM snapshot. Never reuse a stale loop table.
+    stale = root / "generated/ssx3-asyncify/iop_loops.inc"
+    stale.write_text("stale")
+    before = len(events())
+    run(*ssx3, "--no-explore")
+    assert not stale.exists()
+    assert not any(e[0] == "ps2run" or "--record-blocks" in e for e in events()[before:])
+    assert any("--hot-blocks" in e for e in events()[before:])
+    before = len(events())
+    run(*ssx3, "--press", "50:start", "--frames", "90", "--native-only")
+    overrides = events()[before:]
+    custom = next(e for e in overrides if e[0] == "ps2run")
+    assert custom[custom.index("--frames") + 1] == "90"
+    assert custom.count("--press") == 1 and "50:start" in custom and "--fast-boot" not in custom
+    assert not any("--record-blocks" in e or "--hot-blocks" in e for e in overrides)
     for overrides in [
         {"PS2_WEB_ASYNC": "bad"},
         {"PS2_WEB_WORKER": "typo"},

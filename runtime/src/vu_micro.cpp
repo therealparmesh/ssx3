@@ -1051,6 +1051,13 @@ void register_programs(const Program *programs, std::uint32_t count) {
 // from the game archive. Keep the default out of line so it can be overridden.
 __attribute__((weak, noinline)) ProgramFn match_generated_vu0(const std::uint8_t *, std::uint32_t) { return nullptr; }
 
+static void save_program(const char *directory, const char *name, const std::uint8_t *code, std::size_t size) {
+    const auto path = std::filesystem::path(directory) / name;
+    if (std::filesystem::exists(path)) return;
+    std::filesystem::create_directories(directory);
+    std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char *>(code), size);
+}
+
 bool try_vu0(Vu0Regs &r, std::uint32_t address) {
     if (address >= sizeof g_vu0_code || (address & 7u)) return false;
     // Architectural constants are live state, independent of the image.
@@ -1058,6 +1065,18 @@ bool try_vu0(Vu0Regs &r, std::uint32_t address) {
     const auto index = address >> 3;
     if (!g_vu0_checked[index]) {
         g_vu0_entries[index] = match_generated_vu0(g_vu0_code, address);
+        if constexpr (kDiagnostics) {
+            static const char *record = std::getenv("PS2_VU0_RECORD");
+            if (record && !g_vu0_entries[index]) {
+                // Identify the entry by reachable instructions, but retain the
+                // whole image for the compiler's flag checks and runtime guard.
+                const auto pcs = reachable(g_vu0_code, 4095u, address);
+                const auto key = program_key(g_vu0_code, pcs, address);
+                char name[64];
+                std::snprintf(name, sizeof name, "%016llx_%04X.bin", static_cast<unsigned long long>(key), address);
+                save_program(record, name, g_vu0_code, sizeof g_vu0_code);
+            }
+        }
         g_vu0_checked[index] = true;
     }
     const auto fn = g_vu0_entries[index];
@@ -1286,11 +1305,7 @@ ProgramFn lookup(std::uint32_t address) {
             if (reported.insert(name).second) g_options.on_vu_program(name, g_vu1_code, 16384);
             return e.function;
         }
-        const std::filesystem::path path = std::filesystem::path(record) / name;
-        if (!std::filesystem::exists(path)) {
-            std::filesystem::create_directories(record);
-            std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char *>(g_vu1_code), 16384);
-        }
+        save_program(record, name, g_vu1_code, sizeof g_vu1_code);
     }
     return e.function;
 }
@@ -1320,7 +1335,7 @@ static void run_decoded(int n, std::uint32_t address, unsigned executed) {
                          (unsigned long long)total.load(std::memory_order_relaxed));
     }
     BranchView view;
-    for (std::uint32_t steps = executed; steps < 1'000'000; ++steps) {
+    for (std::uint32_t steps = executed; steps < kIssueLimit; ++steps) {
         std::uint32_t lo, hi;
         std::memcpy(&lo, u.code + pc, 4);
         std::memcpy(&hi, u.code + pc + 4, 4);
@@ -1391,8 +1406,8 @@ static void run_decoded(int n, std::uint32_t address, unsigned executed) {
 
 void run_fast(int n, std::uint32_t address) { run_decoded(n, address, 0); }
 
-// A verified leaf leaves no pending pipeline effects. Stay in the same
-// microprogram budget and bypass entry lookup on the interpreter tail.
+// A verified leaf has no pending pipeline effects. Pass the original
+// instruction count, including the exhausted budget of a compiled loop.
 void resume_vu0(std::uint32_t pc, unsigned executed) { run_decoded(0, pc, executed); }
 
 void run(int n, std::uint32_t address) {
@@ -1413,7 +1428,7 @@ void run(int n, std::uint32_t address) {
     std::uint32_t pc = address & u.code_mask, npc = (pc + 8u) & u.code_mask;
     bool ending = false;
     BranchView view;
-    for (std::uint32_t steps = 0; steps < 1'000'000; ++steps) {
+    for (std::uint32_t steps = 0; steps < kIssueLimit; ++steps) {
         std::uint32_t lo, hi;
         std::memcpy(&lo, u.code + pc, 4);
         std::memcpy(&hi, u.code + pc + 4, 4);

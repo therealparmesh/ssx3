@@ -40,7 +40,7 @@ with tempfile.TemporaryDirectory(prefix="ps2-vu-jit-") as directory:
 const assert = require('node:assert/strict');
 require('./fixture.cjs')().then(module => {
  try {
-  for (const name of ['mac','status','clip','force_mac','efu','kick','top','itop','interpret'])
+  for (const name of ['mac','status','clip','force_mac','q','efu','kick','top','itop','interpret'])
     assert.equal(typeof module['_ps2jit_' + name], 'function', name);
   assert.equal(module._run_vu_jit_fixture(), 0, 'Runtime VU compilation or execution failed');
   assert.equal(module._run_vu_jit_worker_fixture(), 0, 'Worker VU compilation or execution failed');

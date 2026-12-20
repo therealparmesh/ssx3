@@ -1,9 +1,32 @@
 // Dedicated owner of the Wasm renderer, emulation threads and memory-card FS.
 // DOM/audio gestures stay in the page. GPU failure preserves card-recovery RPC.
 'use strict';
+// A one-shot sibling writes a snapshot of the mounted IDBFS file. A successful
+// put is still provisional until the readwrite transaction has committed.
+function writeCardSnapshot({ data: { database, store, path, entry } }) {
+  const done = (error) => self.postMessage(error ? String(error.message || error) : null);
+  const open = indexedDB.open(database);
+  // The owner already mounted this database. Never recreate a missing store.
+  open.onupgradeneeded = () => open.transaction.abort();
+  open.onerror = () => done(open.error || 'Could not open memory-card storage');
+  open.onsuccess = () => {
+    const db = open.result;
+    try {
+      const transaction = db.transaction(store, 'readwrite');
+      transaction.objectStore(store).put(entry, path);
+      transaction.onabort = () => done(transaction.error || 'Memory-card transaction aborted');
+      transaction.oncomplete = () => done();
+    } catch (error) {
+      done(error);
+    } finally {
+      db.close();
+    }
+  };
+}
 // The Firefox client owns the Wasm threads. Transfer their messages
 // directly over ports so no gameplay traffic runs on the window's event loop.
-if (self.name === 'em-pthread') {
+if (self.name === 'ssx3-card') self.onmessage = writeCardSnapshot;
+else if (self.name === 'em-pthread') {
   self.onmessage = ({ data: { port, runtimeUrl } }) => {
     self.postMessage = port.postMessage.bind(port);
     importScripts(runtimeUrl);
@@ -12,7 +35,7 @@ if (self.name === 'em-pthread') {
   };
 } else importScripts('./worker-runtime-bridge.js');
 let initialized = false;
-if (self.name !== 'em-pthread')
+if (self.name !== 'em-pthread' && self.name !== 'ssx3-card')
   self.addEventListener('message', async function initialize(event) {
     const message = event.data;
     if (message?.type !== 'init' || initialized) return;
@@ -29,7 +52,9 @@ if (self.name !== 'em-pthread')
       shown = 0,
       pauseSequence = 0,
       statusTimer;
-    const card = '/memcard/Mcd001.ps2';
+    const database = '/memcard',
+      card = database + '/Mcd001.ps2',
+      cardBytes = 8650752;
     let clearPadsOnPause = false,
       publishedSincePoll = false,
       cachedStatusBuffer = null,
@@ -76,7 +101,7 @@ if (self.name !== 'em-pthread')
       // the guest stops, before publishing the acknowledgement. Do it once
       // so a held controller restored just before resume stays held.
       if (clearPadsOnPause && values[7]) {
-        for (let port = 0; port < 2; ++port) Module._ps2web_pad(port, 0, 128, 128, 128, 128);
+        Module._ps2web_neutral_pads();
         clearPadsOnPause = false;
       }
       values[11] = shown;
@@ -119,15 +144,6 @@ if (self.name !== 'em-pthread')
           pauseSequence = sequence;
           publish();
         },
-        pad(port, buttons, lx, ly, rx, ry) {
-          Module._ps2web_pad(port, buttons, lx, ly, rx, ry);
-        },
-        connected(port, value) {
-          Module._ps2web_pad_connected(port, value);
-        },
-        pressure(port, a, b, c, d) {
-          Module._ps2web_pressure(port, a, b, c, d);
-        },
         presentationFailed(message) {
           failure(new Error(String(message)));
         },
@@ -158,7 +174,7 @@ if (self.name !== 'em-pthread')
         },
         writeCard(bytes) {
           safeCard();
-          if (!(bytes instanceof Uint8Array) || bytes.length !== 8650752)
+          if (!(bytes instanceof Uint8Array) || bytes.length !== cardBytes)
             throw new Error('Invalid memory card');
           FS.writeFile(card, bytes, { canOwn: true });
         },
@@ -166,8 +182,32 @@ if (self.name !== 'em-pthread')
           safeCard();
           if (FS.analyzePath(card).exists) FS.unlink(card);
         },
-        syncCard() {
+        async syncCard(offload) {
           if (!config.cardStorageOwned || config.noCard) throw new Error('Memory-card storage is not owned');
+          // Running saves atomically rename one complete file into place. Keep
+          // imports, rollbacks, removals and other mount layouts on full IDBFS.
+          if (offload && started && !Module.paused && IDBFS.loadLocalEntry && IDBFS.DB_STORE_NAME) {
+            const files = FS.readdir(database).filter((name) => name !== '.' && name !== '..');
+            if (files.length === 1 && database + '/' + files[0] === card) {
+              const entry = await new Promise((resolve, reject) =>
+                IDBFS.loadLocalEntry(card, (error, value) => (error ? reject(error) : resolve(value)))
+              );
+              // A single native write can retain an Int8Array from HEAP8.
+              // Imported files and expanded MEMFS storage use Uint8Array.
+              const { contents } = entry;
+              if (
+                !(contents instanceof Int8Array || contents instanceof Uint8Array) ||
+                contents.length !== cardBytes
+              )
+                throw new Error('Incomplete memory-card snapshot');
+              // Transfer only the snapshot. Export and recovery still own
+              // the mounted bytes, even if the writer crashes or aborts.
+              const copy = { ...entry, contents: new Uint8Array(contents) };
+              return core.transferResult({ database, store: IDBFS.DB_STORE_NAME, path: card, entry: copy }, [
+                copy.contents.buffer,
+              ]);
+            }
+          }
           return new Promise((resolve, reject) =>
             FS.syncfs(false, (error) => (error ? reject(error) : resolve()))
           );
@@ -236,7 +276,9 @@ if (self.name !== 'em-pthread')
       mainScriptUrlOrBlob: config.runtimeUrl,
       deferPthreads: !!config.threadPorts,
       inlineVU: !!producer || !!config.lowLatency,
-      surfaceLimit: config.lowLatency ? 2 : 3,
+      // Firefox's two-frame pre-refresh draw needs one extra slot in the pool
+      // so a spare frame stays ready when the early wake settles.
+      surfaceLimit: config.lowLatency && !(producer && firefoxPresenter) ? 2 : 3,
       recoverSurface: !producer && !!config.lowLatency,
       shareDisplay,
       locateFile: assetUrl,
@@ -300,8 +342,8 @@ if (self.name !== 'em-pthread')
             Module.addRunDependency('card');
             try {
               if (!config.cardStorageOwned) throw new Error('Memory-card storage is not owned');
-              FS.mkdir('/memcard');
-              FS.mount(IDBFS, {}, '/memcard');
+              FS.mkdir(database);
+              FS.mount(IDBFS, {}, database);
               FS.syncfs(true, (error) => {
                 if (error) failure(new Error('Could not load your saved memory card.', { cause: error }));
                 Module.removeRunDependency('card');
@@ -326,6 +368,7 @@ if (self.name !== 'em-pthread')
           memory: wasmMemory,
           status,
           audioRing: Module._ps2web_audio_ring(),
+          padInput: Module._ps2web_pad_input(),
           cardPendingAddress: Module._ps2web_card_pending_address(),
           cardExists: FS.analyzePath(card).exists,
         });

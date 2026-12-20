@@ -1216,7 +1216,7 @@ const missing = missingFeatures();
 
 const touchRoot = document.getElementById('touch'), knob = document.getElementById('knob');
 let touchPad = { buttons: 0, x: 0, y: 0, stick: false };
-const fingers = new Map(), seenTouches = new Set();
+const fingers = new Map();
 const touchButtons = Array.from(touchRoot.querySelectorAll('[data-btn],[data-dir]'), el => ({ el, mask: Number(el.dataset.btn || el.dataset.dir) }));
 if (matchMedia('(pointer: coarse)').matches || params.has('touch')) document.body.classList.add('touch');
 function circleOf(el) {
@@ -1240,21 +1240,32 @@ function hitTouchButton(x, y) {
 }
 window.addEventListener('orientationchange', () => { cachedTouchRects = null; });
 let lastKnobTransform = '';
+let touchSequence = 0;
 function onTouch(e) {
   if (e.cancelable) e.preventDefault();
   if (e.type === 'touchcancel') { pausePlayer(); releaseInput(); return; }
-  if (e.type === 'touchstart') cachedTouchRects = null;
-  seenTouches.clear();
-  let buttons = 0, sx = 0, sy = 0, radius = 0, stick = false;
-  for (const t of e.touches) {
-    seenTouches.add(t.identifier);
-    let f = fingers.get(t.identifier), hit;
-    if (!f) {
-      hit = document.elementFromPoint(t.clientX, t.clientY);
-      const region = hit && hit.closest('[data-stick],[data-dpad]');
-      f = region ? { kind: region.hasAttribute('data-stick') ? 'stick' : 'dpad', el: region } : { kind: 'button' };
-      fingers.set(t.identifier, f);
+  if (Module.paused || Module.failed) return;
+  // touches includes contacts anywhere in the document. Only take ownership
+  // when a finger starts on this controller. Its original target is stable.
+  if (e.type === 'touchstart') {
+    cachedTouchRects = null;
+    for (const t of e.changedTouches) {
+      if (!touchRoot.contains(t.target)) continue;
+      const el = t.target.closest('[data-stick],[data-dpad],[data-btn]');
+      if (el && !el.hasAttribute('data-btn')) {
+        fingers.set(t.identifier, { kind: el.hasAttribute('data-stick') ? 'stick' : 'dpad', el });
+      } else {
+        fingers.set(t.identifier, { kind: 'button', x: t.clientX, y: t.clientY, mask: el ? Number(el.dataset.btn) : 0 });
+      }
     }
+  }
+  const sequence = ++touchSequence;
+  let active = 0, buttons = 0, sx = 0, sy = 0, radius = 0, stick = false;
+  for (const t of e.touches) {
+    const f = fingers.get(t.identifier);
+    if (!f) continue;
+    f.seen = sequence;
+    ++active;
     if (f.kind === 'stick') {
       const c = f.circle ||= circleOf(f.el);
       let dx = (t.clientX - c.x) / c.r, dy = (t.clientY - c.y) / c.r;
@@ -1272,23 +1283,16 @@ function onTouch(e) {
         if (angle > -157.5 && angle < -22.5) buttons |= 0x10;
       }
     } else {
-      // Moving the stick also delivers every stationary button finger.
-      // Hit-test only a new or sliding finger; use cached button rects on move
-      // to avoid synchronous layout/hit-testing at 120-240 Hz.
+      // A stationary button finger needs no layout reads when another finger moves.
       if (f.x !== t.clientX || f.y !== t.clientY) {
         f.x = t.clientX; f.y = t.clientY;
-        if (hit !== undefined) {
-          const button = hit && hit.closest('[data-btn]');
-          f.mask = button && touchRoot.contains(button) ? Number(button.dataset.btn) : 0;
-        } else {
-          f.mask = hitTouchButton(f.x, f.y);
-        }
+        f.mask = hitTouchButton(f.x, f.y);
       }
       buttons |= f.mask;
     }
   }
-  if (fingers.size > seenTouches.size) {
-    for (const id of fingers.keys()) if (!seenTouches.has(id)) fingers.delete(id);
+  if (active < fingers.size) {
+    for (const [id, f] of fingers) if (f.seen !== sequence) fingers.delete(id);
   }
   const nextTransform = stick
     ? 'translate(' + Math.round(sx * radius * 0.6) + 'px,' + Math.round(sy * radius * 0.6) + 'px)'
@@ -1298,6 +1302,7 @@ function onTouch(e) {
     knob.style.transform = nextTransform;
   }
   const changed = touchPad.buttons ^ buttons;
+  if (!changed && touchPad.x === sx && touchPad.y === sy && touchPad.stick === stick) return;
   touchPad.buttons = buttons; touchPad.x = sx; touchPad.y = sy; touchPad.stick = stick;
   if (changed) {
     for (let i = 0; i < touchButtons.length; ++i) {
@@ -1601,6 +1606,20 @@ async function startAudio(request) {
   node = output;
 }
 
+// Each port has seven shared words (host/pad_input.hpp). Publish directly
+// from the input event so a busy graphics worker cannot delay controls.
+let padWords;
+function publishPad(port, buttons, lx, ly, rx, ry, plugged, pressure) {
+  if (Module.failed || Module.stoppedForReload) return;
+  const input = padWords ??= new Int32Array(Module.HEAPU8.buffer, Module._ps2web_pad_input(), 14);
+  const at = port * 7;
+  // Single writer until pause, then ownership returns with the acknowledgement.
+  const sequence = Atomics.add(input, at, 1);
+  Atomics.store(input, at + 1, buttons | (plugged ? 0x10000 : 0));
+  Atomics.store(input, at + 2, rx | ry << 8 | lx << 16 | ly << 24);
+  for (let i = 0; i < 4; ++i) Atomics.store(input, at + 3 + i, pressure[i]);
+  Atomics.store(input, at, sequence + 2);
+}
 const keys = new Set();
 // PCSX2-style positions, plus Space for jump/select and Z/X compatibility.
 const keyMap = { ArrowUp: 4, ArrowRight: 5, ArrowDown: 6, ArrowLeft: 7,
@@ -1643,7 +1662,10 @@ const players = [0, 1].map(() => ({ controllerIndex: null, plugged: false, pad: 
 let inputFocused = true, gamepadErrorShown = false, pauseInputPending = false;
 function clearNativeInput() {
   pauseInputPending = false;
-  for (let port = 0; port < players.length; ++port) Module._ps2web_pad(port, 0, 128, 128, 128, 128);
+  for (let port = 0; port < players.length; ++port) {
+    const player = players[port];
+    Module._ps2web_pad(port, 0, 128, 128, 128, 128, port === 0 || player.plugged, player.pressure);
+  }
 }
 function settlePausedInput() {
   if (!pauseInputPending) return;
@@ -1682,12 +1704,13 @@ const motorStrength = (v) => v < 16 ? 0 : Math.sqrt(v / 255);
 function pollPlayer(port, gamepad, own) {
   const player = players[port];
   const plugged = port === 0 || !!gamepad;
-  if (plugged !== player.plugged) {
-    player.plugged = plugged;
-    Module._ps2web_pad_connected(port, plugged ? 1 : 0);
-  }
+  const connectionChanged = plugged !== player.plugged;
+  player.plugged = plugged;
   if (!plugged) {
-    if (player.pad !== -1) Module._ps2web_pad(port, 0, 128, 128, 128, 128);
+    if (connectionChanged || player.pad !== -1) {
+      player.pressure.fill(-1);
+      Module._ps2web_pad(port, 0, 128, 128, 128, 128, false, player.pressure);
+    }
     player.pad = -1;
     player.rumbleController = null;
     player.rumblePending = null;
@@ -1739,12 +1762,9 @@ function pollPlayer(port, gamepad, own) {
     }
   }
   const state = buttons + lx * 65536 + ly * 16777216 + rx * 4294967296 + ry * 1099511627776;
-  if (state !== player.pad) {
+  if (state !== player.pad || pressureChanged || connectionChanged) {
     player.pad = state;
-    Module._ps2web_pad(port, buttons, lx, ly, rx, ry);
-  }
-  if (pressureChanged) {
-    Module._ps2web_pressure(port, player.pressure[0], player.pressure[1], player.pressure[2], player.pressure[3]);
+    Module._ps2web_pad(port, buttons, lx, ly, rx, ry, plugged, player.pressure);
   }
   const actuator = gamepad && gamepad.vibrationActuator;
   const rumbleController = actuator ? gamepad.index : null;
@@ -2097,8 +2117,9 @@ function preferFrameCopy() {
     /Chrom(?:e|ium)\//.test(navigator.userAgent));
 }
 var Module = {
+  _ps2web_pad: publishPad,
   yieldForBufferedFrames: '@PS2_WEB_ASYNC@' === 'asyncify' && /(?:Chrom(?:e|ium)|Firefox)\//.test(navigator.userAgent),
-  stagedUploads: '@PS2_WEB_ASYNC@' === 'asyncify' && /Firefox\//.test(navigator.userAgent),
+  stagedUploads: '@PS2_WEB_ASYNC@' === 'asyncify',
   canvas,
   locateFile: (file, prefix) => globalThis.SSX3_ASSET_URLS?.[file] || (globalThis.SSX3_ASSET_BASE || prefix || '') + file,
   instantiateWasm: instantiatePlayer,

@@ -114,9 +114,6 @@ async function startWorkerPlayer(runtimeUrl) {
     }
   }
   const pauseArgs = [0, 0];
-  const padArgs = [0, 0, 128, 128, 128, 128];
-  const connectedArgs = [0, 0];
-  const pressureArgs = [0, 0, 0, 0, 0];
   const resizeArgs = [0, 0];
   Module._ps2web_pause = (value) => {
     pauseArgs[0] = value;
@@ -131,28 +128,6 @@ async function startWorkerPlayer(runtimeUrl) {
       ? Atomics.load(bridge.heap(), cardPendingAddress)
       : bridge.status('cardPending');
     return !!pending || bridge.cardGeneration() !== handledCardGeneration;
-  };
-  Module._ps2web_pad = (port, buttons, lx, ly, rx, ry) => {
-    padArgs[0] = port;
-    padArgs[1] = buttons;
-    padArgs[2] = lx;
-    padArgs[3] = ly;
-    padArgs[4] = rx;
-    padArgs[5] = ry;
-    return bridge.notify('pad', padArgs);
-  };
-  Module._ps2web_pad_connected = (port, connected) => {
-    connectedArgs[0] = port;
-    connectedArgs[1] = connected;
-    return bridge.notify('connected', connectedArgs);
-  };
-  Module._ps2web_pressure = (port, a, b, c, d) => {
-    pressureArgs[0] = port;
-    pressureArgs[1] = a;
-    pressureArgs[2] = b;
-    pressureArgs[3] = c;
-    pressureArgs[4] = d;
-    return bridge.notify('pressure', pressureArgs);
   };
   Module._ps2web_resize = (width, height) => {
     resizeArgs[0] = width;
@@ -185,12 +160,41 @@ async function startWorkerPlayer(runtimeUrl) {
   };
   Object.defineProperty(Module, 'HEAPU8', { get: () => bridge.heap() });
   Module.callMain = () => bridge.request('start');
+  // IndexedDB serializes the entire 8 MiB card synchronously inside put().
+  // Create a sibling only for live saves so that neither rendering nor input
+  // has to wait for that work. flushCard serializes revisions through commit.
+  async function syncCard() {
+    const snapshot = await bridge.request('syncCard', [true]);
+    if (!snapshot) return;
+    let writer;
+    try {
+      writer = new Worker(assetUrl('game-runtime-worker.js'), { name: 'ssx3-card' });
+    } catch {
+      // Nothing has been submitted. The original IDBFS path is still safe.
+      return bridge.request('syncCard');
+    }
+    let timer;
+    try {
+      await new Promise((resolve, reject) => {
+        timer = setTimeout(() => reject(new Error('Memory-card storage timed out')), 10000);
+        writer.onmessage = ({ data }) => (data === null ? resolve() : reject(new Error(String(data))));
+        writer.onerror = writer.onmessageerror = (event) => {
+          event.preventDefault?.();
+          reject(new Error(event.message || 'Memory-card writer failed'));
+        };
+        writer.postMessage(snapshot, [snapshot.entry.contents.buffer]);
+      });
+    } finally {
+      clearTimeout(timer);
+      writer.terminate();
+    }
+  }
   Module.cardFS = {
     analyzePath: async () => ({ exists: await bridge.request('cardExists') }),
     readFile: () => bridge.request('readCard'),
     writeFile: (path, bytes) => bridge.request('writeCard', [bytes]),
     unlink: () => bridge.request('removeCard'),
-    syncfs: (populate, callback) => bridge.request('syncCard').then(() => callback(null), callback),
+    syncfs: (populate, callback) => syncCard().then(() => callback(null), callback),
   };
   try {
     const offscreen = canvas.transferControlToOffscreen();
@@ -244,6 +248,15 @@ async function startWorkerPlayer(runtimeUrl) {
     const address = metadata.cardPendingAddress;
     if (!Number.isInteger(address) || address <= 0 || address >= bridge.heap().byteLength)
       throw new Error('The game worker returned an invalid memory-card status address.');
+    const padInput = metadata.padInput;
+    if (
+      !Number.isInteger(padInput) ||
+      padInput <= 0 ||
+      padInput % 4 ||
+      padInput + 56 > bridge.heap().byteLength
+    )
+      throw new Error('The game worker returned an invalid controller input address.');
+    Module._ps2web_pad_input = () => padInput;
     audioRing = metadata.audioRing;
     cardPendingAddress = address;
   } catch (error) {

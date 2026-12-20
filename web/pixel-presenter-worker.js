@@ -488,6 +488,16 @@ importScripts('./frame-clock.js');
       failure(error);
     }
   }
+  // An early draw moves the next refresh further from the last submit.
+  // Keep some of that time for the browser to actually run the timer.
+  // Only a queued spare can justify this advance on consecutive backups.
+  const reserve = 18.5;
+  function firefoxDeadline() {
+    const latest = nextStamp + 0.5;
+    return primeFrames === 2 && wake && !drained && latest > lastSubmit + 19.5
+      ? lastSubmit + reserve
+      : latest;
+  }
   function armBackup(afterUpload = false) {
     const refill = !!coveredUntil;
     if (
@@ -504,9 +514,10 @@ importScripts('./frame-clock.js');
     // Allow more delivery time on the buffered upload path.
     const lateRefill = refill && directTexture && !firefox && lastSubmit - (coveredUntil - interval / 2) >= 6;
     const deadline = firefox
-      ? Math.max(nextStamp + 0.5, lastSubmit + 12)
+      ? Math.max(firefoxDeadline(), lastSubmit + 12)
       : Math.max(nextStamp + 1.5, lastSubmit + (lateRefill ? interval : 14));
-    const shortFirefoxBackup = firefox && !refill && deadline < lastSubmit + interval - 2;
+    const shortFirefoxBackup =
+      firefox && !refill && (deadline < lastSubmit + interval - 2 || deadline < nextStamp);
     backupLateRefill = lateRefill;
     backupShortFirefox = shortFirefoxBackup;
     // Round Firefox's half-millisecond grace to the nearest timer tick.
@@ -523,6 +534,9 @@ importScripts('./frame-clock.js');
     }
     const timer = setTimeout(coverBackup, delay);
     backup = timer;
+    armWake(timer, now, refill);
+  }
+  function armWake(timer, now, refill) {
     // A worker timeout can sit behind other browser tasks even with pixels ready.
     // Race it with a nonblocking wait at the predicted refresh. The private word
     // is never written or notified, so only the timeout can settle the wait.
@@ -530,7 +544,10 @@ importScripts('./frame-clock.js');
     // task. Arm now, then require both the prepared image and its spare when
     // the wait settles. Full-depth Firefox keeps the stricter arming check.
     if (!wake || (firefox && (refill || (primeFrames === COUNT && pending.length < 2)))) return;
-    const lead = firefox ? 0.75 : directTexture && !refill ? 2.5 : 0;
+    // The callback timestamp marks refresh, not the compositor's cutoff.
+    // Reserve dispatch and upload time on Firefox. The early draw still
+    // requires a prepared texture, a spare and 14 ms since the last submit.
+    const lead = firefox ? (primeFrames === 2 ? 8 : 0.75) : directTexture && !refill ? 2.5 : 0;
     const refresh = Math.max(nextStamp - lead, lastSubmit + 14);
     if (refresh > now) {
       const wait = Atomics.waitAsync(wake, 0, 0, refresh - now);
@@ -646,8 +663,14 @@ importScripts('./frame-clock.js');
     // A shift that puts the next refresh beyond 23 ms leaves less
     // than 2 ms for dispatch and submission. Keep the existing
     // deadline in that case and resync on a later callback.
-    if (covered && coveredUntil && stamp > lastSubmit && stamp + interval <= lastSubmit + 23)
-      nextStamp = Math.min(stamp, lastSubmit + (firefox ? 6 : 5)) + interval;
+    if (covered && coveredUntil && stamp > lastSubmit) {
+      // On the two-frame path a timely callback can confirm an early
+      // draw. Track the real refresh without paying the lead a second time.
+      const predicted = coveredUntil - interval / 2;
+      if (firefox && primeFrames === 2 && Math.abs(stamp - predicted) <= 1.6) nextStamp = stamp + interval;
+      else if (stamp + interval <= lastSubmit + 23)
+        nextStamp = Math.min(stamp, lastSubmit + (firefox ? 6 : 5)) + interval;
+    }
     // A delayed callback can arrive just before the next deadline.
     // Use the prepared image only if a spare remains, within the
     // same 4 ms allowance as submitFrame and only once per backup.
@@ -675,6 +698,10 @@ importScripts('./frame-clock.js');
       backupDue >= nextStamp &&
       backupDue <= nextStamp + 1;
     if (!reuse && (coveredUntil || !covered)) cancelBackup();
+    // A refill timer had no independent wake. Once the real callback
+    // confirms that tick, keep the timer's place and restore the normal
+    // wake for the next tick. Its callback still requires a spare.
+    if (reuse && coveredUntil) armWake(backup, now, false);
     extended = !!catchUp;
     coveredUntil = catchUp ? nextStamp + interval / 2 : 0;
     if (catchUp) submitFrame(nextStamp);

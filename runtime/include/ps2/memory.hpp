@@ -73,27 +73,30 @@ template <typename T> inline void store(void *p, T v) { std::memcpy(p, &v, sizeo
 #define PS2_MEM_HELPER inline
 #endif
 
-PS2_MEM_HELPER std::uint8_t ld8(std::uint32_t a) {
+// Only frequently executed guest blocks expand these checks in Wasm.
+// Keep aliases, watchpoints and slow paths identical in both call paths.
+namespace inline_mem {
+[[gnu::always_inline]] inline std::uint8_t ld8(std::uint32_t a) {
     if (auto *p = fast<std::uint8_t>(a)) return *p;
     return slow_ld8(a);
 }
 
-PS2_MEM_HELPER std::uint16_t ld16(std::uint32_t a) {
+[[gnu::always_inline]] inline std::uint16_t ld16(std::uint32_t a) {
     if (auto *p = fast<std::uint8_t>(a)) return load<std::uint16_t>(p);
     return slow_ld16(a);
 }
 
-PS2_MEM_HELPER std::uint32_t ld32(std::uint32_t a) {
+[[gnu::always_inline]] inline std::uint32_t ld32(std::uint32_t a) {
     if (auto *p = fast<std::uint8_t>(a)) return load<std::uint32_t>(p);
     return slow_ld32(a);
 }
 
-PS2_MEM_HELPER std::uint64_t ld64(std::uint32_t a) {
+[[gnu::always_inline]] inline std::uint64_t ld64(std::uint32_t a) {
     if (auto *p = fast<std::uint8_t, true>(a)) return load<std::uint64_t>(p);
     return slow_ld64(a);
 }
 
-PS2_MEM_HELPER void ld128(std::uint32_t a, Reg128 &out) {
+[[gnu::always_inline]] inline void ld128(std::uint32_t a, Reg128 &out) {
     if (auto *p = fast<std::uint8_t, true>(a)) {
         std::memcpy(&out, p, 16);
         return;
@@ -101,7 +104,7 @@ PS2_MEM_HELPER void ld128(std::uint32_t a, Reg128 &out) {
     slow_ld128(a, out);
 }
 
-PS2_MEM_HELPER void st8(std::uint32_t a, std::uint8_t v) {
+[[gnu::always_inline]] inline void st8(std::uint32_t a, std::uint8_t v) {
     watched<std::uint8_t>(a, v);
     if (auto *p = fast<std::uint8_t>(a)) {
         *p = v;
@@ -110,7 +113,7 @@ PS2_MEM_HELPER void st8(std::uint32_t a, std::uint8_t v) {
     slow_st8(a, v);
 }
 
-PS2_MEM_HELPER void st16(std::uint32_t a, std::uint16_t v) {
+[[gnu::always_inline]] inline void st16(std::uint32_t a, std::uint16_t v) {
     watched<std::uint16_t>(a, v);
     if (auto *p = fast<std::uint8_t>(a)) {
         store(p, v);
@@ -119,7 +122,7 @@ PS2_MEM_HELPER void st16(std::uint32_t a, std::uint16_t v) {
     slow_st16(a, v);
 }
 
-PS2_MEM_HELPER void st32(std::uint32_t a, std::uint32_t v) {
+[[gnu::always_inline]] inline void st32(std::uint32_t a, std::uint32_t v) {
     watched<std::uint32_t>(a, v);
     if (auto *p = fast<std::uint8_t>(a)) {
         store(p, v);
@@ -128,7 +131,7 @@ PS2_MEM_HELPER void st32(std::uint32_t a, std::uint32_t v) {
     slow_st32(a, v);
 }
 
-PS2_MEM_HELPER void st64(std::uint32_t a, std::uint64_t v) {
+[[gnu::always_inline]] inline void st64(std::uint32_t a, std::uint64_t v) {
     watched<std::uint32_t>(a, static_cast<std::uint32_t>(v));
     if (auto *p = fast<std::uint8_t, true>(a)) {
         store(p, v);
@@ -137,7 +140,7 @@ PS2_MEM_HELPER void st64(std::uint32_t a, std::uint64_t v) {
     slow_st64(a, v);
 }
 
-PS2_MEM_HELPER void st128(std::uint32_t a, const Reg128 &v) {
+[[gnu::always_inline]] inline void st128(std::uint32_t a, const Reg128 &v) {
     watched<std::uint32_t>(a, v.w[0]);
     if (auto *p = fast<std::uint8_t, true>(a)) {
         std::memcpy(p, &v, 16);
@@ -145,6 +148,18 @@ PS2_MEM_HELPER void st128(std::uint32_t a, const Reg128 &v) {
     }
     slow_st128(a, v);
 }
+} // namespace inline_mem
+
+PS2_MEM_HELPER std::uint8_t ld8(std::uint32_t a) { return inline_mem::ld8(a); }
+PS2_MEM_HELPER std::uint16_t ld16(std::uint32_t a) { return inline_mem::ld16(a); }
+PS2_MEM_HELPER std::uint32_t ld32(std::uint32_t a) { return inline_mem::ld32(a); }
+PS2_MEM_HELPER std::uint64_t ld64(std::uint32_t a) { return inline_mem::ld64(a); }
+PS2_MEM_HELPER void ld128(std::uint32_t a, Reg128 &out) { inline_mem::ld128(a, out); }
+PS2_MEM_HELPER void st8(std::uint32_t a, std::uint8_t v) { inline_mem::st8(a, v); }
+PS2_MEM_HELPER void st16(std::uint32_t a, std::uint16_t v) { inline_mem::st16(a, v); }
+PS2_MEM_HELPER void st32(std::uint32_t a, std::uint32_t v) { inline_mem::st32(a, v); }
+PS2_MEM_HELPER void st64(std::uint32_t a, std::uint64_t v) { inline_mem::st64(a, v); }
+PS2_MEM_HELPER void st128(std::uint32_t a, const Reg128 &v) { inline_mem::st128(a, v); }
 #undef PS2_MEM_HELPER
 
 inline std::uint64_t mask_below(std::uint32_t bits) { return bits >= 64 ? ~0ull : (1ull << bits) - 1; }

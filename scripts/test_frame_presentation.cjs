@@ -118,7 +118,10 @@ function makePresenter(kind) {
       record(source.pixel, source.width, source.height);
     },
   };
-  const surface = { getCurrentTexture: () => ({ format: 'bgra8unorm', createView: () => ({}) }) };
+  const timers = new Map();
+  let timerId = 0,
+    texture;
+  const surface = { getCurrentTexture: () => (texture ||= { format: 'bgra8unorm', createView: () => ({}) }) };
   const pass = {
     setViewport() {},
     end() {},
@@ -171,6 +174,13 @@ function makePresenter(kind) {
   const context = vm.createContext({
     Module,
     performance: { now: () => wallNow },
+    setTimeout(callback, delay) {
+      timers.set(++timerId, { callback, time: wallNow + delay });
+      return timerId;
+    },
+    clearTimeout(id) {
+      timers.delete(id);
+    },
     HEAPU8: heap,
     ImageData,
     OffscreenCanvas,
@@ -181,6 +191,7 @@ function makePresenter(kind) {
   });
   vm.runInContext(fs.readFileSync(path.join(root, 'web/frame-presentation.js'), 'utf8'), context);
   context.ps2webFrameClock = library.$ps2webFrameClock;
+  context.ps2webSurfacePresenter = library.$ps2webSurfacePresenter;
   if (kind === 'worker-clock') vm.runInContext(exportedClock, context);
   context.ps2webSubmitCommand = library.$ps2webSubmitCommand;
   const args = gpu
@@ -207,7 +218,24 @@ function makePresenter(kind) {
         heap.fill(255);
       }
     },
-    refresh(time, actualTime = time) {
+    timers: () => timers.size,
+    offer(time, sameTexture = false) {
+      wallNow = time;
+      if (!sameTexture) texture = undefined;
+      Module.presentIfDue?.();
+    },
+    runTimer(sameTexture = false, extraDelay = 0) {
+      assert.equal(timers.size, 1, 'One backup per refresh');
+      const [id, { callback, time }] = timers.entries().next().value;
+      timers.delete(id);
+      if (!sameTexture) texture = undefined;
+      wallNow = time + extraDelay;
+      callback();
+      assert.equal(timers.size, 0, 'A timer cannot arm another backup');
+      return wallNow;
+    },
+    refresh(time, actualTime = time, sameTexture = false) {
+      if (!sameTexture) texture = undefined;
       assert(time > now, 'Refresh timestamps must increase');
       now = time;
       wallNow = actualTime;
@@ -218,10 +246,10 @@ function makePresenter(kind) {
       if (gpu) assert.equal(uniforms, 4, 'GPU uniform buffers are allocated only once');
     },
     retireSurface() {
-      const start = source.indexOf(
-        'Module.surfaceFrames.length = 0;',
-        source.indexOf('bool restore_device() {')
-      );
+      const surface = source.indexOf('if (restore_surface) {', source.indexOf('bool restore_device() {'));
+      const begin = source.indexOf('EM_ASM({', surface);
+      assert(surface >= 0 && begin > surface);
+      const start = begin + 'EM_ASM({'.length;
       const end = source.indexOf('\n        });', start);
       assert(start >= 0 && end > start);
       vm.runInContext('(function(){' + source.slice(start, end) + '})()', context);
@@ -291,6 +319,22 @@ function makePresenter(kind) {
   );
 }
 
+// The device can be lost after attaching the canvas but before the
+// first field creates the queue or starts the presentation callback.
+{
+  const p = makePresenter('surface');
+  assert.equal(p.Module.surfaceFrames, undefined);
+  p.retireSurface();
+  p.produce(10);
+  p.produce(11);
+  p.refresh(0);
+  p.refresh(1000 / 60);
+  assert.deepEqual(
+    p.presented.map((frame) => frame.value),
+    [10, 11]
+  );
+}
+
 // A device loss can leave an old RAF queued when the replacement device
 // has already published two fields. Only the new callback may consume them.
 {
@@ -300,7 +344,10 @@ function makePresenter(kind) {
   p.done(true);
   const releases = [];
   p.Module.shownWaiters.push(() => releases.push('shown'));
-  p.Module.surfaceYield = () => releases.push('yield');
+  p.Module.surfaceYield = () => {
+    assert.equal(p.Module.surfaceYield, undefined);
+    releases.push('yield');
+  };
   p.retireSurface();
   assert.deepEqual(releases, ['shown', 'yield']);
   assert.equal(p.Module.shownPending, false);
@@ -618,6 +665,120 @@ for (const kind of ['copy', 'surface', 'worker-clock']) {
   p.refresh(43.4, 49);
   assert.equal(p.Module.surfacePresentedAt, 49, 'Resuming records the next actual submission');
 }
+function steadySurface(hz = 60) {
+  const p = makePresenter('surface');
+  p.produce(1);
+  for (let i = 1; i <= 40; ++i) {
+    if (p.Module.surfaceFrames.length < 2) p.produce(i + 1);
+    p.refresh((i * 1000) / hz);
+    if (hz !== 60) assert.equal(p.timers(), 0, 'No extra timer at ' + hz + ' Hz');
+  }
+  return p;
+}
+for (const hz of [24, 30, 50, 75, 90, 120, 144, 240]) steadySurface(hz);
+
+{
+  const p = steadySurface();
+  const step = 1000 / 60;
+  p.produce(42);
+  p.done(true);
+  let ack = 0,
+    wake = 0;
+  p.Module.shownWaiters.push(() => ++ack);
+  p.Module.surfaceYield = () => ++wake;
+  const wall = p.runTimer();
+  assert.equal(p.presented.length, 41);
+  assert.equal(p.presented.at(-1).value, 41);
+  assert.equal(p.Module.surfacePresentedAt, wall);
+  assert.equal(ack, 1);
+  assert.equal(wake, 1);
+  p.refresh(41 * step, wall + 4);
+  assert.equal(p.presented.length, 41, 'The delayed refresh is already covered');
+  assert.equal(p.Module.surfaceFrames.length, 1);
+  p.refresh(42 * step);
+  assert.equal(p.presented.at(-1).value, 42);
+  assert.equal(ack, 1);
+  assert.equal(wake, 1);
+}
+{
+  const p = steadySurface();
+  p.produce(42);
+  p.runTimer();
+  p.refresh((42 * 1000) / 60);
+  assert.equal(p.presented.at(-1).value, 42, 'Next distinct refresh after a skipped callback');
+}
+{
+  const p = steadySurface();
+  p.produce(42);
+  const wall = p.runTimer(false, 14);
+  p.refresh((42 * 1000) / 60, wall + 1);
+  assert.equal(p.presented.length, 41, 'A delayed timer cannot trigger a burst');
+  p.refresh((43 * 1000) / 60);
+  assert.equal(p.presented.at(-1).value, 42);
+}
+{
+  const p = steadySurface();
+  const wall = p.runTimer(true);
+  assert.equal(p.presented.length, 40, 'The same canvas texture cannot be overwritten');
+  assert.equal(p.Module.surfaceFrames.length, 1);
+  p.refresh((41 * 1000) / 60, wall + 2);
+  assert.equal(p.presented.at(-1).value, 41);
+  p.runTimer();
+  assert.equal(p.presented.length, 41, 'Empty backup cannot report a duplicate');
+  p.produce(42);
+  p.refresh((42 * 1000) / 60, (42 * 1000) / 60 + 4);
+  assert.equal(p.presented.at(-1).value, 42, 'Normal refresh still dequeues after an empty backup');
+}
+for (const state of ['failed', 'paused', 'stoppedForReload']) {
+  const p = steadySurface();
+  p.Module[state] = true;
+  p.runTimer();
+  assert.equal(p.presented.length, 40);
+  p.refresh((41 * 1000) / 60, (41 * 1000) / 60 + 3);
+  assert.equal(p.timers(), 0);
+  assert.equal(p.Module.surfaceFrames.length, 1);
+}
+{
+  const p = steadySurface();
+  p.retireSurface();
+  p.produce(100);
+  p.produce(101);
+  p.done(true);
+  let woke = false;
+  p.Module.surfaceYield = () => {
+    woke = true;
+  };
+  p.runTimer();
+  assert.equal(woke, false);
+  assert.equal(p.presented.length, 40);
+  p.refresh((42 * 1000) / 60);
+  assert.equal(woke, true);
+  assert.equal(p.presented.at(-1).value, 100, 'Retired timers cannot consume replacement fields');
+}
+
+{
+  const p = steadySurface();
+  const due = (41 * 1000) / 60;
+  p.produce(42);
+  p.offer(due - 1);
+  assert.equal(p.presented.length, 40, 'A render boundary cannot advance the clock');
+  p.offer(due + 0.1);
+  assert.equal(p.presented.at(-1).value, 41);
+  assert.equal(p.timers(), 0);
+  p.offer(due + 1);
+  p.refresh(due, due + 5);
+  assert.equal(p.presented.length, 41);
+  p.refresh((42 * 1000) / 60);
+  assert.equal(p.presented.at(-1).value, 42);
+}
+{
+  const p = steadySurface();
+  p.offer((41 * 1000) / 60 + 1, true);
+  assert.equal(p.presented.length, 40, 'A busy canvas keeps its queued field');
+  assert.equal(p.timers(), 1);
+  p.runTimer();
+  assert.equal(p.presented.at(-1).value, 41);
+}
 console.log(
-  'Both presenters: FIFO pixels/fields, 50–240 Hz pacing, paired production, timestamp drift and display changes, bounded pool, pause/stall recovery, resize and failure passed'
+  'Both presenters: FIFO pixels/fields, 24–240 Hz pacing, paired production, timestamp drift and display changes, bounded pool, pause/stall recovery, late callbacks, device retirement, resize and failure passed'
 );

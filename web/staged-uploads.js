@@ -1,10 +1,13 @@
 addToLibrary({
-  $ps2webUploadBuffers: function (device) {
+  $ps2webUploadBuffers: function (device, bufferedSurface) {
     var records = [],
       buckets = [[], [], [], [], [], []],
       allocated = 0,
       reclaimable = 0,
       closed = false;
+    // A direct canvas can use writeBuffer for small submissions. Pay the
+    // extra copy and remap only for large geometry uploads on that path.
+    var minimum = bufferedSurface ? 256 * 1024 : 1;
     var budget = 16 * 1024 * 1024,
       maximum = 2 * 1024 * 1024;
     var stats = {
@@ -36,7 +39,7 @@ addToLibrary({
       dispose: dispose,
       stage: function (encoder, dataTarget, paramsTarget, heap, data, dataBytes, params, paramsBytes) {
         var total = dataBytes + paramsBytes;
-        if (closed || !total || total > maximum) {
+        if (closed || total < minimum || total > maximum) {
           ++stats.fallback;
           return 0;
         }

@@ -13,6 +13,87 @@ addToLibrary({
       if (!Module.singleCommandSubmission) Module.singleCommandSubmission = commands;
     }
   },
+  // A queued GPU field can survive a late animation callback. After seeing
+  // a steady 60 Hz display, give that field one more chance to reach the
+  // canvas. A timer can cover only one refresh. Only a real callback can arm it.
+  $ps2webSurfacePresenter: function (frames, clock, draw) {
+    var period = 1000 / 60;
+    var timer,
+      previous,
+      expected,
+      covered = false,
+      primed = false,
+      steady = 0;
+    function active() {
+      return !Module.paused && !Module.failed && !Module.stoppedForReload;
+    }
+    function release() {
+      var ack = Module.surfaceAck;
+      Module.surfaceAck = undefined;
+      if (ack) ack();
+      var wake = Module.surfaceYield;
+      Module.surfaceYield = undefined;
+      if (wake) wake();
+    }
+    // Rendering and uploads use the same worker as the canvas. Check at a
+    // safe boundary as well, in case the next slice would delay both wakes.
+    function submitIfDue() {
+      if (timer === undefined || Module.surfaceFrames !== frames || !frames.length || !active()) return;
+      var now = performance.now();
+      if (now < expected || now - Module.surfacePresentedAt < period - 0.4 || !draw()) return;
+      covered = true;
+      clearTimeout(timer);
+      timer = undefined;
+      release();
+    }
+    function backup() {
+      submitIfDue();
+      timer = undefined;
+    }
+    Module.presentIfDue = submitIfDue;
+    function present(stamp) {
+      if (Module.surfaceFrames !== frames) return;
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      if (!active()) {
+        clock.reset();
+        previous = undefined;
+        steady = 0;
+        covered = false;
+      } else {
+        if (frames.length >= 2) primed = true;
+        if (primed && clock.due(stamp)) {
+          // A delayed callback may still name the refresh that the timer
+          // served. If the browser skipped it, the next stamp is a full tick later.
+          var skip =
+            covered &&
+            (stamp < expected + period / 2 || performance.now() - Module.surfacePresentedAt < period * 0.6);
+          var sent = !skip && draw();
+          if (covered || sent) clock.presented(stamp);
+          // The clock defaults to 60 before calibration. Also check real
+          // intervals so slow / high-refresh displays never get speculative draws.
+          if (
+            (sent || covered) &&
+            Math.abs(stamp - previous - period) < 2 &&
+            Math.abs(clock.refreshInterval() - period) <= 0.25
+          ) {
+            if (++steady >= 8) {
+              expected = stamp + period;
+              var deadline = Math.max(expected + 1.55, Module.surfacePresentedAt + period);
+              timer = setTimeout(backup, Math.max(1, Math.ceil(deadline - performance.now())));
+            }
+          } else steady = 0;
+          covered = false;
+        }
+        previous = stamp;
+      }
+      requestAnimationFrame(present);
+      release();
+    }
+    requestAnimationFrame(present);
+  },
   // BEGIN SHARED FRAME CLOCK
   $ps2webFrameClock: function () {
     var period = 1000 / 60;

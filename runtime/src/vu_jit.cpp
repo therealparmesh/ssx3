@@ -11,7 +11,7 @@
 namespace ps2::vu::jit {
 
 const char *const kImportNames[kImports] = {
-    "mac", "status", "clip", "force_mac", "efu", "kick", "top", "itop", "interpret",
+    "mac", "status", "clip", "force_mac", "q", "efu", "kick", "top", "itop", "interpret",
 };
 
 namespace {
@@ -25,7 +25,7 @@ struct ImportType {
 };
 
 constexpr ImportType kImportTypes[kImports] = {
-    {1, true}, {1, true}, {1, true}, {2, false}, {4, false}, {1, false}, {0, true}, {0, true}, {2, false},
+    {1, true}, {1, true}, {1, true}, {2, false}, {5, false}, {4, false}, {1, false}, {0, true}, {0, true}, {2, false},
 };
 
 enum Local : std::uint32_t {
@@ -44,8 +44,6 @@ enum Local : std::uint32_t {
     kStat,
     kSlot,
     kT,
-    kSign,
-    kExp,
     kBi,
     kBk,
     kBkNext,
@@ -53,8 +51,7 @@ enum Local : std::uint32_t {
     kIFix,
     kVi0,
     kI32Locals = kVi0 + 16,
-    kBits = kI32Locals,
-    kUv,
+    kUv = kI32Locals,
     kV0,
     kV1,
     kV2,
@@ -116,17 +113,6 @@ struct Out {
             b.push_back(c | 0x80u);
         }
     }
-    void s64(std::int64_t v) {
-        for (;;) {
-            const std::uint8_t c = static_cast<std::uint8_t>(v & 0x7F);
-            v >>= 7;
-            if ((v == 0 && !(c & 0x40)) || (v == -1 && (c & 0x40))) {
-                b.push_back(c);
-                return;
-            }
-            b.push_back(c | 0x80u);
-        }
-    }
     void name(const char *s) {
         u32(static_cast<std::uint32_t>(std::strlen(s)));
         b.insert(b.end(), s, s + std::strlen(s));
@@ -147,10 +133,6 @@ struct Code : Out {
     void i32c(std::uint32_t v) {
         byte(0x41);
         s32(static_cast<std::int32_t>(v));
-    }
-    void i64c(std::uint64_t v) {
-        byte(0x42);
-        s64(static_cast<std::int64_t>(v));
     }
     void get(std::uint32_t l) {
         byte(0x20);
@@ -254,16 +236,6 @@ enum : std::uint8_t {
     kOpShrU = 0x76,
     kOpExt16 = 0xC1,
     kOpBr = 0x0C,
-    kOpI64Add = 0x7C,
-    kOpI64Or = 0x84,
-    kOpI64Shl = 0x86,
-    kOpI64ShrU = 0x88,
-    kOpF64Sqrt = 0x9F,
-    kOpF64Div = 0xA3,
-    kOpWrap = 0xA7,
-    kOpExtendU = 0xAD,
-    kOpI64FromF64 = 0xBD,
-    kOpF64FromI64 = 0xBF,
 };
 
 enum : std::uint32_t {
@@ -1045,105 +1017,6 @@ class Translator {
         c_.end();
     }
 
-    void to_double(std::uint32_t x) {
-        c_.get(x);
-        c_.i32c(0x80000000u);
-        c_.op(kOpAnd);
-        c_.op(kOpExtendU);
-        c_.i64c(32);
-        c_.op(kOpI64Shl);
-        c_.get(x);
-        c_.i32c(0x7FFFFFFFu);
-        c_.op(kOpAnd);
-        c_.op(kOpExtendU);
-        c_.i64c(29);
-        c_.op(kOpI64Shl);
-        c_.i64c(896ull << 52);
-        c_.op(kOpI64Add);
-        c_.i64c(0);
-        c_.get(x);
-        c_.i32c(0x7F800000u);
-        c_.op(kOpAnd);
-        c_.op(kOpSelect);
-        c_.op(kOpI64Or);
-        c_.op(kOpF64FromI64);
-    }
-
-    void from_double() {
-        c_.op(kOpI64FromF64);
-        c_.tee(kBits);
-        c_.i64c(32);
-        c_.op(kOpI64ShrU);
-        c_.op(kOpWrap);
-        c_.i32c(0x80000000u);
-        c_.op(kOpAnd);
-        c_.set(kSign);
-        c_.get(kBits);
-        c_.i64c(52);
-        c_.op(kOpI64ShrU);
-        c_.op(kOpWrap);
-        c_.i32c(0x7FFu);
-        c_.op(kOpAnd);
-        c_.i32c(896);
-        c_.op(kOpSub);
-        c_.set(kExp);
-        c_.get(kSign);
-        c_.i32c(0x7FFFFFFFu);
-        c_.op(kOpOr);
-        c_.get(kSign);
-        c_.get(kExp);
-        c_.i32c(23);
-        c_.op(kOpShl);
-        c_.op(kOpOr);
-        c_.get(kBits);
-        c_.i64c(29);
-        c_.op(kOpI64ShrU);
-        c_.op(kOpWrap);
-        c_.i32c(0x7FFFFFu);
-        c_.op(kOpAnd);
-        c_.op(kOpOr);
-        c_.get(kExp);
-        c_.i32c(255);
-        c_.op(kOpGtS);
-        c_.op(kOpSelect);
-        c_.get(kSign);
-        c_.get(kExp);
-        c_.i32c(0);
-        c_.op(kOpGtS);
-        c_.op(kOpSelect);
-    }
-
-    template <typename F> void start_q(F value, std::uint32_t latency) {
-        flush_q();
-        fl();
-        value();
-        c_.store(kOffQValue);
-        fl();
-        c_.get(kT);
-        c_.i32c(latency);
-        c_.op(kOpAdd);
-        c_.store(kOffQReady);
-        fl();
-        c_.i32c(1);
-        c_.store8(kOffQPending);
-    }
-
-    void divide_status(std::uint32_t divisor) {
-        c_.get(kR);
-        c_.get(kR);
-        c_.load(kOffStatus);
-        c_.i32c(~0x30u);
-        c_.op(kOpAnd);
-        c_.i32c(0);
-        c_.i32c(0x20u);
-        c_.get(divisor);
-        c_.i32c(0x7F800000u);
-        c_.op(kOpAnd);
-        c_.op(kOpSelect);
-        c_.op(kOpOr);
-        c_.store(kOffStatus);
-    }
-
     void clip_value(const Up &u);
     void itof(const Up &u);
     void ftoi(const Up &u);
@@ -1541,70 +1414,18 @@ bool Translator::lower(std::uint32_t w, std::uint32_t pc) {
             lanes_store(dest, fs);
             break;
         case 0x38:
-            mem_lane(fs, fsf);
-            c_.set(kTmp);
-            mem_lane(ft, ftf);
-            c_.set(kTmp2);
-            start_q(
-                [&] {
-                    to_double(kTmp);
-                    to_double(kTmp2);
-                    c_.op(kOpF64Div);
-                    from_double();
-                    c_.get(kTmp);
-                    c_.get(kTmp2);
-                    c_.op(kOpXor);
-                    c_.i32c(0x80000000u);
-                    c_.op(kOpAnd);
-                    c_.i32c(0x7FFFFFFFu);
-                    c_.op(kOpOr);
-                    c_.get(kTmp2);
-                    c_.i32c(0x7F800000u);
-                    c_.op(kOpAnd);
-                    c_.op(kOpSelect);
-                },
-                q_delay(code_, kMask, pc, 7));
-            divide_status(kTmp2);
-            break;
         case 0x39:
-            mem_lane(ft, ftf);
-            c_.i32c(0x7FFFFFFFu);
-            c_.op(kOpAnd);
-            c_.set(kTmp2);
-            start_q(
-                [&] {
-                    to_double(kTmp2);
-                    c_.op(kOpF64Sqrt);
-                    from_double();
-                },
-                q_delay(code_, kMask, pc, 7));
-            break;
         case 0x3A:
-            mem_lane(fs, fsf);
-            c_.set(kTmp);
+            store_t();
+            c_.get(kR);
+            c_.i32c(index);
+            if (index == 0x39)
+                c_.i32c(0);
+            else
+                mem_lane(fs, fsf);
             mem_lane(ft, ftf);
-            c_.i32c(0x7FFFFFFFu);
-            c_.op(kOpAnd);
-            c_.set(kTmp2);
-            start_q(
-                [&] {
-                    to_double(kTmp);
-                    to_double(kTmp2);
-                    c_.op(kOpF64Sqrt);
-                    c_.op(kOpF64Div);
-                    from_double();
-                    c_.get(kTmp);
-                    c_.i32c(0x80000000u);
-                    c_.op(kOpAnd);
-                    c_.i32c(0x7FFFFFFFu);
-                    c_.op(kOpOr);
-                    c_.get(kTmp2);
-                    c_.i32c(0x7F800000u);
-                    c_.op(kOpAnd);
-                    c_.op(kOpSelect);
-                },
-                q_delay(code_, kMask, pc, 13));
-            divide_status(kTmp2);
+            c_.i32c(q_delay(code_, kMask, pc, index == 0x3A ? 13u : 7u));
+            c_.call(kQ);
             break;
         case 0x3B:
             if (any_q_write_) flush_q();
@@ -2229,12 +2050,7 @@ bool Translator::run(std::vector<std::uint8_t> &out) {
         for (auto it = pcs_.rbegin(); it != pcs_.rend(); ++it) {
             const std::uint32_t pc = *it;
             const bool out = out_live(pc);
-            bool reader_near = false;
-            for (std::uint32_t k = 1; k <= 3; ++k) {
-                const std::uint32_t q = (pc + 8u * k) & kMask;
-                if (in_.count(q) && (lowers_[q].reads_flags || lowers_[q].branch || lowers_[q].jump)) reader_near = true;
-            }
-            const bool kills = sets_flags(word(pc + 4)) && !reader_near;
+            const bool kills = sets_flags(word(pc + 4)) && !may_read_previous_flags(lowers_, pc, kMask);
             const bool v = lowers_[pc].reads_flags || (!kills && out);
             if (v != live_in_[pc]) {
                 live_in_[pc] = v;
@@ -2420,11 +2236,9 @@ bool Translator::run(std::vector<std::uint8_t> &out) {
     m.section(7, es);
 
     Out body;
-    body.u32(3);
+    body.u32(2);
     body.u32(kI32Count);
     body.byte(0x7F);
-    body.u32(1);
-    body.byte(0x7E);
     body.u32(kVecTemps + static_cast<std::uint32_t>(shadow_.size()) + (acc_written_ ? 1u : 0u));
     body.byte(0x7B);
     body.b.insert(body.b.end(), c_.b.begin(), c_.b.end());

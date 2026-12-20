@@ -1,6 +1,7 @@
 #include "ps2/memory.hpp"
 #include "ps2/vu_ops.hpp"
 #include "hw.hpp"
+#include "vu0_loop.hpp"
 #include "vu_micro.hpp"
 
 #include <cstdio>
@@ -134,6 +135,12 @@ void check_vu0_cache(std::uint32_t alias) {
     ps2::st128(alias, program(3));
     run();
     expect(lookups == 4 && vu0_calls == 3 && r.vi[1] == 3, "Rewritten VU0 code executed a stale entry");
+    // Install a complete, compilable loop through the same guest alias.
+    const auto loop = vu0_fixture(true);
+    for (unsigned i = 0; i < loop.size(); i += 16) ps2::st128(alias + i, ps2::load<ps2::Reg128>(loop.data() + i));
+    r.vi[4] = r.vi[7] = 0;
+    run();
+    expect(lookups == 5 && r.vi[4] == 3 && r.vi[7] == 3, "VU0 did not run the newly installed loop");
 }
 
 } // namespace

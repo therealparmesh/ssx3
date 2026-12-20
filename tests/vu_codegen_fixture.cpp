@@ -1,4 +1,5 @@
 #include "vu0_loop.hpp"
+#include "vu1_programs.hpp"
 #include "ps2/vu_ops.hpp"
 
 #include <array>
@@ -29,6 +30,12 @@ int main(int argc, char **argv) {
     std::filesystem::create_directories(argv[1]);
     std::ofstream out(std::filesystem::path(argv[1]) / std::format("{:016X}_0000.bin", key), std::ios::binary);
     out.write(reinterpret_cast<const char *>(code.data()), code.size());
+    for (const auto &image : {vu1_products(), vu1_delayed_flags()}) {
+        const auto image_key = ps2::vu::program_key(image.data(), ps2::vu::reachable(image.data(), image.size() - 1, 0), 0);
+        std::ofstream file(std::filesystem::path(argv[1]) / std::format("{:016X}_0000.bin", image_key), std::ios::binary);
+        file.write(reinterpret_cast<const char *>(image.data()), image.size());
+        if (!file) return 1;
+    }
     const auto vu0 = std::filesystem::path(argv[1]) / "vu0";
     std::filesystem::create_directories(vu0);
     const auto write_vu0 = [&](const auto &image, unsigned entry) {
@@ -37,5 +44,8 @@ int main(int argc, char **argv) {
         file.write(reinterpret_cast<const char *>(image.data()), image.size());
         return file.good();
     };
-    return out.good() && write_vu0(vu0_fixture(false), 0) && write_vu0(vu0_fixture(true), 0) && write_vu0(vu0_call_image(), 256) ? 0 : 1;
+    return out.good() && write_vu0(vu0_fixture(false), 0) && write_vu0(vu0_fixture(true), 0) && write_vu0(vu0_call_image(), 256) &&
+                   write_vu0(vu0_routine_image(), 256) && write_vu0(vu0_div_image(), 0) && write_vu0(vu0_limit_image(), 256)
+               ? 0
+               : 1;
 }

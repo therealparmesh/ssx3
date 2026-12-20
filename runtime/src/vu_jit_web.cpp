@@ -87,6 +87,18 @@ EMSCRIPTEN_KEEPALIVE std::uint32_t ps2jit_mac(vuops::FlagPipe *fl) { return fl->
 EMSCRIPTEN_KEEPALIVE std::uint32_t ps2jit_status(vuops::FlagPipe *fl) { return fl->status(); }
 EMSCRIPTEN_KEEPALIVE std::uint32_t ps2jit_clip(vuops::FlagPipe *fl) { return fl->clip(); }
 EMSCRIPTEN_KEEPALIVE void ps2jit_force_mac(vuops::FlagPipe *fl, Vu0Regs *r) { fl->force_mac(r->mac, r->status); }
+// Keep rounding, exceptional results and flags identical to generated VU code.
+// The caller supplies the instruction delay computed during translation.
+EMSCRIPTEN_KEEPALIVE void ps2jit_q(Vu0Regs *r, unsigned index, std::uint32_t s, std::uint32_t t, unsigned delay) {
+    auto &fl = vu::jit::g_state.fl;
+    const auto before = fl.begin_q(*r);
+    switch (index) {
+    case 0x38: vu::div(*r, s, t); break;
+    case 0x39: vu::sqrt(*r, t); break;
+    case 0x3A: vu::rsqrt(*r, s, t); break;
+    }
+    fl.end_q(*r, before, delay);
+}
 EMSCRIPTEN_KEEPALIVE void ps2jit_efu(Vu0Regs *r, unsigned index, unsigned fs, unsigned fsf) { vuops::efu(*r, index, fs, fsf); }
 EMSCRIPTEN_KEEPALIVE void ps2jit_kick(std::uint32_t address) {
     if (vu::jit::g_dry) {

@@ -196,6 +196,55 @@ unsigned check_triangle_coverage(std::uint32_t scale, bool fractional, bool reve
         }
     return width * height;
 }
+void check_dense_coverage(std::uint32_t scale) {
+    fill_color(0x80000000u);
+    ps2::gs::State state{};
+    state.prim = 3u | 0x40u;
+    state.prmodecont = state.colclamp = 1;
+    auto &c = state.ctx[0];
+    c.frame = 1ull << 16;
+    c.zbuf = 1ull << 32;
+    c.scissor = (31ull << 16) | (15ull << 48);
+    // Use both halves of the same bounding box, including shared-edge
+    // samples, the high bit of a full chunk and a partial third chunk.
+    unsigned expected[2]{};
+    for (unsigned i = 0; i < 67; ++i) {
+        const bool far = (i % 3) == 1;
+        const bool replace = i == 29 || i == 34;
+        c.alpha = replace ? 0x44 : 0x48; // Replace or add at unit alpha.
+        ++ps2::gs::g_setup_generation;
+        auto &color = expected[far];
+        if (replace) color = 0;
+        const unsigned amount = 1u + (i % 4);
+        color += amount;
+        ps2::gs::Vertex v[3]{};
+        for (unsigned j = 0; j < 3; ++j) {
+            v[j].x = ((j == 1) != far) ? 32 * 16 : 0;
+            v[j].y = ((j == 2) != far) ? 16 * 16 : 0;
+            v[j].r = amount;
+            v[j].a = 128;
+            v[j].q = 1;
+        }
+        ps2::gs::gpu::draw(state, v, 3);
+    }
+    std::uint32_t width = 0, height = 0;
+    std::vector<std::uint32_t> output;
+    check(ps2::gs::gpu::display(color_source, output, width, height), "Dense coverage readback");
+    check(width == 32 * scale && height == 16 * scale, "Dense coverage dimensions");
+    for (unsigned y = 0; y < height; ++y)
+        for (unsigned x = 0; x < width; ++x)
+            check((output[y * width + x] & 0xffffffu) == expected[x + 2 * y >= width], "Ordered dense triangle coverage");
+    if (scale != 1) return;
+    std::vector<std::uint8_t> vram(ps2::gs::kMemorySize);
+    ps2::gs::gpu::download(vram.data(), 0, 8192, 0);
+    for (unsigned y = 0; y < height; ++y)
+        for (unsigned x = 0; x < width; ++x) {
+            std::uint32_t word = 0;
+            std::memcpy(&word, vram.data() + ps2::gs::address32(0, 1, x, y), 4);
+            check(word == (0x80000000u | expected[x + 2 * y >= width]), "Dense triangle VRAM and alpha");
+        }
+}
+
 void check_alpha_modes(std::uint32_t scale) {
     fill_color(0x80000000u);
     ps2::gs::State state{};
@@ -357,6 +406,124 @@ void check_fade_and_modulation(std::uint32_t scale) {
     color_rectangle(true, 0x807F5279u);
     expect_color(0xFDA3F1u, scale);
 }
+void check_sprite_feedback() {
+    // The texture covers two rows of GS pages. Its lower half is also
+    // the render target. First copy the upper half in disjoint strips.
+    std::vector<std::uint32_t> input(128 * 64, 0x80FF0000u);
+    for (unsigned i = 0; i < 128 * 32; ++i) input[i] = i / 128 == 31 ? 0x80002040u : 0x80E02040u;
+    ps2::gs::State state{};
+    state.bitbltbuf = 2ull << 48;
+    state.trxreg = 128ull | (64ull << 32);
+    ps2::gs::gpu::image_begin(state);
+    ps2::gs::gpu::image_data(reinterpret_cast<const std::uint8_t *>(input.data()), input.size() * 4);
+    state.prim = 6u | 0x110u;
+    state.prmodecont = state.colclamp = 1;
+    auto &ctx = state.ctx[0];
+    ctx.frame = 2u | (2ull << 16);
+    ctx.zbuf = 1ull << 32;
+    ctx.scissor = (127ull << 16) | (31ull << 48);
+    ctx.tex0 = (2ull << 14) | (7ull << 26) | (6ull << 30) | (1ull << 34);
+    ctx.tex1 = 1u << 5;
+    ctx.clamp = 5;
+    ++ps2::gs::g_setup_generation;
+    const auto strip = [&](unsigned left, unsigned right, unsigned top, unsigned bottom, unsigned offset) {
+        ps2::gs::Vertex v[2]{};
+        v[0].x = left * 16;
+        v[1].x = right * 16;
+        v[0].y = top * 16;
+        v[1].y = bottom * 16;
+        for (auto &vertex : v) {
+            vertex.rgba = 0x80808080u;
+            vertex.u = vertex.x + 8;
+            vertex.v = vertex.y + offset;
+        }
+        ps2::gs::gpu::draw(state, v, 2);
+    };
+    for (unsigned x = 0; x < 128; x += 32) strip(x, x + 32, 0, 31, 8);
+    // The high bilinear tap now samples row 32, written by the strips.
+    // A missing barrier would allow the original destination color.
+    strip(0, 128, 31, 32, 16);
+    const DisplaySource dst{64, 2, ps2::gs::PSMCT32, 0, 0, 128, 32, false};
+    std::vector<std::uint32_t> output;
+    std::uint32_t width, height;
+    check(ps2::gs::gpu::display(dst, output, width, height), "Sprite copy readback");
+    check(width == 128 && height == 32, "Sprite copy dimensions");
+    for (unsigned i = 0; i < width * height; ++i)
+        check((output[i] & 0xffffffu) == (i / width == 31 ? 0x702040u : 0xE02040u), "Bilinear copy across a page boundary");
+}
+void check_palette_chain() {
+    namespace gpu = ps2::gs::gpu;
+    constexpr unsigned ramp = 1024, tile = 4096, unrelated = 8192;
+    auto upload = [](unsigned base, unsigned width, unsigned height, unsigned seed, unsigned x = 0, unsigned y = 0) {
+        std::vector<std::uint32_t> input(width * height);
+        for (unsigned i = 0; i < input.size(); ++i) input[i] = pixel(seed, i);
+        ps2::gs::State state{};
+        state.bitbltbuf = (std::uint64_t(base) << 32) | (std::uint64_t((width + 63) / 64) << 48);
+        state.trxpos = (std::uint64_t(x) << 32) | (std::uint64_t(y) << 48);
+        state.trxreg = width | (std::uint64_t(height) << 32);
+        gpu::image_begin(state);
+        gpu::image_data(reinterpret_cast<const std::uint8_t *>(input.data()), input.size() * 4);
+    };
+    auto load = [](unsigned base, bool linear, bool eight, unsigned bank) {
+        const auto format = eight ? ps2::gs::PSMT8 : ps2::gs::PSMT4;
+        gpu::load_clut(
+            (std::uint64_t(format) << 20) | (std::uint64_t(base) << 37) | (std::uint64_t(linear) << 55) | (std::uint64_t(bank) << 56), 4);
+    };
+    std::vector<std::uint32_t> vram, clut, expected(512);
+    std::uint32_t scale;
+    upload(ramp, 256, 1, 1);
+    upload(tile, 16, 16, 2);
+    load(ramp, true, true, 16);
+    load(tile, false, true, 0);
+    for (unsigned i = 0; i < 256; ++i) {
+        expected[i + 256] = pixel(1, i);
+        expected[i] = pixel(2, (i & ~24u) | ((i & 8u) << 1) | ((i & 16u) >> 1));
+    }
+    // Keep old colors in bank 18 when the source for bank 19 is overwritten.
+    load(ramp, true, false, 18);
+    upload(ramp, 256, 1, 3);
+    load(ramp, true, false, 19);
+    for (unsigned i = 0; i < 16; ++i) {
+        expected[18 * 16 + i] = pixel(1, i);
+        expected[19 * 16 + i] = pixel(3, i);
+    }
+    gpu::read_state(vram, scale, clut);
+    check(clut == expected, "Palette load order across overlapping uploads");
+
+    // Exercise wrapping, nonconsecutive records, and more than one dispatch.
+    load(ramp, true, true, 31);
+    for (unsigned i = 0; i < 256; ++i) expected[(31 * 16 + i) % 512] = pixel(3, i);
+    for (unsigned n = 0; n < 37; ++n) {
+        upload(unrelated, 8, 2, n);
+        const unsigned bank = 16 + n % 7;
+        load(tile, false, false, bank);
+        for (unsigned i = 0; i < 16; ++i) expected[(bank - 16) * 16 + i] = pixel(2, (i / 8) * 16 + i % 8);
+    }
+    gpu::read_state(vram, scale, clut);
+    check(clut == expected, "Wrapped palette and partial updates across unrelated uploads");
+
+    // The second pixel goes to (0,0) in both transfers. Neither load may
+    // move ahead of the write, even though its first pixel is far away.
+    load(ramp, true, false, 16);
+    upload(ramp, 2, 1, 4, 2047);
+    load(ramp, true, false, 17);
+    upload(ramp, 1, 2, 5, 0, 2047);
+    load(ramp, true, false, 18);
+    gpu::read_state(vram, scale, clut);
+    check(vram[ramp * 64] == pixel(5, 1), "Wrapped transfer reached the palette source");
+    check(clut[16 * 16] == pixel(3, 0) && clut[17 * 16] == pixel(4, 1) && clut[18 * 16] == pixel(5, 1),
+          "Palette loads respect 11-bit coordinate wrap");
+
+    // The page following the last VRAM page aliases the first. This load
+    // repeats identical TEX0 parameters, but the palette has changed.
+    upload(0, 16, 1, 6);
+    load(0, true, false, 20);
+    upload(16352, 16, 1, 7, 64);
+    load(0, true, false, 20);
+    gpu::read_state(vram, scale, clut);
+    for (unsigned i = 0; i < 16; ++i) check(clut[20 * 16 + i] == pixel(7, i), "Palette reload after VRAM wrap");
+}
+
 void check_decoded_textures(std::uint32_t scale) {
     const unsigned widths[] = {16, 64, 128}, heights[] = {16, 32, 64};
     const unsigned tw[] = {4, 6, 7}, th[] = {4, 5, 6};
@@ -476,6 +643,60 @@ void check_decoded_textures(std::uint32_t scale) {
     check(output.size() == 20 * scale * scale, "Decoded capacity dimensions");
     for (auto value : output) check((value & 0xffffffu) == 0x123456u, "Decoded capacity and fallback pixels remain exact");
 }
+void check_texture_overwrite(bool lose_device) {
+    // Reuse the same texture registers and address while replacing the
+    // pixels. The last stripe takes the direct path in the same raster pass.
+    ps2::gs::State state{};
+    state.bitbltbuf = (8192ull << 32) | (1ull << 48);
+    state.trxreg = 64ull | (32ull << 32);
+    state.prim = 6u | 0x110u;
+    state.prmodecont = state.colclamp = 1;
+    auto &ctx = state.ctx[0];
+    ctx.frame = 1ull << 16;
+    ctx.zbuf = 32u | (1u << 24) | (1ull << 32);
+    ctx.test = (1u << 16) | (1u << 17);
+    ctx.scissor = (31ull << 16) | (15ull << 48);
+    ctx.tex0 = 8192ull | (1ull << 14) | (6ull << 26) | (5ull << 30) | (1ull << 34);
+    ctx.clamp = 5;
+    ++ps2::gs::g_setup_generation;
+    ps2::gs::Vertex v[2]{};
+    for (auto &vertex : v) vertex.rgba = 0x80808080u;
+    v[1].y = v[1].v = 16 * 16;
+    v[1].u = 8 * 16;
+    const std::uint32_t colors[] = {0x80112233u, 0x80776655u, 0x80445566u, 0x80112233u};
+    EM_ASM({ window.qaHwLossPhase = 'textureOverwrite'; });
+    for (unsigned i = 0; i < 4; ++i) {
+        const std::vector<std::uint32_t> texture(64 * 32, colors[i]);
+        ps2::gs::gpu::image_begin(state);
+        ps2::gs::gpu::image_data(reinterpret_cast<const std::uint8_t *>(texture.data()), texture.size() * 4);
+        v[0].x = i * 8 * 16;
+        v[1].x = v[0].x + 8 * 16;
+        for (unsigned n = 0; n < (i == 3 ? 1u : 65u); ++n) ps2::gs::gpu::draw(state, v, 2);
+        if (lose_device && i == 1) {
+            // One texture already has a decoded offset in the unsubmitted
+            // batch. The next decode needs a different offset after recovery.
+            EM_ASM({ qaDevice.lost.then(() => { window.qaLost = true; }); qaDevice.destroy(); });
+            for (unsigned j = 0; j < 200 && !EM_ASM_INT({ return !!window.qaLost; }); ++j) emscripten_sleep(10);
+            check(EM_ASM_INT({ return !!window.qaLost; }), "Pending texture loss notification");
+            ps2::gs::gpu::service_recovery();
+        }
+    }
+    std::vector<std::uint32_t> output;
+    std::uint32_t width = 0, height = 0;
+    check(ps2::gs::gpu::display(color_source, output, width, height), "Reused texture readback");
+    EM_ASM({ window.qaHwLossPhase = null; });
+    check(width == 32 && height == 16, "Reused texture dimensions");
+    std::vector<std::uint8_t> vram(ps2::gs::kMemorySize);
+    ps2::gs::gpu::download(vram.data(), 0, 8192, 0);
+    for (unsigned y = 0; y < height; ++y)
+        for (unsigned x = 0; x < width; ++x) {
+            std::uint32_t word;
+            std::memcpy(&word, vram.data() + ps2::gs::address32(0, 1, x, y), 4);
+            check((output[y * width + x] & 0xffffffu) == (colors[x / 8] & 0xffffffu), "Preserved texture pixels");
+            check(word == colors[x / 8], "Preserved texture VRAM and alpha");
+        }
+}
+
 void check_hw_triangles(std::uint32_t scale) {
     fill_color(0x80302010u);
     // Upload a 16x16 PSMCT32 texture at tbp=8192: left half 0x8060c0e0, right half 0x80c08040.
@@ -593,10 +814,10 @@ void check_hw_triangles(std::uint32_t scale) {
     check(ps2::gs::gpu::display(color_source, output, width, height), "HW triangles readback");
     check(width == 32 * scale && height == 16 * scale, "HW triangles dimensions");
     const unsigned samples[][3] = {
-        {0, 0, 0x302010u},   // Untouched background
-        {6, 6, 0x60c0e0u},   // HW textured + HW depth + RT->VRAM depth sync to compute
-        {20, 6, 0xc08020u},  // HW textured + modulate
-        {26, 6, 0x604010u},  // RT->VRAM color sync to compute alpha blend
+        {0, 0, 0x302010u},  // Untouched background
+        {6, 6, 0x60c0e0u},  // HW textured + HW depth + RT->VRAM depth sync to compute
+        {20, 6, 0xc08020u}, // HW textured + modulate
+        {26, 6, 0x604010u}, // RT->VRAM color sync to compute alpha blend
     };
     for (const auto &s : samples) {
         for (unsigned dy = 0; dy < scale; ++dy)
@@ -670,8 +891,7 @@ void check_hw_direct_display(std::uint32_t scale) {
     for (const auto &s : samples) {
         for (unsigned dy = 0; dy < scale; ++dy)
             for (unsigned dx = 0; dx < scale; ++dx)
-                check(output[(s[1] * scale + dy) * width + (s[0] * scale + dx)] == s[2],
-                      "HW direct display_async exact RGBA pixels");
+                check(output[(s[1] * scale + dy) * width + (s[0] * scale + dx)] == s[2], "HW direct display_async exact RGBA pixels");
     }
     // Verify compact halved display_async + nonzero (dbx, dby) origin still hits kHwDisplay.
     const DisplaySource sub_halved{0, 1, ps2::gs::PSMCT32, 2, 2, 28, 12, true};
@@ -718,8 +938,8 @@ void check_hw_direct_display(std::uint32_t scale) {
         s_noz.ctx[0].scissor = (31ull << 16) | (15ull << 48);
         s_noz.ctx[0].test = 0; // ZTE=0
         ++ps2::gs::g_setup_generation;
-        auto emit_z_quad = [&](ps2::gs::State &st, int x0, int y0, int x1, int y1, std::uint32_t z, std::uint8_t r,
-                               std::uint8_t g, std::uint8_t b, std::uint8_t a) {
+        auto emit_z_quad = [&](ps2::gs::State &st, int x0, int y0, int x1, int y1, std::uint32_t z, std::uint8_t r, std::uint8_t g,
+                               std::uint8_t b, std::uint8_t a) {
             ps2::gs::Vertex q[4]{};
             const int xs[4] = {x0, x1, x1, x0}, ys[4] = {y0, y0, y1, y1};
             for (int i = 0; i < 4; ++i) {
@@ -750,16 +970,30 @@ void check_hw_direct_display(std::uint32_t scale) {
         for (int i = 0; i < 8; ++i) emit_z_quad(s_z, 2, 2, 14, 14, 0x00400000u, 0x20, 0xa0, 0x40, 0x80);
         // Compute depth-tested sprite at z=0x00200000 (must fail ZTST=GREATER against 0x00400000).
         ps2::gs::State s_comp = s_z;
-        s_comp.prim = 6u; // Sprite -> compute
+        s_comp.prim = 6u;                                 // Sprite -> compute
         s_comp.ctx[0].test = (1ull << 16) | (3ull << 17); // ZTE=1, ZTST=GREATER
         ++ps2::gs::g_setup_generation;
         ps2::gs::Vertex sv[2]{};
-        sv[0].x = 4 << 4; sv[0].y = 4 << 4; sv[1].x = 12 << 4; sv[1].y = 12 << 4;
-        sv[1].z = 0x00200000u; sv[1].r = 0xff; sv[1].g = 0x00; sv[1].b = 0x00; sv[1].a = 0x80;
+        sv[0].x = 4 << 4;
+        sv[0].y = 4 << 4;
+        sv[1].x = 12 << 4;
+        sv[1].y = 12 << 4;
+        sv[1].z = 0x00200000u;
+        sv[1].r = 0xff;
+        sv[1].g = 0x00;
+        sv[1].b = 0x00;
+        sv[1].a = 0x80;
         ps2::gs::gpu::draw(s_comp, sv, 2);
         // Compute depth-tested sprite at z=0x00600000 (must pass ZTST=GREATER against 0x00400000).
-        sv[0].x = 8 << 4; sv[0].y = 4 << 4; sv[1].x = 12 << 4; sv[1].y = 12 << 4;
-        sv[1].z = 0x00600000u; sv[1].r = 0x00; sv[1].g = 0x00; sv[1].b = 0xff; sv[1].a = 0x80;
+        sv[0].x = 8 << 4;
+        sv[0].y = 4 << 4;
+        sv[1].x = 12 << 4;
+        sv[1].y = 12 << 4;
+        sv[1].z = 0x00600000u;
+        sv[1].r = 0x00;
+        sv[1].g = 0x00;
+        sv[1].b = 0xff;
+        sv[1].a = 0x80;
         ps2::gs::gpu::draw(s_comp, sv, 2);
         ps2::gs::gpu::download(vram.data(), 0, 8192, 0);
         std::uint32_t fail_px = 0, pass_px = 0;
@@ -792,8 +1026,7 @@ void check_hw_device_loss(std::uint32_t scale) {
     state.ctx[0].scissor = (31ull << 16) | (15ull << 48);
     state.ctx[0].test = (1ull << 16) | (2ull << 17); // ZTE=1, ZTST=GEQUAL
     ++ps2::gs::g_setup_generation;
-    auto emit_quad = [&](int x0, int y0, int x1, int y1, std::uint32_t z, std::uint8_t r, std::uint8_t g, std::uint8_t b,
-                         std::uint8_t a) {
+    auto emit_quad = [&](int x0, int y0, int x1, int y1, std::uint32_t z, std::uint8_t r, std::uint8_t g, std::uint8_t b, std::uint8_t a) {
         ps2::gs::Vertex q[4]{};
         const int xs[4] = {x0, x1, x1, x0}, ys[4] = {y0, y0, y1, y1};
         for (int i = 0; i < 4; ++i) {
@@ -844,17 +1077,31 @@ void check_hw_device_loss(std::uint32_t scale) {
     // 2. HW -> compute depth transition after recovery: must export recovered dirty HW depth to VRAM.
     EM_ASM({ window.qaHwLossPhase = 'computeTransition'; });
     ps2::gs::State comp = state;
-    comp.prim = 6u; // Sprite -> compute
+    comp.prim = 6u;                                 // Sprite -> compute
     comp.ctx[0].test = (1ull << 16) | (3ull << 17); // ZTE=1, ZTST=GREATER
     ++ps2::gs::g_setup_generation;
     ps2::gs::Vertex sv[2]{};
     // Lower Z (0x00300000 < 0x00500000) must be rejected on left quad.
-    sv[0].x = 4 << 4; sv[0].y = 4 << 4; sv[1].x = 8 << 4; sv[1].y = 8 << 4;
-    sv[1].z = 0x00300000u; sv[1].r = 0xff; sv[1].g = 0x00; sv[1].b = 0x00; sv[1].a = 0x80;
+    sv[0].x = 4 << 4;
+    sv[0].y = 4 << 4;
+    sv[1].x = 8 << 4;
+    sv[1].y = 8 << 4;
+    sv[1].z = 0x00300000u;
+    sv[1].r = 0xff;
+    sv[1].g = 0x00;
+    sv[1].b = 0x00;
+    sv[1].a = 0x80;
     ps2::gs::gpu::draw(comp, sv, 2);
     // Higher Z (0x00700000 > 0x00600000) must pass on right quad.
-    sv[0].x = 20 << 4; sv[0].y = 4 << 4; sv[1].x = 24 << 4; sv[1].y = 8 << 4;
-    sv[1].z = 0x00700000u; sv[1].r = 0x10; sv[1].g = 0xf0; sv[1].b = 0x30; sv[1].a = 0x80;
+    sv[0].x = 20 << 4;
+    sv[0].y = 4 << 4;
+    sv[1].x = 24 << 4;
+    sv[1].y = 8 << 4;
+    sv[1].z = 0x00700000u;
+    sv[1].r = 0x10;
+    sv[1].g = 0xf0;
+    sv[1].b = 0x30;
+    sv[1].a = 0x80;
     ps2::gs::gpu::draw(comp, sv, 2);
 
     // 3. Synchronous VRAM download after recovery + compute transition.
@@ -874,7 +1121,8 @@ void check_hw_device_loss(std::uint32_t scale) {
 int main() {
     const bool loss = EM_ASM_INT({ return !!window.qaTestDeviceLoss; });
     const bool hw_loss = EM_ASM_INT({ return !!window.qaTestHwDeviceLoss; });
-    if (loss || hw_loss) EM_ASM({ Module.transferFrame = function(){}; });
+    const bool texture_loss = EM_ASM_INT({ return !!window.qaTestTextureLoss; });
+    if (loss || hw_loss || texture_loss) EM_ASM({ Module.transferFrame = function(){}; });
     ps2::gs::init();
     check(ps2::gs::gpu::mode() == ps2::gs::gpu::Mode::primary, "Actual GS GPU initialization");
     const std::uint32_t scale = std::getenv("PS2_SCALE") ? std::atoi(std::getenv("PS2_SCALE")) : 1;
@@ -1007,6 +1255,7 @@ int main() {
             for (std::uint32_t x = 0; x < width; ++x)
                 check(output[y * width + x] == pixel(64, (y / scale) * syncsrc.width + x / scale), "Recovered readback pixels");
     }
+    if (texture_loss) check_texture_overwrite(true);
     check_constant_alpha(scale);
     check_varying_color(scale);
     check_varying_line_color(scale);
@@ -1017,8 +1266,12 @@ int main() {
         coverage_pixels += check_triangle_coverage(scale, true, reversed, true);
     }
     check_fade_and_modulation(scale);
+    if (scale == 1) check_sprite_feedback();
     check_disjoint_setups(scale);
+    check_dense_coverage(scale);
+    if (scale == 1) check_palette_chain();
     check_decoded_textures(scale);
+    if (scale == 1 && !texture_loss) check_texture_overwrite(false);
     check_alpha_modes(scale);
     check_clipped_depth(scale);
     check_hw_triangles(scale);

@@ -93,8 +93,14 @@ if(EMSCRIPTEN)
     # Optimize cold control/setup paths for size in browser builds while keeping
     # hot inner-loop runtime files at -O3.
     set_property(
-        SOURCE runtime/src/vu_jit.cpp runtime/src/iop/libs.cpp runtime/src/iop/sif.cpp runtime/src/kernel.cpp
-               runtime/src/iop/kernel.cpp runtime/src/iop/sio2.cpp runtime/src/iop/cdvd.cpp runtime/src/iop/cdvdfsv.cpp
+        SOURCE runtime/src/vu_jit.cpp
+               runtime/src/iop/libs.cpp
+               runtime/src/iop/sif.cpp
+               runtime/src/kernel.cpp
+               runtime/src/iop/kernel.cpp
+               runtime/src/iop/sio2.cpp
+               runtime/src/iop/cdvd.cpp
+               runtime/src/iop/cdvdfsv.cpp
         APPEND
         PROPERTY COMPILE_OPTIONS "$<$<CONFIG:Release>:-Os>")
 endif()
@@ -186,6 +192,10 @@ if(PS2_GENERATED)
     target_link_libraries(ps2game PUBLIC ps2runtime)
     target_compile_options(ps2game PRIVATE -Wno-unused-label -Wno-unused-variable -fno-exceptions)
     if(EMSCRIPTEN)
+        if(NOT PS2_DEVELOPER_TOOLS AND EXISTS "${PS2_GENERATED}/iop_loops.inc")
+            set_property(SOURCE runtime/src/iop/cpu.cpp APPEND PROPERTY COMPILE_DEFINITIONS PS2_IOP_LOOPS)
+            set_property(SOURCE runtime/src/iop/cpu.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${PS2_GENERATED}")
+        endif()
         file(GLOB PS2_EE_UNITS CONFIGURE_DEPENDS "${PS2_GENERATED}/unit_*.cpp")
         if(PS2_EE_UNITS)
             set_property(SOURCE ${PS2_EE_UNITS} APPEND PROPERTY COMPILE_OPTIONS "$<$<CONFIG:Release>:-Os>")
@@ -290,7 +300,7 @@ if(PS2_GENERATED)
             -sALLOW_TABLE_GROWTH=1
             -lidbfs.js
             -sSTACK_SIZE=4194304
-            -sEXPORTED_FUNCTIONS=_main,_ps2web_pad,_ps2web_pad_connected,_ps2web_resize,_ps2web_gpu_ms,_ps2web_frames,_ps2web_primitives,_ps2web_audio_ring,_ps2web_audio_queued_ms,_ps2web_idle_ms,_ps2web_vu_interpreted
+            -sEXPORTED_FUNCTIONS=_main,_ps2web_pad_input,_ps2web_resize,_ps2web_gpu_ms,_ps2web_frames,_ps2web_primitives,_ps2web_audio_ring,_ps2web_audio_queued_ms,_ps2web_idle_ms,_ps2web_vu_interpreted
             -sEXPORTED_RUNTIME_METHODS=callMain,addRunDependency,removeRunDependency,HEAPU8,ENV
             --shell-file
             ${CMAKE_CURRENT_BINARY_DIR}/ps2-shell.html
@@ -373,6 +383,19 @@ if(PS2_RUNTIME_TESTS AND NOT EMSCRIPTEN)
              COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_ssx3_startup.py" --cxx
                      "${CMAKE_CXX_COMPILER}")
     find_package(Threads REQUIRED)
+    set(IOP_FIXTURE "${CMAKE_CURRENT_BINARY_DIR}/codegen-iop")
+    add_custom_command(
+        OUTPUT "${IOP_FIXTURE}/iop_loops.inc" "${IOP_FIXTURE}/program.inc"
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_iop_loops.py" "${IOP_FIXTURE}"
+        DEPENDS scripts/test_iop_loops.py scripts/iop_loops.py
+        COMMENT "Generate IOP compiled loop test fixtures"
+        VERBATIM)
+    add_executable(ps2iop_tests tests/iop_loops.cpp runtime/src/iop/cpu.cpp "${IOP_FIXTURE}/iop_loops.inc"
+                                "${IOP_FIXTURE}/program.inc")
+    target_include_directories(ps2iop_tests PRIVATE runtime/src "${IOP_FIXTURE}")
+    target_compile_definitions(ps2iop_tests PRIVATE PS2_IOP_LOOPS)
+    target_link_libraries(ps2iop_tests PRIVATE ps2runtime Threads::Threads)
+    add_test(NAME iop-compiled-loops COMMAND ps2iop_tests)
     add_executable(ps2queue_tests tests/queue.cpp runtime/src/gs/queue.cpp)
     target_include_directories(ps2queue_tests PRIVATE runtime/src)
     target_link_libraries(ps2queue_tests PRIVATE Threads::Threads)
@@ -400,6 +423,9 @@ if(PS2_RUNTIME_TESTS AND NOT EMSCRIPTEN)
     target_include_directories(ps2vu_code_write_tests PRIVATE runtime/src)
     target_link_libraries(ps2vu_code_write_tests PRIVATE ps2runtime Threads::Threads)
     add_test(NAME vu-code-writes COMMAND ps2vu_code_write_tests)
+    add_test(NAME vu-program-discovery
+             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_vu_recording.py"
+                     "$<TARGET_FILE:ps2vu_code_write_tests>" "$<TARGET_FILE:vurecomp>")
     add_executable(ps2vif_unpack_tests tests/vif_unpack.cpp)
     target_include_directories(ps2vif_unpack_tests PRIVATE runtime/src)
     target_link_libraries(ps2vif_unpack_tests PRIVATE ps2runtime Threads::Threads)
@@ -443,7 +469,7 @@ if(PS2_RUNTIME_TESTS AND NOT EMSCRIPTEN)
     add_executable(ps2codegen_fixture tests/codegen_fixture.cpp recomp/r5900.cpp recomp/elf.cpp recomp/analysis.cpp
                                       recomp/codegen.cpp recomp/snr2.cpp)
     target_include_directories(ps2codegen_fixture PRIVATE recomp)
-    foreach(mode tail trampoline)
+    foreach(mode tail trampoline profile)
         set(fixture "${CMAKE_CURRENT_BINARY_DIR}/codegen-${mode}")
         set(fixture_sources "${fixture}/table.cpp")
         foreach(unit 0000 0001 0002 0003 0004 0005)
@@ -457,7 +483,13 @@ if(PS2_RUNTIME_TESTS AND NOT EMSCRIPTEN)
         add_executable(ps2codegen_${mode}_tests tests/codegen_run.cpp ${fixture_sources})
         target_include_directories(ps2codegen_${mode}_tests PRIVATE "${fixture}")
         target_link_libraries(ps2codegen_${mode}_tests PRIVATE ps2runtime)
-        add_test(NAME codegen-${mode} COMMAND ps2codegen_${mode}_tests)
+        if(mode STREQUAL "profile")
+            add_test(NAME codegen-profile
+                     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_block_profile.py"
+                             "$<TARGET_FILE:ps2codegen_profile_tests>" "${fixture}" "$<TARGET_FILE:ps2codegen_fixture>")
+        else()
+            add_test(NAME codegen-${mode} COMMAND ps2codegen_${mode}_tests)
+        endif()
     endforeach()
     add_executable(ps2vu_fixture tests/vu_codegen_fixture.cpp)
     target_include_directories(ps2vu_fixture PRIVATE runtime/include)

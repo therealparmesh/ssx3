@@ -15,8 +15,9 @@ compiles the vector unit programs those runs recorded and builds both.
 
 options:
   --frames N         frames per exploring run (default 3600)
-  --press F:BUTTON   input for the exploring runs, repeatable; the default
-                     presses start at frame 300 and cross every 300 frames
+  --press F:BUTTON   input for the exploring runs, repeatable; replaces the
+                     default route (Snow Jam with --ssx3-fast-boot, otherwise
+                     start at frame 300 and cross every 300 frames)
   --rounds N         exploring runs at most (default 8)
   --no-explore       translate and build without running the game
   --native-only      skip the browser build and the Emscripten SDK it needs
@@ -83,8 +84,16 @@ while [ $# -gt 0 ]; do
   shift
 done
 if [ ${#presses[@]} -eq 0 ]; then
-  presses=(--press 300:start)
-  for ((f = 600; f < frames; f += 300)); do presses+=(--press "$f:cross"); done
+  if [ "$ssx3_fast_boot" = 1 ]; then
+    # Drive the disposable card into Single Event and ride Snow Jam.
+    # Title-screen discovery alone misses most in-game vector programs.
+    presses=(--fast-boot --press 720:start)
+    for ((f = 855; f < 2600; f += 100)); do presses+=(--press "$f:cross"); done
+    presses+=(--press 2660:lup:4000)
+  else
+    presses=(--press 300:start)
+    for ((f = 600; f < frames; f += 300)); do presses+=(--press "$f:cross"); done
+  fi
 fi
 
 game="$ROOT/games/$name"
@@ -99,7 +108,11 @@ fi
 export EMSDK="${EMSDK:-$ROOT/tools/emsdk}"
 setup=()
 [ "$web" = 1 ] || setup=(--native-only)
-if { [ "$web" = 1 ] && [ ! -f "$EMSDK/emsdk_env.sh" ]; } || [ ! -x "$tools/eerecomp" ] || [ ! -x "$tools/vurecomp" ]; then "$here/setup.sh" "${setup[@]}"; fi
+if { [ "$web" = 1 ] && [ ! -f "$EMSDK/emsdk_env.sh" ]; } || [ ! -x "$tools/eerecomp" ] || [ ! -x "$tools/vurecomp" ]; then
+  "$here/setup.sh" "${setup[@]}"
+elif [ -f "$tools/build.ninja" ]; then
+  ninja -C "$tools" eerecomp vurecomp
+fi
 mkdir -p "$game/disc" "$game/vu1" "$game/shots" "$generated"
 
 echo "== [1/6] disc"
@@ -172,10 +185,8 @@ if windows=$(python3 -I "$here/windows.py" list "$elf") && [ -n "$windows" ]; th
 fi
 
 translate() {
-  local output="${1:-$generated}" translation_mode="${2:-tail-calls}"
-  local translation_flags=()
-  [ "$translation_mode" != no-tail-calls ] || translation_flags=(--no-tail-calls)
-  "$tools/eerecomp" "$elf" --entries "$game/entries.txt" "${modules[@]}" "${overlays[@]}" "${translation_flags[@]}" --out "$output" | tail -1
+  local output="$1"; shift
+  "$tools/eerecomp" "$elf" --entries "$game/entries.txt" "${modules[@]}" "${overlays[@]}" "$@" --out "$output" | tail -1
   if [ ${#optional_visuals[@]} -gt 0 ]; then
     python3 -I "$here/optional_visuals.py" "$output" "${optional_visuals[@]}"
   fi
@@ -186,31 +197,48 @@ translate() {
 
 echo "== [3/6] machine code to C++"
 touch "$game/entries.txt"
-translate
+explorer="$native"
+explore_source="$generated"
+explore_flags=()
+profile="$game/block-profile.txt"
+if [ "$explore" = 1 ] && [ "$ssx3_fast_boot" = 1 ] && [ "$web" = 1 ] && [ "$ps2_web_mode" = asyncify ]; then
+  # Keep instrumentation out of both players. Reuse the exploration build
+  # across runs without invalidating the optimized native object files.
+  explorer="$ROOT/build/explore-$name"
+  explore_source="$explorer/generated"
+  explore_flags=(--record-blocks)
+fi
+translate "$explore_source" "${explore_flags[@]}"
 
 build_native() {
-  if [ ! -f "$native/build.ninja" ]; then
+  local build="$1" source_dir="$2"
+  if [ ! -f "$build/build.ninja" ]; then
     # shellcheck source=scripts/cxx.sh
     . "$here/cxx.sh"
-    cmake -S "$ROOT" -B "$native" -G Ninja -DCMAKE_BUILD_TYPE=Release "${cxx_flags[@]}" -DPS2_GENERATED="$generated" > /dev/null
+    if [ "$build" != "$native" ]; then cxx_flags+=("-DCMAKE_CXX_FLAGS_RELEASE=-O1 -DNDEBUG"); fi
+    cmake -S "$ROOT" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release "${cxx_flags[@]}" -DPS2_GENERATED="$source_dir" > /dev/null
   fi
-  ninja -C "$native" ps2run > "$native/ninja.log" 2>&1 || {
-    tail -30 "$native/ninja.log"; exit 1
+  ninja -C "$build" ps2run > "$build/ninja.log" 2>&1 || {
+    tail -30 "$build/ninja.log"; exit 1
   }
 }
 
 echo "== [4/6] exploring"
 if [ "$explore" = 1 ]; then
   for ((round = 1; round <= rounds; round++)); do
-    build_native
-    rm -f "$game/misses.txt" "$game/explore.ps2" "$game/explore_ram.bin"
-    PS2_DUMP="$game/explore_ram.bin" PS2_GPU_LOW_POWER=1 PS2_VU_RECORD="$game/vu1" "$native/ps2run" "$elf" --disc "$iso" --misses "$game/misses.txt" --memcard "$game/explore.ps2" \
+    build_native "$explorer" "$explore_source"
+    rm -f "$game/misses.txt" "$game/explore.ps2" "$game/explore_ram.bin" "$profile.tmp"
+    PS2_DUMP="$game/explore_ram.bin" PS2_GPU_LOW_POWER=1 PS2_VU_RECORD="$game/vu1" PS2_VU0_RECORD="$game/vu0" PS2_BLOCK_PROFILE="$profile.tmp" \
+      "$explorer/ps2run" "$elf" --disc "$iso" --misses "$game/misses.txt" --memcard "$game/explore.ps2" \
       --frames "$frames" "${presses[@]}" --frames-dir "$game/shots" --frame-every 300 > "$game/explore.log" 2>&1 || true
     captured=0
     if [ ${#overlays[@]} -gt 0 ] && [ -f "$game/explore_ram.bin" ]; then
       captured=$(python3 -I "$here/windows.py" capture "$elf" "$game/explore_ram.bin" "$game/overlays" "$game/misses.txt" | grep -c '^captured' || true)
     fi
     reason=$(sed -n 's/^\[ee\] halted: //p' "$game/explore.log" | head -1)
+    if [ "$reason" = "frame limit reached" ] && [ -s "$profile.tmp" ]; then
+      mv "$profile.tmp" "$profile"
+    fi
     added=$(python3 -I - "$game/entries.txt" "$game/misses.txt" << 'EOF'
 import os, sys
 entries, misses = sys.argv[1], sys.argv[2]
@@ -228,7 +256,7 @@ EOF
     )
     echo "round $round: ${reason:-ran to the end}, $added new entry points, $captured new window images"
     [ "$added" -gt 0 ] || [ "$captured" -gt 0 ] || break
-    translate
+    translate "$explore_source" "${explore_flags[@]}"
   done
   echo "frames of the last run are in games/$name/shots, its log in games/$name/explore.log"
 else
@@ -236,25 +264,37 @@ else
 fi
 
 echo "== [5/6] vector unit programs"
-vu0_args=()
+if [ "$explore_source" != "$generated" ]; then translate "$generated"; fi
+vu_args=()
 if compgen -G "$game/vu0/*.bin" > /dev/null; then
-  vu0_args=(--vu0-straightline "$game/vu0")
+  vu_args=(--vu0-straightline "$game/vu0")
 fi
-if compgen -G "$game/vu1/*.bin" > /dev/null; then
-  "$tools/vurecomp" "$game/vu1" "$generated" "${vu0_args[@]}" | tail -1
+if [ "$ssx3_fast_boot" = 1 ] && [ -s "$profile" ]; then
+  vu_args+=(--vu1-uploads "$elf")
+fi
+if [ "${#vu_args[@]}" -gt 0 ] || compgen -G "$game/vu1/*.bin" > /dev/null; then
+  "$tools/vurecomp" "$game/vu1" "$generated" "${vu_args[@]}" | tail -1
 else
   echo "none recorded, the native runner interprets them and the page compiles them on the fly"
 fi
 
 echo "== [6/6] builds"
-build_native
+build_native "$native" "$generated"
 if [ "$web" = 1 ]; then
   if [ "$ps2_web_mode" = asyncify ]; then
     # Asyncify needs its own translation without musttail dispatch. Keep the
     # native translation intact, including discoveries from exploration.
-    translate "$ps2_web_generated" no-tail-calls
-    if compgen -G "$game/vu1/*.bin" > /dev/null; then
-      "$tools/vurecomp" "$game/vu1" "$ps2_web_generated" "${vu0_args[@]}" | tail -1
+    web_flags=(--no-tail-calls)
+    if [ "$ssx3_fast_boot" = 1 ] && [ -s "$profile" ]; then web_flags+=(--hot-blocks "$profile"); fi
+    translate "$ps2_web_generated" "${web_flags[@]}"
+    iop_loops="$ps2_web_generated/iop_loops.inc"
+    if [ "$ssx3_fast_boot" = 1 ] && [ -s "$profile" ]; then
+      python3 -I "$here/iop_loops.py" "$game/explore_ram.bin" "$iop_loops"
+    else
+      rm -f "$iop_loops"
+    fi
+    if [ "${#vu_args[@]}" -gt 0 ] || compgen -G "$game/vu1/*.bin" > /dev/null; then
+      "$tools/vurecomp" "$game/vu1" "$ps2_web_generated" "${vu_args[@]}" | tail -1
     fi
   fi
   "$here/build_web.sh" "$name" "$EMSDK"

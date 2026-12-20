@@ -11,6 +11,7 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 #include <vector>
 
 namespace recomp {
@@ -95,8 +96,8 @@ class Generator {
         for (std::uint32_t u = 0; u < layout_.count(); ++u)
             if (has_code_[u]) {
                 write_unit(u);
-                rows.push_back({layout_.base_of(u), layout_.span(u), unit_name(u), table_name(u),
-                                static_cast<std::uint16_t>(ids_[u].size())});
+                rows.push_back(
+                    {layout_.base_of(u), layout_.span(u), unit_name(u), table_name(u), static_cast<std::uint16_t>(ids_[u].size())});
             }
         return rows;
     }
@@ -249,6 +250,7 @@ class Generator {
         out_ << "    default: bad_entry(c, " << pc(base_) << "); return;\n    }\n";
 
         pending_ = 0;
+        inline_memory_ = false;
         bool falls = false, skip = false;
         for (std::uint32_t a = base_; a < end; a += 4) {
             if (!p_.is_code(a)) {
@@ -265,6 +267,8 @@ class Generator {
             if (labelled) {
                 flush();
                 out_ << label(a) << ":\n";
+                if (options_.record_blocks && prefix_.empty()) line(std::format("++block_counts[{}];", (a - p_.base) / 4));
+                inline_memory_ = prefix_.empty() && options_.hot_blocks.contains(a);
             }
             if (options_.probes.count(a)) line(std::format("probe(c, {});", pc(a)));
             const Insn i = at(a);
@@ -485,6 +489,7 @@ class Generator {
     void simple(const Insn &i) {
         const std::uint32_t rs = i.rs(), rt = i.rt(), rd = i.rd(), sa = i.sa();
         const std::uint32_t fsf = (i.word >> 21) & 3u, ftf = (i.word >> 23) & 3u;
+        const std::string_view mem = inline_memory_ ? "inline_mem::" : "";
         switch (i.op) {
         case Sll:
             if (i.word) set_w(rd, std::format("{} << {}", w(rt), sa));
@@ -616,66 +621,66 @@ class Generator {
         case Swr: line(std::format("swr({}, {});", reg(rt), address(i))); break;
         case Lq:
             if (rt)
-                line(std::format("ld128({} & ~15u, {});", address(i), reg(rt)));
+                line(std::format("{}ld128({} & ~15u, {});", mem, address(i), reg(rt)));
             else
-                line(std::format("{{ Reg128 scratch; ld128({} & ~15u, scratch); }}", address(i)));
+                line(std::format("{{ Reg128 scratch; {}ld128({} & ~15u, scratch); }}", mem, address(i)));
             break;
-        case Sq: line(std::format("st128({} & ~15u, {});", address(i), reg(rt))); break;
+        case Sq: line(std::format("{}st128({} & ~15u, {});", mem, address(i), reg(rt))); break;
         case Lb:
             if (rt)
-                line(std::format("c.r[{}].sd[0] = static_cast<std::int8_t>(ld8({}));", rt, address(i)));
+                line(std::format("c.r[{}].sd[0] = static_cast<std::int8_t>({}ld8({}));", rt, mem, address(i)));
             else
-                line(std::format("(void)ld8({});", address(i)));
+                line(std::format("(void){}ld8({});", mem, address(i)));
             break;
         case Lbu:
             if (rt)
-                line(std::format("c.r[{}].d[0] = ld8({});", rt, address(i)));
+                line(std::format("c.r[{}].d[0] = {}ld8({});", rt, mem, address(i)));
             else
-                line(std::format("(void)ld8({});", address(i)));
+                line(std::format("(void){}ld8({});", mem, address(i)));
             break;
         case Lh:
             if (rt)
-                line(std::format("c.r[{}].sd[0] = static_cast<std::int16_t>(ld16({}));", rt, address(i)));
+                line(std::format("c.r[{}].sd[0] = static_cast<std::int16_t>({}ld16({}));", rt, mem, address(i)));
             else
-                line(std::format("(void)ld16({});", address(i)));
+                line(std::format("(void){}ld16({});", mem, address(i)));
             break;
         case Lhu:
             if (rt)
-                line(std::format("c.r[{}].d[0] = ld16({});", rt, address(i)));
+                line(std::format("c.r[{}].d[0] = {}ld16({});", rt, mem, address(i)));
             else
-                line(std::format("(void)ld16({});", address(i)));
+                line(std::format("(void){}ld16({});", mem, address(i)));
             break;
         case Lw:
             if (rt)
-                line(std::format("set32(c.r[{}], ld32({}));", rt, address(i)));
+                line(std::format("set32(c.r[{}], {}ld32({}));", rt, mem, address(i)));
             else
-                line(std::format("(void)ld32({});", address(i)));
+                line(std::format("(void){}ld32({});", mem, address(i)));
             break;
         case Lwu:
             if (rt)
-                line(std::format("c.r[{}].d[0] = ld32({});", rt, address(i)));
+                line(std::format("c.r[{}].d[0] = {}ld32({});", rt, mem, address(i)));
             else
-                line(std::format("(void)ld32({});", address(i)));
+                line(std::format("(void){}ld32({});", mem, address(i)));
             break;
         case Ld:
             if (rt)
-                line(std::format("c.r[{}].d[0] = ld64({});", rt, address(i)));
+                line(std::format("c.r[{}].d[0] = {}ld64({});", rt, mem, address(i)));
             else
-                line(std::format("(void)ld64({});", address(i)));
+                line(std::format("(void){}ld64({});", mem, address(i)));
             break;
-        case Sb: line(std::format("st8({}, static_cast<std::uint8_t>({}));", address(i), w(rt))); break;
-        case Sh: line(std::format("st16({}, static_cast<std::uint16_t>({}));", address(i), w(rt))); break;
-        case Sw: line(std::format("st32({}, {});", address(i), w(rt))); break;
-        case Sd: line(std::format("st64({}, {});", address(i), d(rt))); break;
-        case Lwc1: line(std::format("{} = ld32({});", f(i.ft()), address(i))); break;
-        case Swc1: line(std::format("st32({}, {});", address(i), f(i.ft()))); break;
+        case Sb: line(std::format("{}st8({}, static_cast<std::uint8_t>({}));", mem, address(i), w(rt))); break;
+        case Sh: line(std::format("{}st16({}, static_cast<std::uint16_t>({}));", mem, address(i), w(rt))); break;
+        case Sw: line(std::format("{}st32({}, {});", mem, address(i), w(rt))); break;
+        case Sd: line(std::format("{}st64({}, {});", mem, address(i), d(rt))); break;
+        case Lwc1: line(std::format("{} = {}ld32({});", f(i.ft()), mem, address(i))); break;
+        case Swc1: line(std::format("{}st32({}, {});", mem, address(i), f(i.ft()))); break;
         case Lqc2:
             if (i.ft())
-                line(std::format("ld128({} & ~15u, {});", address(i), vf(i.ft())));
+                line(std::format("{}ld128({} & ~15u, {});", mem, address(i), vf(i.ft())));
             else
-                line(std::format("{{ Reg128 scratch; ld128({} & ~15u, scratch); }}", address(i)));
+                line(std::format("{{ Reg128 scratch; {}ld128({} & ~15u, scratch); }}", mem, address(i)));
             break;
-        case Sqc2: line(std::format("st128({} & ~15u, {});", address(i), vf(i.ft()))); break;
+        case Sqc2: line(std::format("{}st128({} & ~15u, {});", mem, address(i), vf(i.ft()))); break;
 
         case Plzcw:
             if (rd) line(std::format("mmi::plzcw({}, {});", reg(rd), reg(rs)));
@@ -989,6 +994,7 @@ class Generator {
     std::set<std::uint32_t> labels_;
     std::string *capture_{};
     std::uint32_t pending_{};
+    bool inline_memory_{};
     std::ostringstream out_;
 };
 
@@ -998,10 +1004,19 @@ void generate(const std::vector<Translation> &translations, const CodegenOptions
     fs::create_directories(options.output);
     std::ostringstream header, table, modules;
     header << "#pragma once\n\n#include \"ps2/generated.hpp\"\n\nnamespace gen {\n";
+    if (options.record_blocks) {
+        table << "#include \"ps2/block_profile.hpp\"\n";
+        header << "extern std::uint64_t block_counts[];\n";
+    }
     table << "#include \"units.hpp\"\n\nnamespace gen {\n\n";
     std::size_t written = 0, main_units = 0, module_count = 0;
     std::vector<std::string> unit_names;
     for (const Translation &t : translations) {
+        if (options.record_blocks && t.prefix.empty()) {
+            table << std::format("std::uint64_t block_counts[{}]{{}};\n"
+                                 "static ps2::BlockProfile block_profile{{{}, block_counts}};\n",
+                                 t.program->code.size(), hex(t.program->base));
+        }
         const std::vector<UnitRow> rows = Generator(t, options).run();
         written += rows.size();
         for (const UnitRow &r : rows) {
@@ -1027,15 +1042,18 @@ void generate(const std::vector<Translation> &translations, const CodegenOptions
     }
     header << "}\n";
     if (module_count) table << "const ps2::ModuleInfo kModules[] = {\n" << modules.str() << "};\n\n";
-    table << "void warm_code() {\n    ps2::Cpu cpu{};\n"
-             "    for (const auto &unit : kUnits) unit.function(cpu, ps2::kWarmupEntry, 0);\n";
+    table << "void warm_code(unsigned count) {\n    ps2::Cpu cpu{};\n"
+             "    const auto prepare = [&](ps2::UnitFn fn) {\n"
+             "        for (unsigned i = 0; i < count; ++i) fn(cpu, ps2::kWarmupEntry, 0);\n"
+             "    };\n"
+             "    for (const auto &unit : kUnits) prepare(unit.function);\n";
     if (module_count)
         table << "    for (const auto &module : kModules)\n"
                  "        for (std::uint32_t i = 0; i < module.count; ++i)\n"
-                 "            module.units[i].function(cpu, ps2::kWarmupEntry, 0);\n";
+                 "            prepare(module.units[i].function);\n";
     table << "}\n\n}\n\nvoid register_generated_code() { ps2::register_units(gen::kUnits, " << main_units << "u);";
     if (module_count) table << " ps2::register_modules(gen::kModules, " << module_count << "u);";
-    table << " ps2::register_code_warmup(gen::warm_code); }\n";
+    table << " ps2::register_batched_warmup(gen::warm_code); }\n";
     write_if_changed(fs::path(options.output) / "units.hpp", header.str());
     write_if_changed(fs::path(options.output) / "table.cpp", table.str());
     // Units of an earlier translation that this one no longer has (a module

@@ -7,6 +7,48 @@ const kind = process.env.SSX3_TEST_BROWSER || 'firefox';
 assert(['chrome', 'firefox'].includes(kind));
 const base = new URL(process.env.SSX3_TEST_URL || 'http://127.0.0.1:8722/gpu_copy_readback.html');
 const output = process.env.SSX3_TEST_OUTPUT || 'build/gpu-copy-readback';
+// Keep each controlled corruption next to the exact check that must catch it.
+const colorSelect = 'return select(value, a, (a == b) & (a == c));';
+const setupLoad = 'let s = load_setup(setups + (packed & 65535u) * SETUP_WORDS);';
+const faults = {
+  'negative-constant': {
+    fixed: colorSelect,
+    broken: 'return value;',
+    expected: 'GS fade and modulation pixels',
+  },
+  'negative-varying': {
+    fixed: colorSelect,
+    broken: 'return a;',
+    expected: 'Varying red and constant green/blue remain exact',
+  },
+  'negative-setup': {
+    fixed: setupLoad,
+    broken: setupLoad + ' if (s.fbmsk == 0x00ff00ffu) { continue; }',
+    expected: 'Disjoint triangle setups and untouched pixels remain exact',
+  },
+  'negative-coverage': {
+    fixed: 'return select(w > 0.0, w >= 0.0, inclusive != 0u);',
+    broken: 'return w > 0.0;',
+    expected: 'Exact triangle coverage and untouched pixels',
+  },
+  'negative-dense': {
+    fixed: 'var check = hits;',
+    broken: 'hits &= 0x7fffffffu; var check = hits;',
+    expected: 'Ordered dense triangle coverage',
+  },
+  'negative-decode': {
+    fixed: 'decoded[data[rec + 1u] + local_i] = convert(s, load_at(addr(s.tf, x, y), 0u));',
+    broken: 'decoded[data[rec + 1u] + local_i] = 0u;',
+    expected: 'Decoded texture pixels remain exact',
+  },
+  'negative-decoded-raster': {
+    fixed: 'if (DECODED_ONLY || s.dec != 0xFFFFFFFFu) {',
+    broken: 'if (DECODED_ONLY) { return 0u; } if (s.dec != 0xFFFFFFFFu) {',
+    expected: 'Decoded texture pixels remain exact',
+  },
+  'negative-decode-capacity': { expected: 'Decoded capacity and fallback pixels remain exact' },
+};
+
 // Compare the hot raster address calculation with the transfer path for
 // every GS format, including page crossings, sub-word shifts and VRAM wrap.
 async function checkFormats(page) {
@@ -93,17 +135,12 @@ let browser;
       'normal',
       'compute-loss',
       'delayed-loss',
+      'texture-loss',
       'hw-loss',
       'staged',
       'scale2',
       'scale3',
-      'negative-constant',
-      'negative-varying',
-      'negative-setup',
-      'negative-coverage',
-      'negative-decode',
-      'negative-decoded-raster',
-      'negative-decode-capacity',
+      ...Object.keys(faults),
       'read-failure',
     ];
   if (process.env.SSX3_GPU_TEST_PROFILE === '1') modes.push('profile');
@@ -111,16 +148,18 @@ let browser;
     const page = await browser.newPage(),
       errors = [];
     page.on('pageerror', (error) => errors.push(error.message));
-    await page.evaluateOnNewDocument((fault) => {
+    const probe = { fault: mode, corruption: faults[mode] };
+    await page.evaluateOnNewDocument(({ fault, corruption }) => {
       // Firefox also installs init scripts in the initial, insecure blank tab.
       if (typeof GPUAdapter === 'undefined') return;
       window.qaTestDeviceLoss = fault === 'compute-loss' || fault === 'delayed-loss';
       window.qaTestHwDeviceLoss = fault === 'hw-loss';
+      window.qaTestTextureLoss = fault === 'texture-loss';
       if (window.qaTestHwDeviceLoss) {
         window.qaHwLoss = Object.fromEntries(
-          ['beforeLoss', 'recoveredDisplay', 'computeTransition'].map((phase) => [
+          ['beforeLoss', 'recoveredDisplay', 'computeTransition', 'textureOverwrite'].map((phase) => [
             phase,
-            { hw_vs: 0, hw_display: 0, rt_to_vram: 0 },
+            { hw_vs: 0, hw_display: 0, rt_to_vram: 0, raster: 0, decode: 0 },
           ])
         );
         for (const [method, shaderStage, encoder] of [
@@ -132,15 +171,14 @@ let browser;
           GPUDevice.prototype[method] = function (descriptor) {
             const pipeline = createPipeline.call(this, descriptor);
             const entry = descriptor[shaderStage].entryPoint;
-            if (entry === 'hw_vs' || entry === 'hw_display' || entry === 'rt_to_vram')
-              pipelines.set(pipeline, entry);
+            if (Object.hasOwn(window.qaHwLoss.beforeLoss, entry)) pipelines.set(pipeline, entry);
             return pipeline;
           };
           const setPipeline = encoder.setPipeline;
           encoder.setPipeline = function (pipeline) {
             const phase = window.qaHwLossPhase;
             const entry = pipelines.get(pipeline);
-            if (phase && entry) ++qaHwLoss[phase][entry];
+            if (phase && entry) ++window.qaHwLoss[phase][entry];
             return setPipeline.call(this, pipeline);
           };
         }
@@ -200,40 +238,19 @@ let browser;
         const fullCheckpoint = 4194304 + 2048;
         if (
           fault === 'delayed-loss' &&
-          !qaCheckpointReadFailures &&
+          !window.qaCheckpointReadFailures &&
           buffers.get(this)?.maxRead === fullCheckpoint &&
           args[1] < fullCheckpoint
         ) {
-          ++qaCheckpointReadFailures;
+          ++window.qaCheckpointReadFailures;
           throw new Error('Controlled partial checkpoint read failure');
         }
         return getRange.apply(this, args);
       };
-      if (fault?.startsWith('negative-') && fault !== 'negative-decode-capacity') {
+      if (corruption?.fixed) {
+        const { fixed, broken } = corruption;
         const createShaderModule = GPUDevice.prototype.createShaderModule;
         GPUDevice.prototype.createShaderModule = function (descriptor) {
-          const fixed =
-            fault === 'negative-decoded-raster'
-              ? 'if (DECODED_ONLY || s.dec != 0xFFFFFFFFu) {'
-              : fault === 'negative-coverage'
-                ? 'return select(w > 0.0, w >= 0.0, inclusive != 0u);'
-                : fault === 'negative-setup'
-                  ? 'let s = load_setup(setups + (packed & 65535u) * SETUP_WORDS);'
-                  : fault === 'negative-decode'
-                    ? 'decoded[data[rec + 1u] + local_i] = convert(s, load_at(addr(s.tf, x, y), 0u));'
-                    : 'return select(value, a, (a == b) & (a == c));';
-          const broken =
-            fault === 'negative-decoded-raster'
-              ? 'if (DECODED_ONLY) { return 0u; } if (s.dec != 0xFFFFFFFFu) {'
-              : fault === 'negative-coverage'
-                ? 'return w > 0.0;'
-                : fault === 'negative-setup'
-                  ? 'let s = load_setup(setups + (packed & 65535u) * SETUP_WORDS); if (s.fbmsk == 0x00ff00ffu) { continue; }'
-                  : fault === 'negative-decode'
-                    ? 'decoded[data[rec + 1u] + local_i] = 0u;'
-                    : fault === 'negative-varying'
-                      ? 'return a;'
-                      : 'return value;';
           if (descriptor.code.includes(fixed)) {
             descriptor = { ...descriptor, code: descriptor.code.replace(fixed, broken) };
             ++qaConstantFaults;
@@ -270,7 +287,7 @@ let browser;
           return original.apply(this, arguments);
         };
       }
-    }, mode);
+    }, probe);
     const url = new URL(base);
     const scale = mode === 'scale3' ? 3 : mode === 'scale2' ? 2 : 1;
     url.search =
@@ -286,7 +303,7 @@ let browser;
       hwLoss: window.qaHwLoss,
       constantFaults: qaConstantFaults,
       expectedReadFailures: qaExpectedReadFailures,
-      checkpointReadFailures: qaCheckpointReadFailures,
+      checkpointReadFailures: window.qaCheckpointReadFailures,
       validation: await qaDevice.popErrorScope(),
       uploads: Module.uploadBuffers?.stats,
       buffers: qaBuffers,
@@ -299,25 +316,11 @@ let browser;
     results.push(result);
     fs.writeFileSync(path.join(output, 'results.json'), JSON.stringify(results, null, 2));
     assert.equal(result.validation, null);
-    if (mode.startsWith('negative-')) {
+    if (faults[mode]) {
       assert.equal(result.constantFaults, 1, 'Inject the selected fault into the real shader');
       assert.equal(result.native, null);
       assert(
-        result.errors.some((text) =>
-          text.includes(
-            mode === 'negative-coverage'
-              ? 'PROBE_FAIL: Exact triangle coverage and untouched pixels'
-              : mode === 'negative-setup'
-                ? 'PROBE_FAIL: Disjoint triangle setups and untouched pixels remain exact'
-                : mode === 'negative-varying'
-                  ? 'PROBE_FAIL: Varying red and constant green/blue remain exact'
-                  : mode === 'negative-decode' || mode === 'negative-decoded-raster'
-                    ? 'PROBE_FAIL: Decoded texture pixels remain exact'
-                    : mode === 'negative-decode-capacity'
-                      ? 'PROBE_FAIL: Decoded capacity and fallback pixels remain exact'
-                      : 'PROBE_FAIL: GS fade and modulation pixels'
-          )
-        ),
+        result.errors.some((text) => text.includes('PROBE_FAIL: ' + faults[mode].expected)),
         'Detect wrong color pixels with valid GPU operations'
       );
       await page.evaluate(() => {
@@ -332,10 +335,12 @@ let browser;
     assert.deepEqual(result.errors, []);
     assert.deepEqual(errors, []);
     assert.equal(result.native?.passed, true);
-    const recovery = mode === 'compute-loss' || mode === 'delayed-loss' || mode === 'hw-loss';
+    const recovery = ['compute-loss', 'delayed-loss', 'texture-loss', 'hw-loss'].includes(mode);
     assert.equal(result.devices, recovery ? 2 : 1);
     if (mode === 'hw-loss') {
-      const { beforeLoss, recoveredDisplay, computeTransition } = result.hwLoss;
+      const { beforeLoss, recoveredDisplay, computeTransition, textureOverwrite } = result.hwLoss;
+      assert.equal(textureOverwrite.decode, 3, 'Decode each old texture before the next upload');
+      assert.equal(textureOverwrite.raster, 1, 'All four texture versions share one raster pass');
       assert(beforeLoss.hw_vs > 0, 'Draw into hardware render targets before losing the device');
       assert(beforeLoss.hw_display > 0, 'Read directly from the dirty hardware color target before loss');
       assert.equal(beforeLoss.rt_to_vram, 0, 'Leave the hardware targets dirty at device loss');
@@ -379,7 +384,10 @@ let browser;
     );
     if (mode === 'staged') assert(result.uploads.staged > 0, 'Exercise actual mapped staging');
     if (mode === 'profile')
-      assert(result.profileBytes > 0, 'Profiling test requires GPU timestamp-query support');
+      assert(
+        result.profileBytes > 0,
+        'Profiling requires a PS2_DEVELOPER_TOOLS=ON build and GPU timestamp-query support'
+      );
     if (mode === 'normal') await checkFormats(page);
     console.log(
       'PASS',

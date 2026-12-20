@@ -1,4 +1,5 @@
 #include "vu0_loop.hpp"
+#include "vu1_programs.hpp"
 #include "ps2/vu_ops.hpp"
 #include "ps2/warmup.hpp"
 
@@ -10,11 +11,95 @@ void register_generated_vu();
 
 namespace {
 ps2::vu::ProgramFn program = nullptr;
-unsigned preparations = 0, resumed = 0;
+ps2::vu::ProgramFn products = nullptr;
+ps2::vu::ProgramFn delayed_flags = nullptr;
+unsigned preparations = 0, resumed = 0, exhausted = 0;
+unsigned batch_calls = 0, batch_passes = 0;
 void observe() { ++preparations; }
+void observe_batch(unsigned count) {
+    ++batch_calls;
+    batch_passes += count;
+}
 void expect(bool value, const char *message) {
     if (!value) throw std::runtime_error(message);
 }
+void check_products() {
+    using namespace ps2::vuops;
+    std::array<std::uint8_t, 16384> mem{};
+    std::memset(mem.data() + 16, 0x5A, 16);
+    constexpr unsigned edges[] = {0,          0x80000000, 1,          0x007FFFFF, 0x00800000, 0x0BFFFFFF, 0x0C000000,
+                                  0x3F800000, 0xBF800000, 0x7F7FFFFF, 0xFF7FFFFF, 0x7F800000, 0xFFC00000};
+    std::uint32_t seed = 317;
+    for (unsigned n = 0; n < 4096; ++n) {
+        ps2::Vu0Regs r{};
+        for (int i = 6; i <= 10; ++i) {
+            for (auto &word : r.vf[i].w) {
+                seed = seed * 1664525u + 1013904223u;
+                word = n % 3 == 0 ? edges[(seed >> 16) % std::size(edges)] : n % 3 == 1 ? (seed & 0x83FFFFFFu) | 0x3C000000u : seed;
+            }
+        }
+        r.vf[11].w[3] = 0xFEEDABCDu;
+        const auto before = r;
+        products(r, mem.data());
+        expect(r.tpc == 48 && r.vf[6].w[0] == 0x5A5A5A5Au, "Product chain skipped its paired register load or end delay");
+        const auto &b = before.vf[10].w;
+        for (int i = 0; i < 4; ++i) {
+            auto sum = mul(before.vf[6].w[i], b[0]);
+            for (int j = 1; j < 3; ++j) sum = madd(sum, before.vf[6 + j].w[i], b[j]);
+            expect(r.acc.w[i] == sum, "Product chain changed the previous accumulator");
+            expect(r.vf[11].w[i] == (i == 3 ? 0xFEEDABCDu : madd(sum, before.vf[9].w[i], b[3])),
+                   "Product chain changed a rounded, clamped or masked result");
+        }
+    }
+}
+void check_routine() {
+    const auto image = vu0_routine_image();
+    const auto fn = ps2::vu::match_generated_vu0(image.data(), 256);
+    expect(fn != nullptr, "Verified local calls were rejected");
+    std::array<std::uint8_t, 4096> mem{};
+    for (unsigned first : {0u, 1u, 65535u}) {
+        ps2::Vu0Regs r{};
+        r.vf[0].w[3] = ps2::fp::kOne;
+        r.vf[1].w[0] = 0x40000000u; // 2
+        r.vf[2].w[0] = 0x40400000u; // 3
+        r.vi[3] = first;
+        fn(r, mem.data());
+        expect(r.tpc == 328 && r.vi[15] == 37 && r.vi[4] == 2 && r.vi[5] == 8, "Call, return or delay instruction was skipped");
+        expect(r.vi[6] == (first == 1 ? 6 : 3) && r.vi[3] == std::uint16_t(first + 1),
+               "Register condition did not follow the call delay slot");
+        expect(r.vf[7].w[0] == 0x43220000u, "Stale normalized value across local return");
+    }
+}
+void check_division() {
+    const auto image = vu0_div_image();
+    const auto fn = ps2::vu::match_generated_vu0(image.data(), 0);
+    expect(fn != nullptr, "Bounded division entry was rejected");
+    std::array<std::uint8_t, 4096> mem{};
+    for (unsigned first : {0u, 1u}) {
+        ps2::Vu0Regs r{};
+        r.vf[0].w[3] = ps2::fp::kOne;
+        r.vf[1].w[0] = 0x40800000u;
+        r.vf[2].w[0] = 0x40000000u;
+        r.vf[3].w[0] = 0x40400000u;
+        r.vi[1] = first;
+        fn(r, mem.data());
+        expect(r.tpc == 168 && r.vi[2] == (first ? 9 : 7) && r.q == 0x40000000u && r.vf[4].w[0] == 0x40C00000u,
+               "Division output or branch exit changed");
+    }
+}
+
+void check_limit() {
+    const auto image = vu0_limit_image();
+    const auto fn = ps2::vu::match_generated_vu0(image.data(), 256);
+    expect(fn != nullptr, "Missing loop fixture");
+    std::array<std::uint8_t, 4096> mem{};
+    ps2::Vu0Regs r{};
+    fn(r, mem.data());
+    constexpr auto inside = ps2::vu::kIssueLimit - 2;
+    expect(exhausted == 1 && r.vi[4] == std::uint16_t((inside + 2) / 3) && r.vi[5] == std::uint16_t(2 * (inside / 3)),
+           "Local loop ignored its budget or lost a VI update");
+}
+
 void check_loop() {
     auto code = vu0_fixture(true);
     for (auto start : {255u, 65535u}) {
@@ -56,10 +141,25 @@ void check_exit() {
 
 namespace ps2::vu {
 void register_programs(const Program *programs, std::uint32_t count) {
-    expect(count == 1, "Expected one generated VU fixture");
-    program = programs[0].function;
+    expect(count == 3, "Expected three generated VU fixtures");
+    const auto key = [](const auto &code) { return program_key(code.data(), reachable(code.data(), code.size() - 1, 0), 0); };
+    const auto matrix = key(vu1_products()), flags = key(vu1_delayed_flags());
+    for (unsigned i = 0; i < count; ++i) {
+        const auto &p = programs[i];
+        if (p.key == matrix)
+            products = p.function;
+        else if (p.key == flags)
+            delayed_flags = p.function;
+        else
+            program = p.function;
+    }
+    expect(products && delayed_flags && program, "Missing VU1 fixture entry");
 }
 void resume_vu0(std::uint32_t pc, unsigned executed) {
+    if (pc == 256 && executed == kIssueLimit) {
+        ++exhausted;
+        return;
+    }
     expect(pc == 272 && executed == 18, "Wrong resume address or instruction budget");
     ++resumed;
 }
@@ -73,14 +173,24 @@ int main() {
         ps2::register_code_warmup(nullptr);
         ps2::register_code_warmup(observe);
         ps2::register_code_warmup(observe);
+        ps2::register_batched_warmup(nullptr);
+        ps2::register_batched_warmup(observe_batch);
+        ps2::register_batched_warmup(observe_batch);
         ps2::warm_generated_code();
         expect(preparations == 1, "Duplicate preparation callback ran twice");
         ps2::warm_generated_code(0);
         expect(preparations == 1, "Zero preparation passes invoked a callback");
         ps2::warm_generated_code(3);
         expect(preparations == 4, "Repeated preparation did not preserve callback registration");
+        expect(batch_calls == 2 && batch_passes == 4, "Wrong number of batched preparations");
+        ps2::warm_generated_code(1027);
+        expect(preparations == 1031 && batch_passes == preparations && batch_calls == 5, "Partial warmup batch lost or duplicated a pass");
 
+        check_products();
         check_loop();
+        check_routine();
+        check_division();
+        check_limit();
         check_exit();
         const auto call = vu0_call_image();
         const auto leaf = ps2::vu::match_generated_vu0(call.data(), 256);
@@ -88,6 +198,14 @@ int main() {
         ps2::Vu0Regs state{};
         state.vf[0].w[3] = ps2::fp::kOne;
         std::array<std::uint8_t, 4096> data{};
+        for (unsigned taken : {0u, 1u}) {
+            ps2::Vu0Regs flags{};
+            flags.vf[0].w[3] = ps2::fp::kOne;
+            flags.vi[3] = 0xFFFFu;
+            flags.vi[4] = taken ? 0 : 1;
+            delayed_flags(flags, data.data());
+            expect(flags.vi[2] == (taken ? 8 : 0) && flags.tpc == (taken ? 88 : 40), "Lost a delayed flag read across a branch");
+        }
         leaf(state, data.data());
         expect(resumed == 1 && state.vi[1] == 42 && state.vi[15] == 34, "Leaf failed to commit registers before returning");
         ps2::Vu0Regs registers;

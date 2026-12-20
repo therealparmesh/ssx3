@@ -18,6 +18,9 @@ struct CodegenOptions {
     // Experimental trampoline mode supports Asyncify, which rejects Wasm tail calls.
     bool tail_calls = true;
     std::set<std::uint32_t> probes;
+    // Only the main executable has a fixed, unambiguous PC across runs.
+    bool record_blocks = false;
+    std::set<std::uint32_t> hot_blocks;
 };
 
 struct Translation {

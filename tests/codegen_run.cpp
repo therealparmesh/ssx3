@@ -113,6 +113,20 @@ int main() {
         cpu.r[31].w[0] = done;
         ps2::dispatch(cpu, 0, 0);
         expect(cpu.pc == done && cpu.r[2].w[0] == 17 && cpu.budget == budget - 2, "Entry after a moved boundary was lost");
+        for (auto start : {0x540u, 0x560u}) {
+            for (auto address : {0x1800u, 0x20001800u, 0x70000100u}) {
+                cpu = {};
+                cpu.pc = base + start;
+                cpu.budget = budget;
+                cpu.r[4].w[0] = 0x80000000u ^ address ^ start;
+                cpu.r[5].w[0] = address;
+                cpu.r[31].w[0] = done;
+                execute(cpu);
+                expect(cpu.budget == budget - 3, "Memory helper changed instruction accounting");
+                expect(ps2::ld32(address == 0x20001800u ? 0x1800u : address) == cpu.r[4].w[0], "Incorrect generated store");
+                expect(cpu.r[2].sd[0] == cpu.r[4].sw[0], "Incorrect generated delay-slot load or sign extension");
+            }
+        }
         // Exercise compact find_entry() edge cases and empty compact units (nullptr + entry_count == 0).
         const std::uint16_t dense_offsets[] = {0u, 5u, 1024u, 0xFFFFu};
         expect(ps2::find_entry(nullptr, 4u, 0u) == 0u, "find_entry(nullptr) should return 0");

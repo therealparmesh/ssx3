@@ -69,6 +69,7 @@ std::uint32_t g_index = 0;
 std::uint32_t g_stat = 0;
 std::deque<std::uint8_t> g_in, g_out;
 Pad g_pads[2];
+void (*g_sample_pad)(int) = nullptr;
 // which ports the host has a controller in; kept out of save states so loading one does not unplug a pad
 bool g_plugged[2] = {true, false};
 Feel g_feel[2];
@@ -79,6 +80,7 @@ void no_device() { g_stat |= 0xC000u | (0x10000u << (g_index & 15u)); }
 
 void controller(int port, std::size_t at, std::uint32_t out_size) {
     const auto &in = g_in;
+    if (g_sample_pad && static_cast<unsigned>(port) < 2) g_sample_pad(port);
     if (port > 1 || !g_pads[port].connected || in.empty() || in[0] != 0x01) {
         no_device();
         return;
@@ -470,6 +472,8 @@ void arm_dma(int channel, std::uint32_t madr, std::uint32_t block_words, std::ui
     d.block_words = block_words;
     d.blocks = blocks;
 }
+
+void set_sampler(void (*sample)(int)) { g_sample_pad = sample; }
 
 void set_buttons(int pad, std::uint16_t pressed_mask) {
     if (pad >= 0 && pad < 2) g_pads[pad].buttons = pressed_mask;

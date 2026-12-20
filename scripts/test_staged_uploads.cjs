@@ -19,7 +19,7 @@ const deferred = () => {
   });
   return { promise, resolve, reject };
 };
-function setup() {
+function setup(bufferedSurface = false) {
   const lost = deferred(),
     buffers = [],
     maps = [];
@@ -85,7 +85,7 @@ function setup() {
       return record;
     },
   };
-  const pool = factory(device),
+  const pool = factory(device, bufferedSurface),
     copies = [],
     encoder = {
       copyBufferToBuffer(source, start, destination, offset, length) {
@@ -116,6 +116,21 @@ function setup() {
   const t = setup(),
     expectedData = t.heap.slice(8, 40),
     expectedParams = t.heap.slice(72, 88);
+  const direct = setup(true);
+  const cutoff = 256 * 1024;
+  const sourceHeap = new Uint8Array(cutoff);
+  const stageBytes = (bytes) => direct.pool.stage(direct.encoder, null, null, sourceHeap, 0, bytes, 0, 0);
+  assert.equal(stageBytes(cutoff - 4), 0);
+  assert.equal(
+    direct.buffers.length,
+    0,
+    'Small surface batches use writeBuffer without allocating a pool buffer'
+  );
+  assert(stageBytes(cutoff) > 0);
+  assert.equal(direct.pool.stats.bytes, cutoff);
+  assert.equal(direct.pool.stats.allocatedBytes, cutoff);
+  direct.pool.dispose();
+
   const token = t.stage();
   assert(token);
   assert.equal(t.maps.length, 0, 'Encoding cannot start a mapping');
@@ -257,9 +272,9 @@ function setup() {
     ['asyncify', 'Mozilla Firefox/158.0 Android', true],
     ['jspi', 'Mozilla Firefox/158.0', false],
     ['jspi', 'Mozilla Chrome/156.0', false],
-    ['asyncify', 'Mozilla Chrome/156.0', false],
-    ['asyncify', 'Mozilla Version/26.0 Mobile Safari/604.1', false],
-    ['asyncify', 'Mozilla FxiOS/158.0 Mobile Safari/604.1', false],
+    ['asyncify', 'Mozilla Chrome/156.0', true],
+    ['asyncify', 'Mozilla Version/26.0 Mobile Safari/604.1', true],
+    ['asyncify', 'Mozilla FxiOS/158.0 Mobile Safari/604.1', true],
   ])
     assert.equal(
       vm.runInNewContext('(' + selector.replaceAll('@PS2_WEB_ASYNC@', mode) + ')', {

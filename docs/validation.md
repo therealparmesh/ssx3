@@ -58,7 +58,9 @@ done
 ```
 
 With the pinned SDK installed, run `python3 scripts/test_vu_jit_web.py` to check the WebAssembly
-vector compiler and worker. Supply `--emxx /path/to/em++` for an external SDK.
+vector compiler on the main thread and a worker. The fixture checks delayed flags across a branch
+and compares division, square root and reciprocal square root with the recorded-program
+implementation. Supply `--emxx /path/to/em++` for an external SDK.
 
 ## Browser setup
 
@@ -118,18 +120,25 @@ for browser in firefox chrome; do
 done
 ```
 
-The 15 modes exercise ordered frames, staged uploads, scaling, device loss and read failures. The
-texture checks cover both fully decoded batches and batches that still need direct reads. One case
-samples beyond the decoded region between two draws that share a texture key. A negative control
-corrupts only the specialized raster shader to verify that the test exercises it. The alpha fixture
-checks all eight comparisons against values below, equal to and above the reference. For each of the
-four failure actions, later draws probe depth and destination alpha alongside RGB. The normal run
-compares raster and transfer addresses, shifts and masks across all 64 format codes and all 64
-buffer widths. It reads the shader from the checkout, so rebuild the fixture after edits. The
-ordering test also takes one completed image between display requests, checks its field mode and
-rejects a second take. Negative controls must detect incorrect shader behavior. Use
-`SSX3_GPU_TEST_PROFILE=1` to exercise the optional timestamp-query path. Allocation counts describe
-API objects and cannot establish resident GPU memory.
+The 17 modes exercise ordered frames, staged uploads, scaling, device loss and read failures. The
+dense geometry checks cover shared triangle edges and partial workgroups. The texture checks cover
+both fully decoded batches and batches that still need direct reads. One case loses the device with
+a decoded texture in a pending batch, then replaces the texture at the same address. It checks that
+both versions still produce the expected pixels. Another case samples beyond the decoded region
+between two draws that share a texture key. A negative control corrupts only the specialized raster
+shader to verify that the test exercises it. The alpha fixture checks all eight comparisons against
+values below, equal to and above the reference. For each of the four failure actions, later draws
+probe depth and destination alpha alongside RGB. The normal run compares raster and transfer
+addresses, shifts and masks across all 64 format codes and all 64 buffer widths. It reads the shader
+from the checkout, so rebuild the fixture after edits. The ordering test also takes one completed
+image between display requests, checks its field mode and rejects a second take. Negative controls
+must detect incorrect shader behavior. Allocation counts describe API objects and cannot establish
+resident GPU memory.
+
+For the optional timestamp test, configure a separate fixture with `-DPS2_DEVELOPER_TOOLS=ON` and
+serve that build. Set `SSX3_GPU_TEST_PROFILE=1` in the browser test environment. The test requires
+an adapter with timestamp queries and checks the contents of a diagnostics file that production
+builds omit.
 
 Hardware device-loss coverage checks the draw and direct display before and after recovery, then
 verifies that switching to compute exports the hardware targets to VRAM.
@@ -151,9 +160,9 @@ node scripts/test_browser_layout.cjs
 
 The [controller suite](../tests/browser_gamepad/README.md) checks both ports, disconnection, haptics
 failure and resume ordering. The Chromium layout test drives 80 touch presses, checks rotation and
-cancellation, and verifies control spacing from 320 × 568 to 768 × 1024. The 390 × 658 viewport
-checks CSS-pixel rendering at a device pixel ratio of three. Physical phone stability remains
-unverified.
+cancellation, verifies that fingers starting on the canvas cannot press a controller button, and
+checks control spacing from 320 × 568 to 768 × 1024. The 390 × 658 viewport checks CSS-pixel
+rendering at a device pixel ratio of three. Physical phone stability remains unverified.
 
 ### Two-frame WebGPU presentation
 

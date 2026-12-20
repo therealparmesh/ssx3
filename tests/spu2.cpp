@@ -85,6 +85,54 @@ void routing() {
     run(128);
     expect(std::all_of(output.begin(), output.end(), [](auto x) { return x == 0; }), "Core 0 bypassed core 1 external routing");
 }
+void sustain_clock() {
+    reset();
+    // Voice 0 starts stationary and muted, with a long note held at full
+    // sustain. The third ADPCM block ends playback without looping.
+    auto *ram = ps2::iop::spu2::ram();
+    for (int i = 1; i < 8; ++i) ram[0x4000 + i] = 0xE3D5;
+    ram[0x4010] = 0x100;
+    reg(1, 0x1C2, 0x4000);
+    reg(1, 0x006, 0xF);
+    reg(1, 0x1A0, 1);
+    const auto level = [] { return ps2::iop::spu2::read(0x1F90040A, 2); };
+    run(32);
+    expect(level() == 32767, "Muted voice never reached full sustain");
+    // The first change accumulates 32 samples. Shortening the period to
+    // 32 must reset the overdue counter on sample one, leaving 31 elapsed.
+    reg(1, 0x008, 68 << 6);
+    run(32);
+    reg(1, 0x008, 64 << 6);
+    run(32);
+    reg(1, 0x008, 0x4000 | (68 << 6));
+    run(32);
+    expect(level() == 32767, "Changing the sustain rate advanced the clock early");
+    run(32);
+    expect(level() == 32759, "Muted voice lost the sustain counter");
+
+    output.clear();
+    reg(1, 0x008, 0);
+    reg(1, 0x00A, 32767);
+    reg(1, 0x000, 0x3FFF);
+    reg(1, 0x002, 0x2000);
+    reg(1, 0x004, 0x1800);
+    reg(1, 0x188, 1);
+    reg(1, 0x190, 1);
+    reg(1, 0x198, 0xC00);
+    run(32);
+    expect(output.size() == 64 && level() == 0, "Non-looping block did not end sustain");
+    constexpr int samples[] = {5, -3, 3, -2};
+    for (int i = 0; i < 32; ++i) {
+        const int at = i * 3 / 2;
+        const int next = at + i % 2;
+        const int pcm = i < 18 ? (samples[at % 4] + samples[next % 4]) * 2048 : 0;
+        const int enveloped = pcm * 32767 >> 15;
+        for (int ch = 0; ch < 2; ++ch) {
+            const int dry = enveloped * (ch ? 0x4000 : 0x7FFE) >> 15;
+            expect(output[2 * i + ch] == (dry * 0x7FFE >> 15), "Sustain changed stereo PCM or mixed past the block end");
+        }
+    }
+}
 void room() {
     // PS2SDK libsd's ROOM hardware preset (32 16-bit effect parameters).
     constexpr std::uint16_t params[] = {0x007D, 0x005B, 0x6D80, 0x54B8, 0xBED0, 0x0000, 0x0000, 0xBA80, 0x5800, 0x5300, 0x04D6,
@@ -287,6 +335,7 @@ int main() {
     try {
         check_filter();
         routing();
+        sustain_clock();
         reverb();
         state_roundtrip();
         startup_clock();

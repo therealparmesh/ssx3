@@ -2,6 +2,7 @@
 #include "gs/gs.hpp"
 #include "gs/queue.hpp"
 #include "gs/gpu/readback_cache.hpp"
+#include "gs/gpu/transfer_range.hpp"
 #include "gs/gpu/upload_history.hpp"
 #include "hw.hpp"
 #include "iop/sio2.hpp"
@@ -10,6 +11,7 @@
 #include "ps2/system.hpp"
 #include "vif.hpp"
 #include "vu_micro.hpp"
+#include "../host/pad_input.hpp"
 
 #include <algorithm>
 #include <array>
@@ -157,6 +159,50 @@ void state_files_preserve_binary_data() {
 #endif
 }
 
+void controller_snapshots() {
+    static web::PadInput pads[2];
+    static std::uint32_t seen[2]{};
+    ps2::iop::sio2::reset();
+    ps2::set_pad_sampler([](int port) { pads[port].sample(port, seen[port]); });
+    auto poll = [](unsigned port, unsigned op = 0x42) {
+        namespace sio = ps2::iop::sio2;
+        sio::write(0x1F808268, 0xC);
+        sio::write(0x1F808200, port | (2u << 8) | (21u << 18));
+        sio::write(0x1F808260, 1);
+        sio::write(0x1F808260, op);
+        std::array<std::uint8_t, 21> response{};
+        for (auto &byte : response) byte = static_cast<std::uint8_t>(sio::read(0x1F808264));
+        return response;
+    };
+    expect(poll(1)[1] == 0xFF, "Player two starts disconnected");
+    pads[1].buttons = 0x14100;
+    pads[1].axes = 0x40BFFF00;
+    pads[1].pressure[2] = 0xFFFFFF99;
+    pads[1].sequence = 2;
+    poll(1, 0x4F);
+    const auto first = poll(1);
+    expect(first[1] == 0x79 && first[3] == 0xFF && first[4] == 0xBE && first[5] == 0 && first[6] == 255 && first[7] == 191 &&
+               first[8] == 64 && first[15] == 255 && first[19] == 153,
+           "The first connected poll must include both sticks, buttons and pressure");
+    pads[1].sequence = 3;
+    pads[1].buttons = 0x10100;
+    pads[1].axes = 0x80007F80;
+    pads[1].pressure[2] = 0xFFFFFF01;
+    expect(poll(1) == first, "A poll during publication must keep the entire previous sample");
+    pads[1].sequence = 4;
+    const auto second = poll(1);
+    expect(second[4] == 0xFE && second[7] == 0 && second[15] == 0 && second[19] == 1, "New sample missed the next poll");
+    expect(poll(0)[4] == 255, "Player two changed player one");
+    pads[1].neutral();
+    const auto paused = poll(1);
+    expect(paused[1] == 0x79 && paused[4] == 255 && paused[7] == 128 && paused[19] == 0, "Pause did not neutralize the pad");
+    pads[1].buttons = 0;
+    pads[1].sequence = 8;
+    expect(poll(1)[1] == 0xFF, "Disconnected controller still answered");
+    ps2::set_pad_sampler(nullptr);
+    ps2::iop::sio2::reset();
+}
+
 void memory_card_retries_failed_writes(bool partial = false) {
     namespace fs = std::filesystem;
     struct Scratch {
@@ -291,6 +337,50 @@ void memory_card_retries_failed_writes(bool partial = false) {
     ps2::g_options.on_memcard_saved = {};
     ps2::g_options.on_memcard_save_failed = {};
     ps2::g_options.memcard_path.clear();
+}
+
+void transfer_ranges_cover_aliases() {
+    using namespace ps2::gs;
+    using gpu::pages, gpu::PreOp, gpu::uploads_overlap;
+    const auto upload = [](Psm psm, unsigned bw, unsigned x, unsigned y, unsigned w = 1, unsigned h = 1, unsigned bp = 0) {
+        PreOp op;
+        op.rec[0] = bp;
+        op.rec[1] = bw;
+        op.rec[2] = psm;
+        op.x0 = x;
+        op.x1 = x + w - 1;
+        op.y0 = y;
+        op.y1 = y + h - 1;
+        op.range = pages(bp, bw, psm, x, y, op.x1, op.y1);
+        return op;
+    };
+    const auto origin = upload(PSMCT32, 1, 0, 0);
+    expect(uploads_overlap(origin, upload(PSMCT32, 1, 2047, 0, 2)), "Upload missed the first column after X wrap");
+    expect(uploads_overlap(origin, upload(PSMCT32, 1, 0, 2047, 1, 2)), "Upload missed the first row after Y wrap");
+    expect(uploads_overlap(origin, upload(PSMCT32, 1, 64, 0, 1, 1, 16352)), "Upload missed page zero after VRAM wrap");
+    expect(uploads_overlap(origin, upload(PSMCT32, 1, 0, 0, 1, 1, 16383)), "Unaligned upload missed the wrapped end page");
+    const auto wrapped = gpu::page_span(0x3FF0, 1, PSMCT32, 0, 0, 0, 0);
+    expect(wrapped.first == kMemorySize - 4096 && wrapped.end == kMemorySize + 4096 && wrapped.hazards().lo == 0,
+           "A small wrap must cover both aliases without dirtying all VRAM");
+    expect(!uploads_overlap(origin, upload(PSMCT32, 1, 0, 0, 1, 1, 16352)), "Exact VRAM boundary treated as wrap");
+    expect(!uploads_overlap(origin, upload(PSMCT32, 1, 1, 0)), "Disjoint columns in one page should batch");
+    expect(!uploads_overlap(origin, upload(PSMCT32, 1, 0, 1)), "Disjoint rows in one page should batch");
+    for (auto psm : {PSMCT32, PSMCT16, PSMT8, PSMT4}) {
+        const bool indexed = psm == PSMT8 || psm == PSMT4;
+        const unsigned width = indexed ? 128 : 64, bw = indexed ? 3 : 1;
+        const unsigned height = psm == PSMCT32 ? 32 : psm == PSMT4 ? 128 : 64;
+        auto right = upload(psm, bw, width, 0), below = upload(psm, bw, 0, height);
+        expect(uploads_overlap(right, below), "Over-wide transfer aliased the next row");
+        right.image = below.image = 1;
+        expect(uploads_overlap(below, right), "Over-wide image chunks must stay ordered");
+    }
+    auto first = upload(PSMCT32, 1, 0, 0, 2);
+    first.image = 1;
+    first.rec[5] = 2;
+    first.rec[7] = 1;
+    auto second = first;
+    second.rec[6] = 1;
+    expect(!uploads_overlap(first, second), "Disjoint portions of a normal split row should batch");
 }
 
 void readback_cache_tracks_gpu_writes() {
@@ -584,6 +674,8 @@ int main(int argc, char **argv) {
             std::puts("PASS: partial card prefix, unread FF fill, failed saves preserve original bytes, full-size save and retries");
             return 0;
         }
+        transfer_ranges_cover_aliases();
+        controller_snapshots();
         readback_cache_tracks_gpu_writes();
         upload_history_survives_capacity_pressure();
         packed_vertices_match_scalar();

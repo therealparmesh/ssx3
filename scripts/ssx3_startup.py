@@ -8,6 +8,7 @@ Performance mode also takes the game's own NISSkip branch when offered.
 """
 
 import argparse
+import re
 from pathlib import Path
 
 # Return from the controller action 0x6f (NISSkip) query. The game has
@@ -47,10 +48,17 @@ def apply(directory):
                 token in call for token in ("0x0027883Cu", "set32(c.r[5], 0u + 111u)", "c.pc = 0x00320C48u")
             ):
                 raise ValueError("Unexpected SSX 3 cinematic input query")
-        if label + hook + expected in source:
-            continue
-        if label + expected not in source:
+        # The optional native counter precedes the original instruction.
+        # The guided browser build can expand the same checked load in place.
+        body = source.split(label, 1)[1]
+        if counter := re.match(r"    \+\+block_counts\[\d+\];\n", body):
+            label += counter.group()
+            body = body[counter.end() :]
+        instructions = body.removeprefix(hook)
+        if not instructions.startswith((expected, expected.replace("ld32(", "inline_mem::ld32("))):
             raise ValueError("Unexpected SSX 3 startup instructions: " + address)
+        if body.startswith(hook):
+            continue
         source = source.replace(label, label + hook, 1)
         include = '#include "ps2/visuals.hpp"\n' if address == SKIP else '#include "ps2/startup.hpp"\n'
         if include not in source:

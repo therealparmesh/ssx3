@@ -299,48 +299,42 @@ fn copy_write(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgr
 
 @compute @workgroup_size(256)
 fn load_clut(@builtin(local_invocation_index) k: u32) {
+    // A lane owns the same two entries across the entire chain. Remap
+    // the source reads so no lane has to wait for another lane's writes.
     let count = prm(1u);
-    for (var n = 0u; n < count; n = n + 1u) {
-        let r = prm(0u) + n * 12u;
-        let src = data[r] * CLUT_ENTRIES;
+    var cursor = prm(0u);
+    let first = data[cursor] * CLUT_ENTRIES;
+    var low = clut[first + k];
+    var high = clut[first + k + 256u];
+    for (var n = 0u; n < count; n++) {
+        let r = cursor;
+        cursor = data[r + 10u];
         let dst = data[r + 1u] * CLUT_ENTRIES;
         let cbp = data[r + 2u];
         let cpsm = data[r + 3u];
         let csm = data[r + 4u];
         let csa = data[r + 5u];
         let eight = data[r + 6u] != 0u;
-        if (csm == 0u && eight) {
-            clut[dst + k + 256u] = clut[src + k + 256u];
-        } else {
-            clut[dst + k] = clut[src + k];
-            clut[dst + k + 256u] = clut[src + k + 256u];
-            storageBarrier();
-        }
-        var entries = 16u;
-        if (eight) {
-            entries = 256u;
-        }
-        if (k < entries) {
-            if (csm != 0u) {
+        if (csm != 0u) {
+            // CSM2 writes 16 or 256 consecutive entries, wrapping at 512.
+            let i = (k - csa * 16u) & 255u;
+            if (eight || i < 16u) {
                 let cf = fmt_of(cpsm, cbp, data[r + 7u]);
-                clut[dst + ((csa * 16u + k) & 511u)] = load_at(addr(cf, data[r + 8u] * 16u + k, data[r + 9u]), 0u);
-            } else {
-                var x = k & 7u;
-                var y = k >> 3u;
-                var slot = ((csa & 15u) * 16u + k) & 255u;
-                if (eight) {
-                    let j = (k & ~0x18u) | ((k & 0x08u) << 1u) | ((k & 0x10u) >> 1u);
-                    x = j & 15u;
-                    y = j >> 4u;
-                    slot = k;
+                let c = load_at(addr(cf, data[r + 8u] * 16u + i, data[r + 9u]), 0u);
+                if (((csa * 16u + i) & 256u) == 0u) {
+                    low = c;
+                } else {
+                    high = c;
                 }
-                let cf = fmt_of(cpsm, cbp, 1u);
-                clut[dst + slot] = load_at(addr(cf, x, y), 0u);
             }
+        } else if (eight) {
+            let j = (k & ~0x18u) | ((k & 0x08u) << 1u) | ((k & 0x10u) >> 1u);
+            low = load_at(addr(fmt_of(cpsm, cbp, 1u), j & 15u, j >> 4u), 0u);
+        } else if ((k >> 4u) == (csa & 15u)) {
+            low = load_at(addr(fmt_of(cpsm, cbp, 1u), k & 7u, (k >> 3u) & 1u), 0u);
         }
-        if (n + 1u < count) {
-            storageBarrier();
-        }
+        clut[dst + k] = low;
+        clut[dst + k + 256u] = high;
     }
 }
 
@@ -936,6 +930,7 @@ fn plot(s: Setup, k: u32, at: Attr, fl: Loc, zl: Loc, z_tested: bool) {
 
 const PRIM_WORDS: u32 = 13u;
 const SETUP_WORDS: u32 = 25u;
+// One candidate bit for each primitive in the chunk.
 const WG_CHUNK: u32 = 32u;
 
 var<workgroup> wg_tile_xy: vec2u;
@@ -984,6 +979,17 @@ fn z_at(sp: u32, d: f32) -> u32 {
 
 fn edge_in(w: f32, inclusive: u32) -> bool {
     return select(w > 0.0, w >= 0.0, inclusive != 0u);
+}
+
+fn in_box(sp: u32, xy: u32) -> bool {
+    let lo = wg_prim[sp + 2u];
+    let hi = wg_prim[sp + 3u];
+    return (((xy - lo) | (hi - xy)) & 0x80008000u) == 0u;
+}
+
+fn in_triangle(w: vec3f, flags: u32) -> bool {
+    let inclusive = flags >> 26u;
+    return edge_in(w.x, inclusive & 1u) & edge_in(w.y, inclusive & 2u) & edge_in(w.z, inclusive & 4u);
 }
 
 fn triangle_weights(sp: u32, slot: u32, sx: u32, sy: u32, px: f32, py: f32) -> vec3f {
@@ -1298,26 +1304,52 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
             }
         }
         workgroupBarrier();
-        for (var j = 0u; j < chunk_n; j = j + 1u) {
-            let sp = j * 16u;
-            let lo = wg_prim[sp + 2u];
-            let hi = wg_prim[sp + 3u];
-            if ((((xy - lo) | (hi - xy)) & 0x80008000u) != 0u) {
-                continue;
+        // Dense tiles mix many small triangles. Compact the candidates at
+        // each pixel before entering the longer shading loop. A low bit is
+        // an earlier primitive, so clearing it preserves color/depth order.
+        var hits = 0u;
+        if (DECODED_ONLY) {
+            for (var i = 0u; i < chunk_n; i++) {
+                let sp = i * 16u;
+                let inside = in_box(sp, xy);
+                hits |= select(0u, 1u << i, inside);
             }
-            // Reject pixels outside the triangle before decoding its setup.
-            // Keep the setup local so it need not survive the loop back edge.
+            // Keep coverage separate from shading so neighboring lanes
+            // can process their surviving fragments together. Interpolate
+            // again below instead of storing up to 32 weights per pixel.
+            var check = hits;
+            while (check != 0u) {
+                let j = firstTrailingBit(check);
+                check &= check - 1u;
+                let sp = j * 16u;
+                let flags = wg_prim[sp + 11u];
+                if (((flags >> 24u) & 3u) == 0u) {
+                    let w = triangle_weights(sp, j, sx, sy, px, py);
+                    if (!in_triangle(w, flags)) {
+                        hits &= ~(1u << j);
+                    }
+                }
+            }
+        }
+        var index = 0u;
+        loop {
+            var j = index;
+            if (DECODED_ONLY) {
+                if (hits == 0u) { break; }
+                j = firstTrailingBit(hits);
+                hits &= hits - 1u;
+            } else {
+                if (index >= chunk_n) { break; }
+                index++;
+                if (!in_box(j * 16u, xy)) { continue; }
+            }
+            let sp = j * 16u;
             let flags = wg_prim[sp + 11u];
             let kind = (flags >> 24u) & 3u;
             var weights: vec3f;
             if (kind == 0u) {
                 weights = triangle_weights(sp, j, sx, sy, px, py);
-                let inclusive = flags >> 26u;
-                if (!edge_in(weights.x, inclusive & 1u) |
-                    !edge_in(weights.y, inclusive & 2u) |
-                    !edge_in(weights.z, inclusive & 4u)) {
-                    continue;
-                }
+                if (!DECODED_ONLY && !in_triangle(weights, flags)) { continue; }
             }
             let packed = wg_prim[sp];
             let s_flags = wg_prim[sp + 13u];

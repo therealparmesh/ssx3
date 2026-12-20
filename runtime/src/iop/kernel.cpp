@@ -17,8 +17,6 @@
 
 namespace ps2::iop {
 
-void execute(Cpu &c, std::int64_t &budget);
-
 namespace kernel {
 
 bool g_trace_hle = false;

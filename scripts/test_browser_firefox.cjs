@@ -139,7 +139,7 @@ let browser, page;
     );
     const pad = Module._ps2web_pad;
     Module._ps2web_pad = (...args) => {
-      qaPads.push(args);
+      qaPads.push(args.slice(0, 6));
       return pad(...args);
     };
   });

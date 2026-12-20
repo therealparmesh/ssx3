@@ -4,6 +4,7 @@
 #undef main
 
 #include "vu0_loop.hpp"
+#include "vu1_programs.hpp"
 #include <stdexcept>
 
 namespace {
@@ -25,10 +26,67 @@ Program fixture() {
     instruction(p, 16 + 14 * 8, 0x8000033Cu, 0x400002FFu);
     return p;
 }
+
+void check_vu0_entries() {
+    const auto image = vu0_routine_image();
+    const Program p{0, 256, {image.begin(), image.end()}};
+    const auto accepts = [](const Program &q) { return vu0_calls(q, ps2::vu::reachable(q.code.data(), 4095, q.entry)); };
+    expect(accepts(p), "Repeated calls with one preserved link register were rejected");
+    constexpr unsigned nop = 0x2FFu;
+    for (auto [pc, lo] : {std::pair{0u, (8u << 25) | (15u << 16)},     // Overwrite the link.
+                          {8u, (0x28u << 25)},                         // Target the branch delay slot.
+                          {8u, (0x28u << 25) | 30u},                   // Branch directly to the caller.
+                          {24u, (0x21u << 25) | (15u << 16) | 0x7FCu}, // Recursive call.
+                          {40u, (0x24u << 25) | (14u << 11)},          // Return through a different VI.
+                          {48u, (8u << 25) | (5u << 16)},              // Nonempty return slot.
+                          {264u, (8u << 25) | (15u << 16)},            // Write to the link in a delay slot.
+                          {280u, (0x21u << 25) | (14u << 16) | 0x7DCu}}) {
+        auto bad = p;
+        instruction(bad, pc, lo, nop);
+        expect(!accepts(bad), "Unsafe local call or return admitted");
+    }
+    const auto div = vu0_div_image();
+    const Program q{0, 0, {div.begin(), div.end()}};
+    expect(vu0_division(q), "Forward division was rejected");
+    for (auto [pc, lo] :
+         {std::pair{0u, 0x8000033Cu}, {8u, 0x800003BCu}, {104u, (0x29u << 25) | 0x7F2u}, {112u, 0x28u << 25}, {160u, 0x800003BCu}}) {
+        auto bad = q;
+        instruction(bad, pc, lo, nop);
+        expect(!vu0_division(bad), "Unsafe Q producer or division exit admitted");
+    }
+}
+
+void check_product_boundaries() {
+    const auto code = vu1_products();
+    const Program original{0, 0, std::vector<std::uint8_t>(code.begin(), code.end())};
+    const auto folded = [](const Program &p) {
+        std::string name;
+        return generate(p, name).find("sum_products(") != std::string::npos;
+    };
+    expect(folded(original), "Ordered product chain was not recognized");
+    auto p = original;
+    p.entry = 8;
+    std::string name;
+    expect(generate(p, name).find("sum_products(nacc, (v4f)nacc,") != std::string::npos,
+           "A chain starting with MADDA needs the incoming accumulator");
+    p = original;
+    instruction(p, 16, word(p.code, 16), word(p.code, 20) & ~(1u << 21));
+    expect(!folded(p), "Merged through a partial accumulator write");
+    for (unsigned lo : {0x14u << 25, 0x800006FCu, 0xFE000000u, 0x28u << 25}) {
+        p = original;
+        instruction(p, 16, lo, word(p.code, 20));
+        expect(!folded(p), "Merged through a flag read, XGKICK, interpreter fallback or branch");
+    }
+    p = original;
+    instruction(p, 32, (0x28u << 25) | 0x7FDu, word(p.code, 36)); // IBEQ back into the chain at PC 16
+    expect(!folded(p), "Merged across a branch target");
+}
 } // namespace
 
 int main() {
     try {
+        check_product_boundaries();
+        check_vu0_entries();
         // VF00.w is the only constant +1 broadcast. Keep the normalized
         // source snapshot even when the lower instruction writes VF01.
         constexpr auto fields = (7u << 21) | (1u << 11) | (3u << 6);

@@ -21,7 +21,7 @@ args = parser.parse_args()
 source = args.source.read_text()
 begin = source.index("constexpr std::size_t kChunk =")
 end = source.index("\nvoid wait_while_paused()", begin)
-code = source[begin:end]
+code = source[begin:end].replace("usleep(", "disc_test_sleep(")
 # Audio state is adjacent to the cache, but is not part of this fixture.
 audio_begin = code.index("struct AudioRing {")
 audio_end = code.index("Slot g_slots[", audio_begin)
@@ -43,7 +43,7 @@ void halt(const char *message) { throw std::runtime_error(message); }
 }
 double qa_wait_clock = 0.0;
 double emscripten_get_now() { return qa_wait_clock; }
-void usleep(unsigned) {}
+void disc_test_sleep(unsigned) {}
 void emscripten_futex_wait(void *, unsigned, double);
 """
 tests = r"""
@@ -198,6 +198,76 @@ int main() {
     if (!disc_ready(1500ull * kChunk + 11, 1) || read_disc(1500ull * kChunk + 11, &cold, 1) != 1 ||
         g_disc_wait_count.load() != before_count + 1 || g_disc_wait_us.load() != before_us + 14500) {
         std::fputs("FAIL: ready/cache-hit reads changed blocked-wait metrics\n", stderr);
+        ++failures;
+    }
+    // Disc::read zero-fills missing trailing bytes. The I/O job polls the
+    // same range until ready, so it must never wait for a nonexistent chunk.
+    for (unsigned tail : {0u, 1u, 2048u}) {
+        fill_cache(kReady);
+        g_disc_size = 201ull * kChunk - tail;
+        g_slots[0].size = kChunk - tail;
+        const auto waits = fetch_waits;
+        std::uint8_t last[2] = {0, 0x55};
+        if (!disc_ready(g_disc_size - 1, tail + 2) || !disc_ready(g_disc_size, 1) ||
+            read_disc(g_disc_size - 1, last, 2) != 1 || last[0] != 200 || last[1] != 0x55 ||
+            read_disc(g_disc_size, last, 1) != 0 || fetch_waits != waits) {
+            std::fputs("FAIL: a short read waited for data beyond the disc\n", stderr);
+            ++failures;
+        }
+    }
+    // A sector-aligned transfer can straddle more pages than a small cache
+    // can hold. Keep the head resident and stream the tail as pages free up.
+    g_active_slots = 16;
+    std::fill_n(g_recent, kSlots, nullptr);
+    fill_cache(kReady);
+    g_last_chunk = ~0ull;
+    for (unsigned i = 0; i < g_active_slots; ++i) {
+        auto &s = g_slots[i];
+        s.index = 400 + i;
+        if (!s.data) s.data = new std::uint8_t[kChunk];
+        std::memset(s.data, static_cast<unsigned char>(s.index), kChunk);
+    }
+    const auto start = 401ull * kChunk - 2048;
+    const auto size = g_active_slots * kChunk;
+    auto waits = fetch_waits;
+    if (!disc_ready(start, size) || fetch_waits != waits) {
+        std::fputs("FAIL: a fully resident window of an oversized transfer could never become ready\n", stderr);
+        ++failures;
+    } else if (read_disc(start, large.data(), size) != size || fetch_waits != waits + 1 ||
+               large[0] != static_cast<std::uint8_t>(400) || large[2048] != static_cast<std::uint8_t>(401) ||
+               large[size - 1] != static_cast<std::uint8_t>(416)) {
+        std::fputs("FAIL: the streaming tail did not reuse copied storage\n", stderr);
+        ++failures;
+    }
+    // All slots contain unread future chunks, leaving no room for the head
+    // unless the protected range stops at a cache window.
+    for (unsigned i = 0; i < g_active_slots; ++i) {
+        auto &s = g_slots[i];
+        s.index = 401 + i;
+        s.state.store(kReady);
+        std::memset(s.data, static_cast<unsigned char>(s.index), kChunk);
+    }
+    waits = fetch_waits;
+    if (disc_ready(start, size) || fetch_waits != waits || !find_slot(400) ||
+        find_slot(400)->state.load() != kLoading) {
+        std::fputs("FAIL: an oversized probe did not request its missing first chunk\n", stderr);
+        ++failures;
+    }
+    // After a seek, an unrelated group of outstanding downloads must not
+    // make a synchronous read fail. Waiting for capacity can wake spuriously.
+    fill_cache(kLoading);
+    g_slots[0].state.store(kLoading);
+    g_last_chunk = ~0ull;
+    waits = fetch_waits;
+    qa_spurious_wake = true;
+    try {
+        if (read_disc(500ull * kChunk, &cold, 1) != 1 || cold != static_cast<std::uint8_t>(500) ||
+            fetch_waits != waits + 3 || g_disc_wait_active.load()) {
+            std::fputs("FAIL: a saturated cache lost the new demand read\n", stderr);
+            ++failures;
+        }
+    } catch (const std::runtime_error &reason) {
+        std::fprintf(stderr, "FAIL: reading while all slots were busy halted the game (%s)\n", reason.what());
         ++failures;
     }
     for (auto &slot : g_slots) delete[] slot.data;
