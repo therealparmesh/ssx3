@@ -302,31 +302,6 @@ IpuStatus read_coefficient(const DctLookup &l, int &run, int &level, unsigned eo
     return IpuStatus::Ok;
 }
 
-#ifdef __cpp_exceptions
-struct NeedData {};
-struct BadCode {};
-
-[[maybe_unused]] std::uint32_t peek(unsigned n) {
-    std::uint32_t v = 0;
-    if (peek(n, v) != IpuStatus::Ok) throw NeedData{};
-    return v;
-}
-
-[[maybe_unused]] std::uint32_t get(unsigned n) {
-    std::uint32_t v = 0;
-    if (get(n, v) != IpuStatus::Ok) throw NeedData{};
-    return v;
-}
-
-[[maybe_unused]] bool read_coefficient(const DctLookup &l, int &run, int &level, unsigned eob_bits) {
-    bool has_coeff = false;
-    const IpuStatus st = read_coefficient(l, run, level, eob_bits, has_coeff);
-    if (st == IpuStatus::NeedData) throw NeedData{};
-    if (st == IpuStatus::BadCode) throw BadCode{};
-    return has_coeff;
-}
-#endif
-
 void idct(const int *in, std::int16_t *out) { detail::inverse_dct(in, out, tables().cosines_by_frequency); }
 
 IpuStatus decode_coefficients(int *coef, int channel, bool intra, int &count) {

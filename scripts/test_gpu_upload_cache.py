@@ -53,7 +53,9 @@ void wgpuQueueWriteBuffer(void *, void *, std::uint64_t offset, const void *byte
 }
 """
     + source[
-        source.index("constexpr std::uint32_t kClutSlots =") : source.index("constexpr std::uint32_t kClutEntries =")
+        source.index("constexpr std::uint32_t kClutSlots =") : source.index(
+            "constexpr std::uint32_t kClutEntries ="
+        )
     ]
     + r"""
 namespace decode_test {

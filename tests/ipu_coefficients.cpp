@@ -21,6 +21,29 @@ void intc_raise(unsigned) {}
 } // namespace ps2::hw
 namespace ps2::ipu {
 namespace {
+struct NeedData {};
+struct BadCode {};
+
+std::uint32_t test_peek(unsigned n) {
+    std::uint32_t v = 0;
+    if (peek(n, v) != IpuStatus::Ok) throw NeedData{};
+    return v;
+}
+
+std::uint32_t test_get(unsigned n) {
+    std::uint32_t v = 0;
+    if (get(n, v) != IpuStatus::Ok) throw NeedData{};
+    return v;
+}
+
+bool test_read_coefficient(const DctLookup &l, int &run, int &level, unsigned eob_bits) {
+    bool has_coeff = false;
+    const IpuStatus st = read_coefficient(l, run, level, eob_bits, has_coeff);
+    if (st == IpuStatus::NeedData) throw NeedData{};
+    if (st == IpuStatus::BadCode) throw BadCode{};
+    return has_coeff;
+}
+
 bool reference_coefficient(const DctLookup &l, int &run, int &level) {
     std::size_t avail;
     const DctEntry &e = l.entries[peek_soft(l.bits, avail)];
@@ -31,29 +54,29 @@ bool reference_coefficient(const DctLookup &l, int &run, int &level) {
     if (e.length > avail) throw NeedData{};
     g_bit += e.length;
     if (e.run == kEscape) {
-        run = static_cast<int>(get(6));
+        run = static_cast<int>(test_get(6));
         if (mpeg1()) {
-            int v = static_cast<int>(get(8));
+            int v = static_cast<int>(test_get(8));
             if (v == 0)
-                v = static_cast<int>(get(8));
+                v = static_cast<int>(test_get(8));
             else if (v == 128)
-                v = static_cast<int>(get(8)) - 256;
+                v = static_cast<int>(test_get(8)) - 256;
             else if (v > 128)
                 v -= 256;
             level = v;
         } else {
-            const int v = static_cast<int>(get(12));
+            const int v = static_cast<int>(test_get(12));
             level = v & 0x800 ? v - 0x1000 : v;
         }
         return true;
     }
     run = e.run;
-    level = get(1) ? -e.level : e.level;
+    level = test_get(1) ? -e.level : e.level;
     return true;
 }
 
 bool reference(const DctLookup &l, int &run, int &level, unsigned eob_bits) {
-    if (eob_bits && peek(eob_bits) == (eob_bits == 4 ? 6u : 2u)) {
+    if (eob_bits && test_peek(eob_bits) == (eob_bits == 4 ? 6u : 2u)) {
         skip(eob_bits);
         return false;
     }
@@ -74,7 +97,7 @@ Result read(bool optimized, const DctLookup &l, const std::array<std::uint8_t, 1
     dma_remaining = refill;
     Result r;
     try {
-        r.status = (optimized ? read_coefficient(l, r.run, r.level, eob_bits) : reference(l, r.run, r.level, eob_bits)) ? 1 : 0;
+        r.status = (optimized ? test_read_coefficient(l, r.run, r.level, eob_bits) : reference(l, r.run, r.level, eob_bits)) ? 1 : 0;
     } catch (const NeedData &) {
         r.status = 2;
     } catch (const BadCode &) {
