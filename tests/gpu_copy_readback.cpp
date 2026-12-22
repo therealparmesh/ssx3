@@ -200,7 +200,7 @@ void check_dense_coverage(std::uint32_t scale) {
     fill_color(0x80000000u);
     ps2::gs::State state{};
     state.prim = 3u | 0x40u;
-    state.prmodecont = state.colclamp = 1;
+    state.prmodecont = state.colclamp = state.pabe = 1; // Keep dense-coverage check on the compute rasterizer.
     auto &c = state.ctx[0];
     c.frame = 1ull << 16;
     c.zbuf = 1ull << 32;
@@ -1205,6 +1205,96 @@ void check_hw_fix_blends_and_dirty_export(std::uint32_t scale) {
     }
 }
 
+void check_hw_as_blends(std::uint32_t scale) {
+    // Background: R=0x20, G=0x40, B=0x80, A=0x80 (ABGR word 0x80804020).
+    fill_color(0x80804020u);
+    {
+        ps2::gs::State state{};
+        state.prim = 3u | 8u | 0x40u; // Triangle, IIP=1, ABE=1.
+        state.prmodecont = state.colclamp = 1;
+        auto &ctx = state.ctx[0];
+        ctx.frame = 1ull << 16; // PSMCT32 at fbp=0, fbmsk=0.
+        ctx.zbuf = 1ull << 32;  // ZMSK=1.
+        auto emit_quad = [&](int x0, int y0, int x1, int y1, std::uint8_t r, std::uint8_t g, std::uint8_t b, std::uint8_t a) {
+            ps2::gs::Vertex q[4]{};
+            const int xs[4] = {x0, x1, x1, x0}, ys[4] = {y0, y0, y1, y1};
+            for (int i = 0; i < 4; ++i) {
+                q[i].x = xs[i] << 4;
+                q[i].y = ys[i] << 4;
+                q[i].r = r;
+                q[i].g = g;
+                q[i].b = b;
+                q[i].a = a;
+                q[i].q = 1;
+            }
+            const ps2::gs::Vertex t0[3] = {q[0], q[1], q[2]};
+            const ps2::gs::Vertex t1[3] = {q[0], q[2], q[3]};
+            ps2::gs::gpu::draw(state, t0, 3);
+            ps2::gs::gpu::draw(state, t1, 3);
+        };
+        auto set_mode = [&](std::uint64_t a, std::uint64_t b, std::uint64_t c, std::uint64_t d, std::uint64_t fix, std::uint64_t fbmsk,
+                            std::uint64_t test, std::uint64_t zbuf, std::uint64_t sx0, std::uint64_t sx1) {
+            ctx.alpha = a | (b << 2) | (c << 4) | (d << 6) | (fix << 32);
+            ctx.frame = (1ull << 16) | (fbmsk << 32);
+            ctx.test = test;
+            ctx.zbuf = zbuf;
+            ctx.scissor = sx0 | (sx1 << 16) | (15ull << 48);
+            ++ps2::gs::g_setup_generation;
+        };
+        // 1. bm=0 degenerate (2,2,2,0,fix=0) + ATE=1, ATST=ALWAYS(1), AFAIL=FB_ONLY(1), ZMSK=0
+        set_mode(2, 2, 2, 0, 0, 0, 1ull | (1ull << 1) | (1ull << 12), 0, 4, 8);
+        emit_quad(4, 4, 8, 12, 0xB0, 0x70, 0x30, 0x44);
+        for (int i = 0; i < 7; ++i) emit_quad(4, 0, 6, 2, 0xB0, 0x70, 0x30, 0x44);
+        // 2. bm=5 As add (0,2,0,1) with As=0xC0 (>128, exact shader premul)
+        set_mode(0, 2, 0, 1, 0, 0, 0, 1ull << 32, 9, 13);
+        emit_quad(9, 4, 13, 12, 0x40, 0x20, 0x60, 0xC0);
+        // 3. bm=6 As rev-sub (1,0,0,2) with alpha masked (fbmsk=0xFF000000)
+        set_mode(1, 0, 0, 2, 0, 0xFF000000ull, 0, 1ull << 32, 14, 18);
+        emit_quad(14, 4, 18, 12, 0x10, 0x20, 0x40, 0x40);
+        // 4. bm=7 As lerp (0,1,0,1) with aWrite (dual-source when available, compute fallback otherwise)
+        set_mode(0, 1, 0, 1, 0, 0, 0, 1ull << 32, 19, 23);
+        emit_quad(19, 4, 23, 12, 0xA0, 0x80, 0x40, 0x40);
+        // 5. bm=8 As lerp reversed (1,0,0,0) with As=0x20 and aWrite
+        set_mode(1, 0, 0, 0, 0, 0, 0, 1ull << 32, 24, 28);
+        emit_quad(24, 4, 28, 12, 0xA0, 0x80, 0x40, 0x20);
+    }
+    std::vector<std::uint8_t> vram(ps2::gs::kMemorySize);
+    ps2::gs::gpu::download(vram.data(), 0, 8192, 0);
+    std::vector<std::uint32_t> output;
+    std::uint32_t width = 0, height = 0;
+    check(ps2::gs::gpu::display(color_source, output, width, height), "HW As blend display");
+    auto near = [](std::uint32_t actual, std::uint32_t expected) {
+        for (int s = 0; s < 32; s += 8) {
+            const int a = static_cast<int>((actual >> s) & 0xFFu);
+            const int e = static_cast<int>((expected >> s) & 0xFFu);
+            if (std::abs(a - e) > 1) return false;
+        }
+        return true;
+    };
+    const struct {
+        unsigned x, y;
+        std::uint32_t abgr;
+        const char *label;
+    } samples[] = {
+        {1, 6, 0x80804020u, "Untouched background outside HW As blends"},
+        {6, 6, 0x443070B0u, "HW degenerate (2,2,2,0) + ATST=ALWAYS opaque"},
+        {11, 6, 0xC0FF7080u, "HW As add bm=5 with As=0xC0 (>128)"},
+        {16, 6, 0x80201008u, "HW As rev-sub bm=6 with alpha masked"},
+        {21, 6, 0x40606060u, "HW As lerp bm=7 with aWrite"},
+        {26, 6, 0x20507080u, "HW As lerp rev bm=8 with As=0x20 and aWrite"},
+    };
+    for (const auto &s : samples) {
+        std::uint32_t vpx = 0;
+        std::memcpy(&vpx, vram.data() + ps2::gs::address32(0, 1, s.x, s.y), 4);
+        check(near(vpx, s.abgr), s.label);
+        for (unsigned dy = 0; dy < scale; ++dy)
+            for (unsigned dx = 0; dx < scale; ++dx) {
+                const auto dpx = output[(s.y * scale + dy) * width + (s.x * scale + dx)] & 0xFFFFFFu;
+                check(near(dpx, s.abgr & 0xFFFFFFu), s.label);
+            }
+    }
+}
+
 } // namespace
 int main() {
     const bool loss = EM_ASM_INT({ return !!window.qaTestDeviceLoss; });
@@ -1365,6 +1455,7 @@ int main() {
     check_hw_triangles(scale);
     check_hw_direct_display(scale);
     check_hw_fix_blends_and_dirty_export(scale);
+    check_hw_as_blends(scale);
     if (hw_loss) check_hw_device_loss(scale);
     ps2::gs::gpu::wait_idle();
     EM_ASM({window.qaProbe.result=({passed:true,frames:$0,pixels:$1,hash:$2>>>0,scale:$3,synchronous:true,nonzeroSourceOffset:$4,modulationCases:4,fadeCases:3,constantAlphaCases:1,varyingColorCases:3,varyingLineCases:3,failedReadbackCases:$5,disjointSetupSamples:6,coveragePixels:$6,combinedFadeTint:true,decodedTextureCases:5});},received,pixels,hash,scale,offset,failed_readback_cases,coverage_pixels);

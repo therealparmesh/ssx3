@@ -70,7 +70,7 @@ EM_JS(void, ps2_webgpu_encode_hw_pass,
             pass.setPipeline(WebGPU.getJsObject(words[table + pk]));
             curPipe = pk;
         }
-        if (pk >= 512) {
+        if (pk >= 512 && pk < 2560) {
             const fix = p8 >>> 16;
             if (fix !== curFix) {
                 const f = fix / 128;
@@ -390,6 +390,7 @@ std::uint32_t g_scale = 1, g_scale_bias = 15, g_copy_words = 1u << 20, g_field_w
 std::uint32_t field_base(std::uint32_t field) { return g_copy_words + (field & (g_buffered_surface ? 3u : 1u)) * g_field_words; }
 
 bool g_timestamps = false;
+bool g_dual_source = false;
 WGPUQuerySet g_queries = nullptr;
 WGPUBuffer g_query_resolve = nullptr, g_query_read = nullptr;
 bool g_query_pending = false, g_query_ready = false;
@@ -1233,11 +1234,12 @@ struct HwTarget {
     Range fb_range{}, z_range{};
 };
 
-static constexpr std::uint32_t kHwBlendModes = 5u; // 0=opaque, 1..4=FIX blend modes
+static constexpr std::uint32_t kHwBlendModes = 9u; // 0=opaque, 1..4=FIX, 5=As add, 6=As rev-sub(aMasked), 7=As lerp(DS), 8=As lerp rev(DS)
 static constexpr std::uint32_t kHwDrawPipelines = 512u * kHwBlendModes;
 
 struct HwState {
     bool enabled = false;
+    bool dual_source = false;
     std::uint32_t max_tex_dim = 2048;
     WGPUBindGroupLayout import_color_bgl = nullptr;
     WGPUBindGroupLayout import_depth_bgl = nullptr;
@@ -1254,6 +1256,7 @@ struct HwState {
     WGPUComputePipeline export_pipeline = nullptr;
     WGPUComputePipeline display_pipeline = nullptr;
     WGPUShaderModule draw_module = nullptr;
+    WGPUShaderModule draw_ds_module = nullptr;
     WGPUBindGroup import_depth_bg = nullptr;
     WGPUBindGroup draw_bg = nullptr;
     WGPURenderPipeline draw_pipelines[kHwDrawPipelines] = {};
@@ -1372,18 +1375,33 @@ void queue_display(const DisplaySource &src, std::uint32_t mode_h, std::uint32_t
     g_commands.push_back({kDisplay, (src.width * g_scale + 7u) / 8u, (disp_h + 7u) / 8u, param});
 }
 
-// Classify exact FIX-based alpha blend modes (0 = opaque, 1..4 = HW blend, ~0u = unsupported).
+// Classify exact HW alpha blend modes (0=opaque, 1..4=FIX, 5=As add, 6=As rev-sub(aMasked), 7..8=As lerp(DS), ~0u=unsupported).
 inline std::uint32_t hw_blend_mode(const std::uint32_t *w, std::uint32_t &out_fix) {
     out_fix = 128u;
     if ((w[0] & 8u) == 0) return 0u;
-    // Require !PABE, COLCLAMP=1, C >= 2 (FIX), FIX <= 128.
-    if ((w[0] & 1024u) != 0 || (w[0] & 2048u) == 0) return ~0u;
     const std::uint32_t modes = w[7];
-    const std::uint32_t ba = (modes >> 12) & 3u;
-    const std::uint32_t bb = (modes >> 14) & 3u;
+    const std::uint32_t ba_raw = (modes >> 12) & 3u;
+    const std::uint32_t bb_raw = (modes >> 14) & 3u;
+    const std::uint32_t ba = ba_raw == 3u ? 2u : ba_raw;
+    const std::uint32_t bb = bb_raw == 3u ? 2u : bb_raw;
     const std::uint32_t bc = (modes >> 16) & 3u;
-    const std::uint32_t bd = (modes >> 18) & 3u;
+    const std::uint32_t bd_raw = (modes >> 18) & 3u;
+    const std::uint32_t bd = bd_raw == 3u ? 2u : bd_raw;
     const std::uint32_t fix = w[9];
+    // Degenerate blends where (A - B) * C == 0 always yield D regardless of C, FIX, or PABE.
+    if ((ba == bb || (bc >= 2u && fix == 0u)) && bd == 0u) return 0u;
+    // Require !PABE and COLCLAMP=1 for all active blend modes.
+    if ((w[0] & 1024u) != 0 || (w[0] & 2048u) == 0) return ~0u;
+    if (bc == 0u) {
+        if (ba == 0u && bb == 2u && bd == 1u) return 5u; // Cs * As + Cd (shader premul, exact for As=0..255)
+        const bool a_masked = w[3] == PSMCT24 || ((w[4] >> 24) & 0xFFu) == 0xFFu;
+        if (ba == 1u && bb == 0u && bd == 2u && a_masked) return 6u; // (Cd - Cs) * As (alpha masked)
+        if (g_hw.dual_source) {
+            if (ba == 0u && bb == 1u && bd == 1u) return 7u; // (Cs - Cd) * As + Cd (dual-source)
+            if (ba == 1u && bb == 0u && bd == 0u) return 8u; // (Cd - Cs) * As + Cs (dual-source)
+        }
+        return ~0u;
+    }
     if (bc < 2u || fix > 128u) return ~0u;
     out_fix = fix;
     if (ba == 0u && bb == 1u && bd == 1u) return 1u; // (Cs - Cd) * fix + Cd
@@ -1411,14 +1429,15 @@ std::uint32_t hw_pipeline_key(const std::uint32_t *setup, std::uint32_t &out_fix
     const std::uint32_t ztst = zte ? ((modes >> 8) & 3u) : 1u;
     const std::uint32_t zwrite = (zte && (flags & 32u) == 0) ? 1u : 0u;
     const std::uint32_t zen = zte ? 1u : 0u;
-    const bool may_discard = ((modes >> 28) & 3u) >= 2u || ((flags & 64u) != 0 && ((modes >> 4) & 3u) == 0);
+    const bool ate_may_fail = (flags & 64u) != 0 && (modes & 7u) != 1u && ((modes >> 4) & 3u) == 0;
+    const bool may_discard = ((modes >> 28) & 3u) >= 2u || ate_may_fail;
     const std::uint32_t bm = hw_blend_mode(setup, out_fix);
     return cwm | (ztst << 4) | (zwrite << 6) | (zen << 7) | (may_discard ? 256u : 0u) | ((bm < kHwBlendModes ? bm : 0u) * 512u);
 }
 
 inline bool hw_setup_eligible(const std::uint32_t *w) {
     const std::uint32_t flags = w[0], fbmsk = w[4], modes = w[7];
-    // Require !DATE, COLCLAMP=1, and either !ABE or an exact FIX-based blend mode.
+    // Require !DATE, COLCLAMP=1, and a supported HW blend mode.
     if ((flags & 128u) != 0 || (flags & 2048u) == 0) return false;
     std::uint32_t fix = 0;
     if (hw_blend_mode(w, fix) == ~0u) return false;
@@ -1427,11 +1446,12 @@ inline bool hw_setup_eligible(const std::uint32_t *w) {
         const std::uint32_t byte = (fbmsk >> shift) & 0xFFu;
         if (byte != 0 && byte != 0xFFu) return false;
     }
-    // Require ATE==0 || AFAIL==0 (KEEP) || (AFAIL==1 (FB_ONLY) && ZMSK).
+    // Require ATE==0 || ATST==1 (ALWAYS) || AFAIL==0 (KEEP) || (AFAIL==1 (FB_ONLY) && ZMSK).
     if (flags & 64u) {
+        const std::uint32_t atst = modes & 7u;
         const std::uint32_t afail = (modes >> 4) & 3u;
         const bool zmsk = (flags & 32u) != 0;
-        if (afail != 0 && !(afail == 1 && zmsk)) return false;
+        if (atst != 1u && afail != 0 && !(afail == 1 && zmsk)) return false;
     }
     return true;
 }
@@ -1829,7 +1849,7 @@ void flush_batch(int independent_rows) {
         for (std::uint32_t si = 1; si < b.setup_count; ++si) {
             std::uint32_t pk = 0, xy = 0, wh = 0, fix = 128u;
             setup_draw_state(si, pk, xy, wh, fix);
-            if (pk != cur_pk || xy != cur_xy || wh != cur_wh || (pk >= 512u && fix != cur_fix)) {
+            if (pk != cur_pk || xy != cur_xy || wh != cur_wh || (pk >= 512u && pk < 2560u && fix != cur_fix)) {
                 const auto i = b.setup_starts[si - 1];
                 emit_hw_run(run_start, i - run_start, cur_pk, cur_xy, cur_wh, cur_fix);
                 run_start = i;
@@ -1845,9 +1865,24 @@ void flush_batch(int independent_rows) {
             if (b.zwrite) t.z_dirty = true;
         }
     } else {
-        sync_hw_range(fb);
-        if (b.zte) sync_hw_range(pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy));
-        for (const Range &tr : g_batch_reads) sync_hw_range(tr);
+        {
+            HwTarget &t = g_hw.target;
+            bool sf = false, sz = false;
+            auto check_r = [&](const Range &r) {
+                if (!t.active || r.lo >= r.hi) return;
+                if (r.hi > kMemorySize) {
+                    sf |= t.fb_dirty;
+                    sz |= t.z_dirty;
+                } else {
+                    sf |= t.fb_dirty && t.fb_range.overlaps(r.lo, r.hi);
+                    sz |= t.z_dirty && t.z_range.overlaps(r.lo, r.hi);
+                }
+            };
+            check_r(fb);
+            if (b.zte) check_r(pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy));
+            for (const Range &tr : g_batch_reads) check_r(tr);
+            if (sf || sz) sync_hw_to_vram(sf, sz);
+        }
         const auto grid = build_grid(prims);
         std::uint32_t snapshot_lo = 0, snapshot_hi = 0;
         const std::uint32_t snapshot = use_decoded ? 0u : snapshot_batch(prims, fb, z, snapshot_lo, snapshot_hi);
@@ -2335,6 +2370,9 @@ WGPURenderPipeline get_hw_draw_pipeline(std::uint32_t key) {
     if (base & 8u) mask |= WGPUColorWriteMask_Alpha;
     color.writeMask = mask;
     WGPUBlendState blend = WGPU_BLEND_STATE_INIT;
+    WGPUShaderModule frag_mod = g_hw.draw_module;
+    const bool may_discard = (base & 256u) != 0;
+    const char *frag_entry = may_discard ? "hw_fs" : "hw_fs_opaque";
     if (bm != 0u) {
         blend.alpha.operation = WGPUBlendOperation_Add;
         blend.alpha.srcFactor = WGPUBlendFactor_One;
@@ -2351,17 +2389,34 @@ WGPURenderPipeline get_hw_draw_pipeline(std::uint32_t key) {
             blend.color.operation = WGPUBlendOperation_ReverseSubtract;
             blend.color.srcFactor = WGPUBlendFactor_Constant;
             blend.color.dstFactor = WGPUBlendFactor_One;
-        } else {
+        } else if (bm == 4u) {
             blend.color.operation = WGPUBlendOperation_Add;
             blend.color.srcFactor = WGPUBlendFactor_Constant;
             blend.color.dstFactor = WGPUBlendFactor_Zero;
+        } else if (bm == 5u) {
+            blend.color.operation = WGPUBlendOperation_Add;
+            blend.color.srcFactor = WGPUBlendFactor_One;
+            blend.color.dstFactor = WGPUBlendFactor_One;
+            frag_entry = may_discard ? "hw_fs_as_add" : "hw_fs_as_add_opaque";
+        } else if (bm == 6u) {
+            blend.color.operation = WGPUBlendOperation_ReverseSubtract;
+            blend.color.srcFactor = WGPUBlendFactor_SrcAlpha;
+            blend.color.dstFactor = WGPUBlendFactor_SrcAlpha;
+            frag_entry = may_discard ? "hw_fs_as_srca" : "hw_fs_as_srca_opaque";
+        } else if (bm == 7u || bm == 8u) {
+            blend.color.operation = WGPUBlendOperation_Add;
+            blend.color.srcFactor = WGPUBlendFactor_Src1;
+            blend.color.dstFactor = WGPUBlendFactor_OneMinusSrc1;
+            frag_mod = g_hw.draw_ds_module;
+            frag_entry = bm == 7u ? (may_discard ? "hw_fs_ds_lerp" : "hw_fs_ds_lerp_opaque")
+                                  : (may_discard ? "hw_fs_ds_lerp_rev" : "hw_fs_ds_lerp_rev_opaque");
         }
         color.blend = &blend;
     }
 
     WGPUFragmentState frag = WGPU_FRAGMENT_STATE_INIT;
-    frag.module = g_hw.draw_module;
-    frag.entryPoint = view((base & 256u) ? "hw_fs" : "hw_fs_opaque");
+    frag.module = frag_mod;
+    frag.entryPoint = view(frag_entry);
     frag.constantCount = 1;
     frag.constants = &scale_const;
     frag.targetCount = 1;
@@ -2421,6 +2476,7 @@ void release_hw() {
     if (g_hw.export_pipeline) wgpuComputePipelineRelease(g_hw.export_pipeline);
     if (g_hw.display_pipeline) wgpuComputePipelineRelease(g_hw.display_pipeline);
     if (g_hw.draw_module) wgpuShaderModuleRelease(g_hw.draw_module);
+    if (g_hw.draw_ds_module) wgpuShaderModuleRelease(g_hw.draw_ds_module);
     if (g_hw.import_color_pl) wgpuPipelineLayoutRelease(g_hw.import_color_pl);
     if (g_hw.import_depth_pl) wgpuPipelineLayoutRelease(g_hw.import_depth_pl);
     if (g_hw.export_pl) wgpuPipelineLayoutRelease(g_hw.export_pl);
@@ -2611,6 +2667,8 @@ void init_hw() {
         pld.bindGroupLayouts = &g_hw.draw_bgl;
         g_hw.draw_pl = wgpuDeviceCreatePipelineLayout(g_device, &pld);
         g_hw.draw_module = make_shader(kHwDrawShader);
+        if (g_dual_source) g_hw.draw_ds_module = make_shader(kHwDrawDsShader);
+        g_hw.dual_source = g_hw.draw_ds_module != nullptr;
     }
 
     // 5. hw_display
@@ -3070,7 +3128,7 @@ void submit(WGPUTextureView present_view = nullptr, WGPUBuffer copy_target = nul
                         cur_pipe = pk;
                         wgpuRenderPassEncoderSetPipeline(rp, get_hw_draw_pipeline(cur_pipe));
                     }
-                    if (cur_pipe >= 512u) {
+                    if (cur_pipe >= 512u && cur_pipe < 2560u) {
                         const std::uint32_t fix = p[8] >> 16;
                         if (fix != cur_fix) {
                             cur_fix = fix;
@@ -3510,7 +3568,8 @@ bool init(Mode m) {
     limits.maxBufferSize = supported.maxBufferSize;
     WGPUDeviceDescriptor dd = WGPU_DEVICE_DESCRIPTOR_INIT;
     dd.requiredLimits = &limits;
-    const WGPUFeatureName timestamp_feature = WGPUFeatureName_TimestampQuery;
+    WGPUFeatureName required_features[2]{};
+    std::size_t required_feature_count = 0;
 #ifdef __EMSCRIPTEN__
     // Timing readbacks add asynchronous GPU work; browser play opts in for diagnostics.
     bool timestamps = false;
@@ -3520,9 +3579,12 @@ bool init(Mode m) {
     if (const char *value = std::getenv("PS2_GPU_TIMESTAMPS")) timestamps = std::atoi(value) != 0;
     timestamps = timestamps || (kDiagnostics && std::getenv("PS2_GPU_PROFILE") != nullptr);
     g_timestamps = timestamps && wgpuAdapterHasFeature(adapter, WGPUFeatureName_TimestampQuery);
-    if (g_timestamps) {
-        dd.requiredFeatureCount = 1;
-        dd.requiredFeatures = &timestamp_feature;
+    if (g_timestamps) required_features[required_feature_count++] = WGPUFeatureName_TimestampQuery;
+    g_dual_source = wgpuAdapterHasFeature(adapter, WGPUFeatureName_DualSourceBlending);
+    if (g_dual_source) required_features[required_feature_count++] = WGPUFeatureName_DualSourceBlending;
+    if (required_feature_count) {
+        dd.requiredFeatureCount = required_feature_count;
+        dd.requiredFeatures = required_features;
     }
     dd.uncapturedErrorCallbackInfo.callback = on_error;
 #ifdef __EMSCRIPTEN__

@@ -190,7 +190,7 @@ fn rt_to_vram(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 )wgsl";
 
-inline constexpr char kHwDrawShader[] = R"wgsl(
+#define PS2_HW_DRAW_BODY_WGSL R"wgsl(
 struct Params {
     v: array<vec4<u32>, 16>,
 }
@@ -465,11 +465,10 @@ fn hw_shade_pre_ate(in: VsOut, setup_at: u32, s_flags: u32, s_modes: u32) -> vec
     return vec4<f32>(f32(r), f32(g), f32(b), f32(a));
 }
 
-fn hw_finalize_color(c: vec4<f32>, fog_in: f32, setup_at: u32, s_flags: u32) -> vec4<f32> {
+fn hw_apply_fog(c: vec4<f32>, fog_in: f32, setup_at: u32, s_flags: u32) -> vec4<f32> {
     var r = i32(c.x);
     var g = i32(c.y);
     var b = i32(c.z);
-    let a = i32(c.w);
     if ((s_flags & F_FGE) != 0u) {
         let f = clamp255(i32(fog_in));
         let fogcol = data[setup_at + 21u];
@@ -480,14 +479,44 @@ fn hw_finalize_color(c: vec4<f32>, fog_in: f32, setup_at: u32, s_flags: u32) -> 
         g = (f * g + (255 - f) * fg) >> 8u;
         b = (f * b + (255 - f) * fb) >> 8u;
     }
+    return vec4<f32>(f32(r), f32(g), f32(b), c.w);
+}
 
-    var out_a = u32(a & 0xFF);
+fn hw_finalize_color(c: vec4<f32>, fog_in: f32, setup_at: u32, s_flags: u32) -> vec4<f32> {
+    let fc = hw_apply_fog(c, fog_in, setup_at, s_flags);
+    var out_a = u32(i32(fc.w) & 0xFF);
     if ((s_flags & F_FBA) != 0u) {
         out_a = out_a | 0x80u;
     }
-    return vec4<f32>(f32(r), f32(g), f32(b), f32(out_a)) / 255.0;
+    return vec4<f32>(fc.x, fc.y, fc.z, f32(out_a)) / 255.0;
 }
 
+fn hw_fs_discard_test(in: VsOut, setup_at: u32, s_flags: u32, s_modes: u32) -> vec4<f32> {
+    let scanmsk = (s_modes >> 28u) & 3u;
+    if (scanmsk >= 2u) {
+        let y = u32(in.pos.y) / SCALE;
+        if ((scanmsk == 2u && (y & 1u) == 0u) || (scanmsk == 3u && (y & 1u) != 0u)) {
+            discard;
+        }
+    }
+    let c = hw_shade_pre_ate(in, setup_at, s_flags, s_modes);
+    if ((s_flags & F_ATE) != 0u) {
+        let av = u32(c.w);
+        let aref = data[setup_at + 8u];
+        let passing = select(select(0x3Au, 0xE2u, av > aref), 0x8Eu, av < aref);
+        if ((passing & (1u << (s_modes & 7u))) == 0u) {
+            let fail = (s_modes >> 4u) & 3u;
+            if (fail == 0u) {
+                discard;
+            }
+        }
+    }
+    return c;
+}
+)wgsl"
+
+inline constexpr char kHwDrawShader[] = PS2_HW_DRAW_BODY_WGSL
+    R"wgsl(
 @fragment
 fn hw_fs_opaque(in: VsOut) -> @location(0) vec4<f32> {
     let setup_idx = in.setup_and_mask & 0xFFFFu;
@@ -504,29 +533,118 @@ fn hw_fs(in: VsOut) -> @location(0) vec4<f32> {
     let setup_at = params[in.param_base].y + setup_idx * SETUP_WORDS;
     let s_flags = data[setup_at];
     let s_modes = data[setup_at + 7u];
-
-    let scanmsk = (s_modes >> 28u) & 3u;
-    if (scanmsk >= 2u) {
-        let y = u32(in.pos.y) / SCALE;
-        if ((scanmsk == 2u && (y & 1u) == 0u) || (scanmsk == 3u && (y & 1u) != 0u)) {
-            discard;
-        }
-    }
-
-    let c = hw_shade_pre_ate(in, setup_at, s_flags, s_modes);
-    if ((s_flags & F_ATE) != 0u) {
-        let av = u32(c.w);
-        let aref = data[setup_at + 8u];
-        let passing = select(select(0x3Au, 0xE2u, av > aref), 0x8Eu, av < aref);
-        if ((passing & (1u << (s_modes & 7u))) == 0u) {
-            let fail = (s_modes >> 4u) & 3u;
-            if (fail == 0u) {
-                discard;
-            }
-        }
-    }
-
+    let c = hw_fs_discard_test(in, setup_at, s_flags, s_modes);
     return hw_finalize_color(c, in.stqf.w, setup_at, s_flags);
+}
+
+fn hw_pack_as_add(c: vec4<f32>, fog_in: f32, setup_at: u32, s_flags: u32) -> vec4<f32> {
+    let fc = hw_apply_fog(c, fog_in, setup_at, s_flags);
+    let a = i32(fc.w);
+    let r = clamp255((i32(fc.x) * a) >> 7u);
+    let g = clamp255((i32(fc.y) * a) >> 7u);
+    let b = clamp255((i32(fc.z) * a) >> 7u);
+    var out_a = u32(a & 0xFF);
+    if ((s_flags & F_FBA) != 0u) {
+        out_a = out_a | 0x80u;
+    }
+    return vec4<f32>(f32(r), f32(g), f32(b), f32(out_a)) / 255.0;
+}
+
+@fragment
+fn hw_fs_as_add_opaque(in: VsOut) -> @location(0) vec4<f32> {
+    let setup_idx = in.setup_and_mask & 0xFFFFu;
+    let setup_at = params[in.param_base].y + setup_idx * SETUP_WORDS;
+    let s_flags = data[setup_at];
+    let s_modes = data[setup_at + 7u];
+    let c = hw_shade_pre_ate(in, setup_at, s_flags, s_modes);
+    return hw_pack_as_add(c, in.stqf.w, setup_at, s_flags);
+}
+
+@fragment
+fn hw_fs_as_add(in: VsOut) -> @location(0) vec4<f32> {
+    let setup_idx = in.setup_and_mask & 0xFFFFu;
+    let setup_at = params[in.param_base].y + setup_idx * SETUP_WORDS;
+    let s_flags = data[setup_at];
+    let s_modes = data[setup_at + 7u];
+    let c = hw_fs_discard_test(in, setup_at, s_flags, s_modes);
+    return hw_pack_as_add(c, in.stqf.w, setup_at, s_flags);
+}
+
+@fragment
+fn hw_fs_as_srca_opaque(in: VsOut) -> @location(0) vec4<f32> {
+    let setup_idx = in.setup_and_mask & 0xFFFFu;
+    let setup_at = params[in.param_base].y + setup_idx * SETUP_WORDS;
+    let s_flags = data[setup_at];
+    let s_modes = data[setup_at + 7u];
+    let c = hw_shade_pre_ate(in, setup_at, s_flags, s_modes);
+    let fc = hw_apply_fog(c, in.stqf.w, setup_at, s_flags);
+    return vec4<f32>(fc.xyz / 255.0, min(fc.w, 128.0) / 128.0);
+}
+
+@fragment
+fn hw_fs_as_srca(in: VsOut) -> @location(0) vec4<f32> {
+    let setup_idx = in.setup_and_mask & 0xFFFFu;
+    let setup_at = params[in.param_base].y + setup_idx * SETUP_WORDS;
+    let s_flags = data[setup_at];
+    let s_modes = data[setup_at + 7u];
+    let c = hw_fs_discard_test(in, setup_at, s_flags, s_modes);
+    let fc = hw_apply_fog(c, in.stqf.w, setup_at, s_flags);
+    return vec4<f32>(fc.xyz / 255.0, min(fc.w, 128.0) / 128.0);
+}
+)wgsl";
+
+inline constexpr char kHwDrawDsShader[] = "enable dual_source_blending;\n" PS2_HW_DRAW_BODY_WGSL
+                                          R"wgsl(
+struct DsOut {
+    @location(0) @blend_src(0) c0: vec4<f32>,
+    @location(0) @blend_src(1) c1: vec4<f32>,
+}
+
+fn hw_pack_ds(c: vec4<f32>, fog_in: f32, setup_at: u32, s_flags: u32, rev: bool) -> DsOut {
+    let fin = hw_finalize_color(c, fog_in, setup_at, s_flags);
+    let f = min(c.w, 128.0) / 128.0;
+    let w = select(f, 1.0 - f, rev);
+    return DsOut(fin, vec4<f32>(w, w, w, 1.0));
+}
+
+@fragment
+fn hw_fs_ds_lerp_opaque(in: VsOut) -> DsOut {
+    let setup_idx = in.setup_and_mask & 0xFFFFu;
+    let setup_at = params[in.param_base].y + setup_idx * SETUP_WORDS;
+    let s_flags = data[setup_at];
+    let s_modes = data[setup_at + 7u];
+    let c = hw_shade_pre_ate(in, setup_at, s_flags, s_modes);
+    return hw_pack_ds(c, in.stqf.w, setup_at, s_flags, false);
+}
+
+@fragment
+fn hw_fs_ds_lerp(in: VsOut) -> DsOut {
+    let setup_idx = in.setup_and_mask & 0xFFFFu;
+    let setup_at = params[in.param_base].y + setup_idx * SETUP_WORDS;
+    let s_flags = data[setup_at];
+    let s_modes = data[setup_at + 7u];
+    let c = hw_fs_discard_test(in, setup_at, s_flags, s_modes);
+    return hw_pack_ds(c, in.stqf.w, setup_at, s_flags, false);
+}
+
+@fragment
+fn hw_fs_ds_lerp_rev_opaque(in: VsOut) -> DsOut {
+    let setup_idx = in.setup_and_mask & 0xFFFFu;
+    let setup_at = params[in.param_base].y + setup_idx * SETUP_WORDS;
+    let s_flags = data[setup_at];
+    let s_modes = data[setup_at + 7u];
+    let c = hw_shade_pre_ate(in, setup_at, s_flags, s_modes);
+    return hw_pack_ds(c, in.stqf.w, setup_at, s_flags, true);
+}
+
+@fragment
+fn hw_fs_ds_lerp_rev(in: VsOut) -> DsOut {
+    let setup_idx = in.setup_and_mask & 0xFFFFu;
+    let setup_at = params[in.param_base].y + setup_idx * SETUP_WORDS;
+    let s_flags = data[setup_at];
+    let s_modes = data[setup_at + 7u];
+    let c = hw_fs_discard_test(in, setup_at, s_flags, s_modes);
+    return hw_pack_ds(c, in.stqf.w, setup_at, s_flags, true);
 }
 )wgsl";
 
@@ -573,5 +691,6 @@ fn hw_display(@builtin(global_invocation_id) gid: vec3<u32>) {
 )wgsl";
 
 #undef PS2_HW_COMMON_WGSL
+#undef PS2_HW_DRAW_BODY_WGSL
 
 } // namespace ps2::gs::gpu
