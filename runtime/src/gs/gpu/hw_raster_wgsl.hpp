@@ -190,6 +190,34 @@ fn rt_to_vram(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 )wgsl";
 
+inline constexpr char kHwAtlasPackShader[] = R"wgsl(
+struct Params {
+    v: array<vec4<u32>, 16>,
+}
+
+@group(0) @binding(0) var<storage, read> decoded: array<u32>;
+@group(0) @binding(1) var<uniform> params: Params;
+@group(0) @binding(2) var atlas: texture_storage_2d<rgba8unorm, write>;
+
+fn prm(i: u32) -> u32 {
+    return params.v[i / 4u][i % 4u];
+}
+
+@compute @workgroup_size(8, 8)
+fn pack_atlas(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let w = prm(1u);
+    let h = prm(2u);
+    if (gid.x >= w + 2u || gid.y >= h + 2u) {
+        return;
+    }
+    // Wrap a 1-px border on all sides so REPEAT bilinear sampling never bleeds across tiles.
+    let tx = (gid.x + w - 1u) & (w - 1u);
+    let ty = (gid.y + h - 1u) & (h - 1u);
+    let c = decoded[prm(0u) + ty * w + tx];
+    textureStore(atlas, vec2<u32>(prm(3u) + gid.x, prm(4u) + gid.y), unpack4x8unorm(c));
+}
+)wgsl";
+
 #define PS2_HW_DRAW_BODY_WGSL R"wgsl(
 struct Params {
     v: array<vec4<u32>, 16>,
@@ -198,8 +226,12 @@ struct Params {
 @group(0) @binding(0) var<storage, read> data: array<u32>;
 @group(0) @binding(1) var<storage, read> decoded: array<u32>;
 @group(0) @binding(2) var<storage, read> params: array<vec4<u32>>;
+@group(0) @binding(3) var atlas_tex: texture_2d<f32>;
+@group(0) @binding(4) var atlas_samp: sampler;
 
 override SCALE: u32 = 1u;
+
+const ATLAS_INV: f32 = 1.0 / 2048.0;
 
 const PRIM_WORDS: u32 = 13u;
 const SETUP_WORDS: u32 = 25u;
@@ -240,8 +272,8 @@ fn hw_vs(@builtin(vertex_index) vidx: u32, @builtin(instance_index) inst: u32) -
     let vx = (f32(xy & 0xFFFFu) - f32(origin & 0xFFFFu)) * 0.0625;
     let vy = (f32(xy >> 16u) - f32(origin >> 16u)) * 0.0625;
 
-    let rt_w = f32(pv0.w);
-    let rt_h = f32(pv1.x);
+    let rt_w = f32(pv0.w & 0xFFFFu);
+    let rt_h = f32(pv0.w >> 16u);
     let x_ndc = ((vx * f32(SCALE) + 0.5) / rt_w) * 2.0 - 1.0;
     let y_ndc = 1.0 - ((vy * f32(SCALE) + 0.5) / rt_h) * 2.0;
 
@@ -405,7 +437,38 @@ fn hw_shade_pre_ate(in: VsOut, setup_at: u32, s_flags: u32, s_modes: u32) -> vec
             v = in.stqf.y * inv_q * f32(1u << th);
         }
         var t: u32;
-        if ((s_flags & F_BILINEAR) == 0u) {
+        let setup_idx = in.setup_and_mask & 0xFFFFu;
+        let axy = data[params[in.param_base + 1u].x + setup_idx];
+        if (axy != 0xFFFFFFFFu && wms < 3u && wmt < 3u) {
+            let ax = axy & 0xFFFFu;
+            let ay = axy >> 16u;
+            if ((s_flags & F_BILINEAR) != 0u) {
+                let wf = f32(1u << tw);
+                let hf = f32(1u << th);
+                var su: f32;
+                var sv: f32;
+                if (wms == 0u) {
+                    su = fract(u / wf) * wf;
+                } else if (wms == 1u) {
+                    su = clamp(u, 0.5, wf - 0.5);
+                } else {
+                    su = clamp(u, f32(minu) + 0.5, f32(maxu) + 0.5);
+                }
+                if (wmt == 0u) {
+                    sv = fract(v / hf) * hf;
+                } else if (wmt == 1u) {
+                    sv = clamp(v, 0.5, hf - 0.5);
+                } else {
+                    sv = clamp(v, f32(minv) + 0.5, f32(maxv) + 0.5);
+                }
+                let uv = vec2<f32>(f32(ax) + su, f32(ay) + sv) * ATLAS_INV;
+                t = pack4x8unorm(textureSampleLevel(atlas_tex, atlas_samp, uv, 0.0));
+            } else {
+                let tx = wrap_coord(i32(floor(u)), 1 << tw, wms, minu, maxu);
+                let ty = wrap_coord(i32(floor(v)), 1 << th, wmt, minv, maxv);
+                t = pack4x8unorm(textureLoad(atlas_tex, vec2<i32>(i32(ax) + tx, i32(ay) + ty), 0));
+            }
+        } else if ((s_flags & F_BILINEAR) == 0u) {
             let tx = u32(wrap_coord(i32(floor(u)), 1 << tw, wms, minu, maxu));
             let ty = u32(wrap_coord(i32(floor(v)), 1 << th, wmt, minv, maxv));
             t = decoded[dec + (ty << tw) + tx];

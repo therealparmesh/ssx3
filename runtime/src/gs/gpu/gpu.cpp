@@ -325,14 +325,15 @@ enum Pipeline {
     kHwDraw,
     kHwExport,
     kHwDisplay,
+    kHwAtlasPack,
     kPipelines
 };
 constexpr std::uint32_t kRoPipelineMask =
     (1u << kCopyRead) | (1u << kLoadClut) | (1u << kDisplay) | (1u << kResolve) | (1u << kSnapshot) | (1u << kDecode);
 
-const char *const kEntryPoints[kPipelines] = {"upload",          "copy_read",       "copy_write", "load_clut", "display",
-                                              "raster",          "resolve",         "snapshot",   "decode",    "raster",
-                                              "hw_import_color", "hw_import_depth", "hw_draw",    "hw_export", "hw_display"};
+const char *const kEntryPoints[kPipelines] = {"upload",  "copy_read", "copy_write", "load_clut",    "display",         "raster",
+                                              "resolve", "snapshot",  "decode",     "raster",       "hw_import_color", "hw_import_depth",
+                                              "hw_draw", "hw_export", "hw_display", "hw_atlas_pack"};
 
 constexpr std::uint32_t kParamStride = 256;
 // Only GPU dynamic offsets require a 256-byte stride. Bound the payload at
@@ -495,6 +496,7 @@ struct Recovery {
     struct SnapshotDecode {
         std::uint32_t key[9];
         std::uint32_t offset;
+        std::uint32_t atlas_xy;
     };
     // Keep the original 12 MiB reserve for in-flight checkpoints. Only
     // allocate the pages touched by writes, including during slow maps.
@@ -504,6 +506,8 @@ struct Recovery {
     std::unique_ptr<std::uint32_t[]> snapshot;
     SnapshotHw pending_hw{}, snapshot_hw{};
     std::vector<SnapshotDecode> pending_decodes, snapshot_decodes;
+    std::uint32_t pending_atlas_x = 0, pending_atlas_y = 0, pending_atlas_row_h = 0;
+    std::uint32_t snapshot_atlas_x = 0, snapshot_atlas_y = 0, snapshot_atlas_row_h = 0;
     DirtyVram dirty{~0ull}, captured;
     unsigned capture_bytes = 0;
     std::vector<Record> records;
@@ -1154,15 +1158,18 @@ bool rendered(const Range &r) {
 
 struct Decode {
     std::uint32_t setup, offset, words;
+    std::uint32_t w, h, atlas_xy;
     Range range;
 };
 struct CachedDecode {
     std::uint64_t hash;
     std::uint32_t key[9];
     std::uint32_t offset;
+    std::uint32_t atlas_xy;
     Range range;
 };
 std::vector<Decode> g_decodes;
+std::vector<std::uint32_t> g_batch_atlas_xy;
 std::vector<CachedDecode> g_decoded_cache;
 struct DecodedCacheIndex {
     static constexpr std::uint32_t kEmpty = ~0u;
@@ -1236,32 +1243,64 @@ struct HwTarget {
 
 static constexpr std::uint32_t kHwBlendModes = 9u; // 0=opaque, 1..4=FIX, 5=As add, 6=As rev-sub(aMasked), 7=As lerp(DS), 8=As lerp rev(DS)
 static constexpr std::uint32_t kHwDrawPipelines = 512u * kHwBlendModes;
+static constexpr std::uint32_t kHwAtlasSize = 2048u;
 
 struct HwState {
     bool enabled = false;
     bool dual_source = false;
     std::uint32_t max_tex_dim = 2048;
+    std::uint32_t atlas_x = 0, atlas_y = 0, atlas_row_h = 0;
     WGPUBindGroupLayout import_color_bgl = nullptr;
     WGPUBindGroupLayout import_depth_bgl = nullptr;
     WGPUBindGroupLayout export_bgl = nullptr;
     WGPUBindGroupLayout draw_bgl = nullptr;
     WGPUBindGroupLayout display_bgl = nullptr;
+    WGPUBindGroupLayout atlas_pack_bgl = nullptr;
     WGPUPipelineLayout import_color_pl = nullptr;
     WGPUPipelineLayout import_depth_pl = nullptr;
     WGPUPipelineLayout export_pl = nullptr;
     WGPUPipelineLayout draw_pl = nullptr;
     WGPUPipelineLayout display_pl = nullptr;
+    WGPUPipelineLayout atlas_pack_pl = nullptr;
     WGPUComputePipeline import_color_pipeline = nullptr;
     WGPURenderPipeline import_depth_pipeline = nullptr;
     WGPUComputePipeline export_pipeline = nullptr;
     WGPUComputePipeline display_pipeline = nullptr;
+    WGPUComputePipeline atlas_pack_pipeline = nullptr;
     WGPUShaderModule draw_module = nullptr;
     WGPUShaderModule draw_ds_module = nullptr;
+    WGPUTexture atlas_tex = nullptr;
+    WGPUTextureView atlas_view = nullptr;
+    WGPUSampler atlas_sampler = nullptr;
     WGPUBindGroup import_depth_bg = nullptr;
     WGPUBindGroup draw_bg = nullptr;
+    WGPUBindGroup atlas_pack_bg = nullptr;
     WGPURenderPipeline draw_pipelines[kHwDrawPipelines] = {};
     HwTarget target{};
 } g_hw;
+
+inline void reset_hw_atlas() {
+    g_hw.atlas_x = 0;
+    g_hw.atlas_y = 0;
+    g_hw.atlas_row_h = 0;
+}
+
+inline std::uint32_t alloc_hw_atlas(std::uint32_t w, std::uint32_t h) {
+    if (!g_hw.atlas_tex) return 0xFFFFFFFFu;
+    const std::uint32_t pw = w + 2u, ph = h + 2u;
+    if (pw > kHwAtlasSize || ph > kHwAtlasSize) return 0xFFFFFFFFu;
+    if (g_hw.atlas_x + pw > kHwAtlasSize) {
+        g_hw.atlas_y += g_hw.atlas_row_h;
+        g_hw.atlas_x = 0;
+        g_hw.atlas_row_h = 0;
+    }
+    if (g_hw.atlas_y + ph > kHwAtlasSize) return 0xFFFFFFFFu;
+    const std::uint32_t ax = g_hw.atlas_x + 1u;
+    const std::uint32_t ay = g_hw.atlas_y + 1u;
+    g_hw.atlas_x += pw;
+    g_hw.atlas_row_h = std::max(g_hw.atlas_row_h, ph);
+    return ax | (ay << 16);
+}
 
 void sync_hw_to_vram(bool sync_fb = true, bool sync_z = true) {
     HwTarget &t = g_hw.target;
@@ -1499,6 +1538,7 @@ void invalidate_decoded_range(const Range &r) {
     if (r.hi > kMemorySize) {
         g_decoded_cache.clear();
         g_decoded_index.clear();
+        reset_hw_atlas();
         return;
     }
     bool removed = false;
@@ -1522,6 +1562,7 @@ bool plan_decodes(std::uint32_t prims, bool force_allow = false) {
     bool complete = true;
     std::uint32_t reused = 0, textured = 0;
     const std::uint32_t setups = static_cast<std::uint32_t>(b.setups.size() / kSetupWords);
+    g_batch_atlas_xy.resize(setups, 0xFFFFFFFFu);
     static const int kKey[] = {12, 13, 14, 15, 16, 17, 20, 22};
     for (std::uint32_t i = b.prepared_setups; i < setups; ++i) {
         std::uint32_t *w = b.setups.data() + i * kSetupWords;
@@ -1551,6 +1592,7 @@ bool plan_decodes(std::uint32_t prims, bool force_allow = false) {
         const std::uint64_t h = hash_decode_key(key);
         if (const CachedDecode *c = g_decoded_index.find(g_decoded_cache, h, key)) {
             w[24] = c->offset;
+            g_batch_atlas_xy[i] = c->atlas_xy;
             ++reused;
             continue;
         }
@@ -1564,12 +1606,16 @@ bool plan_decodes(std::uint32_t prims, bool force_allow = false) {
             complete = false;
             continue;
         }
+        const std::uint32_t tex_w = 1u << tw, tex_h = 1u << th;
+        const std::uint32_t atlas_xy = g_hw.enabled ? alloc_hw_atlas(tex_w, tex_h) : 0xFFFFFFFFu;
         w[24] = g_decoded_used;
-        g_decodes.push_back({i, g_decoded_used, words, tex_range});
+        g_batch_atlas_xy[i] = atlas_xy;
+        g_decodes.push_back({i, g_decoded_used, words, tex_w, tex_h, atlas_xy, tex_range});
         CachedDecode entry{};
         entry.hash = h;
         std::memcpy(entry.key, key, sizeof key);
         entry.offset = g_decoded_used;
+        entry.atlas_xy = atlas_xy;
         entry.range = tex_range;
         const auto idx = static_cast<std::uint32_t>(g_decoded_cache.size());
         g_decoded_cache.push_back(entry);
@@ -1768,12 +1814,22 @@ void flush_batch(int independent_rows) {
             total += d.words;
         }
         dispatch_linear(kDecode, total, push_params({records_offset, count, total}));
+        if (g_hw.enabled && g_hw.atlas_pack_pipeline) {
+            for (const Decode &d : g_decodes) {
+                if (d.atlas_xy == 0xFFFFFFFFu) continue;
+                const std::uint32_t dst_x = (d.atlas_xy & 0xFFFFu) - 1u;
+                const std::uint32_t dst_y = (d.atlas_xy >> 16) - 1u;
+                const std::uint32_t p = push_params({d.offset, d.w, d.h, dst_x, dst_y});
+                g_commands.push_back({kHwAtlasPack, (d.w + 9u) / 8u, (d.h + 9u) / 8u, p});
+            }
+        }
     }
     if (retain) {
         b.prepared_setups = b.setup_count;
         b.prepared_prims = prims;
         b.independent_rows = independent_rows;
         g_batch_reads.clear();
+        g_batch_atlas_xy.clear();
         return;
     }
     const auto attribute_offset = arena_append(b.attributes.words.get(), b.attributes.used * sizeof(std::uint32_t));
@@ -1801,6 +1857,8 @@ void flush_batch(int independent_rows) {
         }
         const std::uint32_t rt_w = t.native_w * g_scale;
         const std::uint32_t rt_h = t.native_h * g_scale;
+        const std::uint32_t rt_wh = rt_w | (rt_h << 16);
+        const std::uint32_t atlas_offset = arena_append(g_batch_atlas_xy.data(), b.setup_count * sizeof(std::uint32_t));
         if (!t.fb_valid) {
             const std::uint32_t iparam = push_params({t.key.fbp, t.key.fbw, t.key.fpsm, rt_w, rt_h});
             g_commands.push_back({kHwImportColor, (rt_w + 7) / 8, (rt_h + 7) / 8, iparam});
@@ -1842,7 +1900,7 @@ void flush_batch(int independent_rows) {
                 t.z_y1 = std::max(t.z_y1, sy + sh);
             }
             const std::uint32_t dp =
-                push_params({prim_offset, setup_offset, attribute_offset, rt_w, rt_h, zmax_val, sc_xy, sc_wh, pk | (fix << 16)});
+                push_params({prim_offset, setup_offset, attribute_offset, rt_wh, atlas_offset, zmax_val, sc_xy, sc_wh, pk | (fix << 16)});
             g_commands.push_back({kHwDraw, first * 3u, count * 3u, dp});
             any_hw_draw = true;
         };
@@ -1917,6 +1975,7 @@ void flush_batch(int independent_rows) {
     b.setup_count = b.prepared_setups = b.prepared_prims = 0;
     b.independent_rows = 0;
     g_batch_reads.clear();
+    g_batch_atlas_xy.clear();
     b.key = ~0ull;
     b.minx = b.miny = 1 << 30;
     b.maxx = b.maxy = -1;
@@ -2315,6 +2374,7 @@ void rebuild_hw_bind_groups() {
     if (!g_hw.enabled) return;
     if (g_hw.import_depth_bg) wgpuBindGroupRelease(g_hw.import_depth_bg);
     if (g_hw.draw_bg) wgpuBindGroupRelease(g_hw.draw_bg);
+    if (g_hw.atlas_pack_bg) wgpuBindGroupRelease(g_hw.atlas_pack_bg);
     {
         WGPUBindGroupEntry e[3] = {WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT};
         e[0].binding = 0;
@@ -2333,7 +2393,8 @@ void rebuild_hw_bind_groups() {
         g_hw.import_depth_bg = wgpuDeviceCreateBindGroup(g_device, &d);
     }
     {
-        WGPUBindGroupEntry e[3] = {WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT};
+        WGPUBindGroupEntry e[5] = {WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT,
+                                   WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT};
         e[0].binding = 0;
         e[0].buffer = g_data;
         e[0].size = WGPU_WHOLE_SIZE;
@@ -2343,11 +2404,31 @@ void rebuild_hw_bind_groups() {
         e[2].binding = 2;
         e[2].buffer = g_params;
         e[2].size = WGPU_WHOLE_SIZE;
+        e[3].binding = 3;
+        e[3].textureView = g_hw.atlas_view;
+        e[4].binding = 4;
+        e[4].sampler = g_hw.atlas_sampler;
         WGPUBindGroupDescriptor d = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
         d.layout = g_hw.draw_bgl;
-        d.entryCount = 3;
+        d.entryCount = 5;
         d.entries = e;
         g_hw.draw_bg = wgpuDeviceCreateBindGroup(g_device, &d);
+    }
+    if (g_hw.atlas_pack_bgl && g_hw.atlas_view) {
+        WGPUBindGroupEntry e[3] = {WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT};
+        e[0].binding = 0;
+        e[0].buffer = g_decoded;
+        e[0].size = WGPU_WHOLE_SIZE;
+        e[1].binding = 1;
+        e[1].buffer = g_params;
+        e[1].size = kParamStride;
+        e[2].binding = 2;
+        e[2].textureView = g_hw.atlas_view;
+        WGPUBindGroupDescriptor d = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+        d.layout = g_hw.atlas_pack_bgl;
+        d.entryCount = 3;
+        d.entries = e;
+        g_hw.atlas_pack_bg = wgpuDeviceCreateBindGroup(g_device, &d);
     }
     rebuild_hw_target_bind_groups();
 }
@@ -2471,22 +2552,32 @@ void release_hw() {
     }
     if (g_hw.import_depth_bg) wgpuBindGroupRelease(g_hw.import_depth_bg);
     if (g_hw.draw_bg) wgpuBindGroupRelease(g_hw.draw_bg);
+    if (g_hw.atlas_pack_bg) wgpuBindGroupRelease(g_hw.atlas_pack_bg);
     if (g_hw.import_color_pipeline) wgpuComputePipelineRelease(g_hw.import_color_pipeline);
     if (g_hw.import_depth_pipeline) wgpuRenderPipelineRelease(g_hw.import_depth_pipeline);
     if (g_hw.export_pipeline) wgpuComputePipelineRelease(g_hw.export_pipeline);
     if (g_hw.display_pipeline) wgpuComputePipelineRelease(g_hw.display_pipeline);
+    if (g_hw.atlas_pack_pipeline) wgpuComputePipelineRelease(g_hw.atlas_pack_pipeline);
     if (g_hw.draw_module) wgpuShaderModuleRelease(g_hw.draw_module);
     if (g_hw.draw_ds_module) wgpuShaderModuleRelease(g_hw.draw_ds_module);
+    if (g_hw.atlas_sampler) wgpuSamplerRelease(g_hw.atlas_sampler);
+    if (g_hw.atlas_view) wgpuTextureViewRelease(g_hw.atlas_view);
+    if (g_hw.atlas_tex) {
+        wgpuTextureDestroy(g_hw.atlas_tex);
+        wgpuTextureRelease(g_hw.atlas_tex);
+    }
     if (g_hw.import_color_pl) wgpuPipelineLayoutRelease(g_hw.import_color_pl);
     if (g_hw.import_depth_pl) wgpuPipelineLayoutRelease(g_hw.import_depth_pl);
     if (g_hw.export_pl) wgpuPipelineLayoutRelease(g_hw.export_pl);
     if (g_hw.draw_pl) wgpuPipelineLayoutRelease(g_hw.draw_pl);
     if (g_hw.display_pl) wgpuPipelineLayoutRelease(g_hw.display_pl);
+    if (g_hw.atlas_pack_pl) wgpuPipelineLayoutRelease(g_hw.atlas_pack_pl);
     if (g_hw.import_color_bgl) wgpuBindGroupLayoutRelease(g_hw.import_color_bgl);
     if (g_hw.import_depth_bgl) wgpuBindGroupLayoutRelease(g_hw.import_depth_bgl);
     if (g_hw.export_bgl) wgpuBindGroupLayoutRelease(g_hw.export_bgl);
     if (g_hw.draw_bgl) wgpuBindGroupLayoutRelease(g_hw.draw_bgl);
     if (g_hw.display_bgl) wgpuBindGroupLayoutRelease(g_hw.display_bgl);
+    if (g_hw.atlas_pack_bgl) wgpuBindGroupLayoutRelease(g_hw.atlas_pack_bgl);
     g_hw = {};
 }
 
@@ -2643,9 +2734,60 @@ void init_hw() {
         wgpuShaderModuleRelease(mod);
     }
 
-    // 4. hw_draw
+    // 4. hw_draw + texture atlas
     {
-        WGPUBindGroupLayoutEntry le[3] = {WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT,
+        WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
+        td.size = {kHwAtlasSize, kHwAtlasSize, 1};
+        td.mipLevelCount = 1;
+        td.sampleCount = 1;
+        td.dimension = WGPUTextureDimension_2D;
+        td.format = WGPUTextureFormat_RGBA8Unorm;
+        td.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_StorageBinding;
+        g_hw.atlas_tex = wgpuDeviceCreateTexture(g_device, &td);
+        if (g_hw.atlas_tex) g_hw.atlas_view = wgpuTextureCreateView(g_hw.atlas_tex, nullptr);
+        WGPUSamplerDescriptor sd = WGPU_SAMPLER_DESCRIPTOR_INIT;
+        sd.addressModeU = WGPUAddressMode_ClampToEdge;
+        sd.addressModeV = WGPUAddressMode_ClampToEdge;
+        sd.addressModeW = WGPUAddressMode_ClampToEdge;
+        sd.magFilter = WGPUFilterMode_Linear;
+        sd.minFilter = WGPUFilterMode_Linear;
+        sd.mipmapFilter = WGPUMipmapFilterMode_Nearest;
+        sd.maxAnisotropy = 1;
+        g_hw.atlas_sampler = wgpuDeviceCreateSampler(g_device, &sd);
+
+        WGPUBindGroupLayoutEntry pe[3] = {WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT,
+                                          WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT};
+        pe[0].binding = 0;
+        pe[0].visibility = WGPUShaderStage_Compute;
+        pe[0].buffer.type = WGPUBufferBindingType_ReadOnlyStorage;
+        pe[1].binding = 1;
+        pe[1].visibility = WGPUShaderStage_Compute;
+        pe[1].buffer.type = WGPUBufferBindingType_Uniform;
+        pe[1].buffer.hasDynamicOffset = true;
+        pe[1].buffer.minBindingSize = kParamStride;
+        pe[2].binding = 2;
+        pe[2].visibility = WGPUShaderStage_Compute;
+        pe[2].storageTexture.access = WGPUStorageTextureAccess_WriteOnly;
+        pe[2].storageTexture.format = WGPUTextureFormat_RGBA8Unorm;
+        pe[2].storageTexture.viewDimension = WGPUTextureViewDimension_2D;
+        WGPUBindGroupLayoutDescriptor pld0 = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+        pld0.entryCount = 3;
+        pld0.entries = pe;
+        g_hw.atlas_pack_bgl = wgpuDeviceCreateBindGroupLayout(g_device, &pld0);
+        WGPUPipelineLayoutDescriptor ppld = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+        ppld.bindGroupLayoutCount = 1;
+        ppld.bindGroupLayouts = &g_hw.atlas_pack_bgl;
+        g_hw.atlas_pack_pl = wgpuDeviceCreatePipelineLayout(g_device, &ppld);
+        WGPUShaderModule pmod = make_shader(kHwAtlasPackShader);
+        WGPUComputePipelineDescriptor pcd = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+        pcd.layout = g_hw.atlas_pack_pl;
+        pcd.compute.module = pmod;
+        pcd.compute.entryPoint = view("pack_atlas");
+        g_hw.atlas_pack_pipeline = wgpuDeviceCreateComputePipeline(g_device, &pcd);
+        wgpuShaderModuleRelease(pmod);
+
+        WGPUBindGroupLayoutEntry le[5] = {WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT,
+                                          WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT,
                                           WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT};
         le[0].binding = 0;
         le[0].visibility = WGPUShaderStage_Vertex | WGPUShaderStage_Fragment;
@@ -2658,8 +2800,15 @@ void init_hw() {
         le[2].buffer.type = WGPUBufferBindingType_ReadOnlyStorage;
         le[2].buffer.hasDynamicOffset = false;
         le[2].buffer.minBindingSize = 0;
+        le[3].binding = 3;
+        le[3].visibility = WGPUShaderStage_Fragment;
+        le[3].texture.sampleType = WGPUTextureSampleType_Float;
+        le[3].texture.viewDimension = WGPUTextureViewDimension_2D;
+        le[4].binding = 4;
+        le[4].visibility = WGPUShaderStage_Fragment;
+        le[4].sampler.type = WGPUSamplerBindingType_Filtering;
         WGPUBindGroupLayoutDescriptor ld = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
-        ld.entryCount = 3;
+        ld.entryCount = 5;
         ld.entries = le;
         g_hw.draw_bgl = wgpuDeviceCreateBindGroupLayout(g_device, &ld);
         WGPUPipelineLayoutDescriptor pld = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
@@ -2707,7 +2856,7 @@ void init_hw() {
     }
 
     if (!g_hw.import_color_pipeline || !g_hw.import_depth_pipeline || !g_hw.export_pipeline || !g_hw.draw_module ||
-        !g_hw.display_pipeline) {
+        !g_hw.display_pipeline || !g_hw.atlas_tex || !g_hw.atlas_view || !g_hw.atlas_sampler || !g_hw.atlas_pack_pipeline) {
         release_hw();
         return;
     }
@@ -2831,6 +2980,7 @@ void profile_submit() {
     g_decoded_used = 0;
     g_decoded_cache.clear();
     g_decoded_index.clear();
+    reset_hw_atlas();
     g_clut_loads = 0;
 }
 #endif
@@ -2868,6 +3018,9 @@ void finish_checkpoint() {
     r.slot = r.pending_slot;
     r.snapshot_hw = r.pending_hw;
     r.snapshot_decodes = std::move(r.pending_decodes);
+    r.snapshot_atlas_x = r.pending_atlas_x;
+    r.snapshot_atlas_y = r.pending_atlas_y;
+    r.snapshot_atlas_row_h = r.pending_atlas_row_h;
     r.pending_decodes.clear();
     r.pending_hw = {};
     const unsigned first = r.cut == r.records.size() ? r.used : r.records[r.cut].start;
@@ -3081,12 +3234,12 @@ void submit(WGPUTextureView present_view = nullptr, WGPUBuffer copy_target = nul
                 ++i;
             } else if (kind == kHwDraw) {
                 const auto &p0 = g_param_records[g_commands[i].param];
-                const std::uint32_t rt_w = p0[3], rt_h = p0[4];
+                const std::uint32_t rt_wh = p0[3];
+                const std::uint32_t rt_w = rt_wh & 0xFFFFu, rt_h = rt_wh >> 16;
                 ensure_hw_target_textures(rt_w, rt_h, &retired_textures);
                 std::size_t j = i + 1;
                 while (j < g_commands.size() && g_commands[j].pipeline == kHwDraw) {
-                    const auto &pj = g_param_records[g_commands[j].param];
-                    if (pj[3] != rt_w || pj[4] != rt_h) break;
+                    if (g_param_records[g_commands[j].param][3] != rt_wh) break;
                     ++j;
                 }
                 WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
@@ -3161,6 +3314,25 @@ void submit(WGPUTextureView present_view = nullptr, WGPUBuffer copy_target = nul
                 wgpuComputePassEncoderEnd(pass);
                 wgpuComputePassEncoderRelease(pass);
                 ++i;
+            } else if (kind == kHwAtlasPack) {
+                WGPUComputePassDescriptor cd = WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;
+                WGPUComputePassEncoder pass = wgpuCommandEncoderBeginComputePass(enc, &cd);
+                ++g_total_passes;
+                wgpuComputePassEncoderSetPipeline(pass, g_hw.atlas_pack_pipeline);
+                std::size_t j = i;
+                while (j < g_commands.size() && g_commands[j].pipeline == kHwAtlasPack) {
+                    const Command &c = g_commands[j];
+#if !defined(__EMSCRIPTEN__) || defined(PS2_DEVELOPER_TOOLS)
+                    if constexpr (kDiagnostics) ++g_dispatches[kind];
+#endif
+                    const std::uint32_t offset = c.param * kParamStride;
+                    wgpuComputePassEncoderSetBindGroup(pass, 0, g_hw.atlas_pack_bg, 1, &offset);
+                    wgpuComputePassEncoderDispatchWorkgroups(pass, c.x, c.y, 1);
+                    ++j;
+                }
+                wgpuComputePassEncoderEnd(pass);
+                wgpuComputePassEncoderRelease(pass);
+                i = j;
             } else { // kHwDisplay
                 const Command &c = g_commands[i];
                 const auto &p = g_param_records[c.param];
@@ -3281,14 +3453,21 @@ void submit(WGPUTextureView present_view = nullptr, WGPUBuffer copy_target = nul
         g_decoded_used = 0;
         g_decoded_cache.clear();
         g_decoded_index.clear();
+        reset_hw_atlas();
 #ifdef __EMSCRIPTEN__
-        if (recovery.enabled && capture) recovery.pending_decodes.clear();
+        if (recovery.enabled && capture) {
+            recovery.pending_decodes.clear();
+            recovery.pending_atlas_x = recovery.pending_atlas_y = recovery.pending_atlas_row_h = 0;
+        }
 #endif
     }
 #ifdef __EMSCRIPTEN__
     else if (recovery.enabled && capture) {
         recovery.pending_decodes.clear();
         recovery.pending_decodes.reserve(g_decoded_cache.size());
+        recovery.pending_atlas_x = g_hw.atlas_x;
+        recovery.pending_atlas_y = g_hw.atlas_y;
+        recovery.pending_atlas_row_h = g_hw.atlas_row_h;
         const bool evict_other_clut = !g_batch.prepared_setups;
         bool removed = false;
         for (std::size_t i = 0; i < g_decoded_cache.size();) {
@@ -3297,6 +3476,7 @@ void submit(WGPUTextureView present_view = nullptr, WGPUBuffer copy_target = nul
                 Recovery::SnapshotDecode sd{};
                 std::memcpy(sd.key, c.key, sizeof sd.key);
                 sd.offset = c.offset;
+                sd.atlas_xy = c.atlas_xy;
                 recovery.pending_decodes.push_back(sd);
                 ++i;
             } else if (evict_other_clut) {
@@ -4217,6 +4397,7 @@ void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, co
     g_decoded_used = 0;
     g_decoded_cache.clear();
     g_decoded_index.clear();
+    reset_hw_atlas();
     g_last_clut.valid = false;
     const std::size_t words = kMemorySize / 4;
     const std::uint32_t from = scale * scale, to = g_scale * g_scale;
@@ -4644,6 +4825,7 @@ bool restore_device() {
     g_decoded_used = 0;
     g_decoded_cache.clear();
     g_decoded_index.clear();
+    reset_hw_atlas();
     g_last_clut.valid = false;
     if (r.have_snapshot) {
         wgpuQueueWriteBuffer(g_queue, g_vram, 0, r.snapshot.get(), g_copy_words * 4);
@@ -4686,7 +4868,23 @@ bool restore_device() {
                 records[i * 4 + 3] = total;
                 total += words;
             }
-            if (total) dispatch_linear(kDecode, total, push_params({records_offset, count, total}));
+            if (total) {
+                dispatch_linear(kDecode, total, push_params({records_offset, count, total}));
+                if (g_hw.enabled && g_hw.atlas_pack_pipeline) {
+                    g_hw.atlas_x = r.snapshot_atlas_x;
+                    g_hw.atlas_y = r.snapshot_atlas_y;
+                    g_hw.atlas_row_h = r.snapshot_atlas_row_h;
+                    for (const auto &sd : r.snapshot_decodes) {
+                        if (sd.atlas_xy == 0xFFFFFFFFu) continue;
+                        const std::uint32_t tw = sd.key[4] & 0xFFu, th = sd.key[4] >> 8;
+                        const std::uint32_t w = 1u << tw, h = 1u << th;
+                        const std::uint32_t dst_x = (sd.atlas_xy & 0xFFFFu) - 1u;
+                        const std::uint32_t dst_y = (sd.atlas_xy >> 16) - 1u;
+                        const std::uint32_t p = push_params({sd.offset, w, h, dst_x, dst_y});
+                        g_commands.push_back({kHwAtlasPack, (w + 9u) / 8u, (h + 9u) / 8u, p});
+                    }
+                }
+            }
         }
         if (g_hw.enabled && r.snapshot_hw.active && (r.snapshot_hw.fb_valid || r.snapshot_hw.z_valid)) {
             const auto &sh = r.snapshot_hw;
