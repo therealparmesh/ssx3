@@ -60,14 +60,23 @@ EM_JS(void, ps2_webgpu_encode_hw_pass,
     pass.setBindGroup(0, WebGPU.getJsObject(binding));
     const words = HEAPU32, table = pipelines >>> 2;
     const pbase = params >>> 2;
-    let curPipe = -1, at = commands >>> 2;
+    let curPipe = -1, curFix = -1, at = commands >>> 2;
     for (let n = 0; n < count; ++n, at += 4) {
         const param = words[at + 3];
         const pat = pbase + param * param_stride_words;
-        const pk = words[pat + 8];
+        const p8 = words[pat + 8];
+        const pk = p8 & 0xFFFF;
         if (pk !== curPipe) {
             pass.setPipeline(WebGPU.getJsObject(words[table + pk]));
             curPipe = pk;
+        }
+        if (pk >= 512) {
+            const fix = p8 >>> 16;
+            if (fix !== curFix) {
+                const f = fix / 128;
+                pass.setBlendConstant([f, f, f, 1]);
+                curFix = fix;
+            }
         }
         const sxy = words[pat + 6], swh = words[pat + 7];
         pass.setScissorRect(sxy & 0xFFFF, sxy >>> 16, swh & 0xFFFF, swh >>> 16);
@@ -1219,8 +1228,13 @@ struct HwTarget {
     WGPUBindGroup import_color_bg = nullptr, export_bg = nullptr, display_bg = nullptr;
     bool fb_valid = false, z_valid = false;
     bool fb_dirty = false, z_dirty = false;
+    std::uint32_t fb_x0 = ~0u, fb_y0 = ~0u, fb_x1 = 0, fb_y1 = 0;
+    std::uint32_t z_x0 = ~0u, z_y0 = ~0u, z_x1 = 0, z_y1 = 0;
     Range fb_range{}, z_range{};
 };
+
+static constexpr std::uint32_t kHwBlendModes = 5u; // 0=opaque, 1..4=FIX blend modes
+static constexpr std::uint32_t kHwDrawPipelines = 512u * kHwBlendModes;
 
 struct HwState {
     bool enabled = false;
@@ -1242,7 +1256,7 @@ struct HwState {
     WGPUShaderModule draw_module = nullptr;
     WGPUBindGroup import_depth_bg = nullptr;
     WGPUBindGroup draw_bg = nullptr;
-    WGPURenderPipeline draw_pipelines[512] = {};
+    WGPURenderPipeline draw_pipelines[kHwDrawPipelines] = {};
     HwTarget target{};
 } g_hw;
 
@@ -1253,14 +1267,50 @@ void sync_hw_to_vram(bool sync_fb = true, bool sync_z = true) {
     const bool do_z = sync_z && t.z_dirty;
     if (!do_fb && !do_z) return;
     const std::uint32_t rt_w = t.native_w * g_scale, rt_h = t.native_h * g_scale;
-    const std::uint32_t flags = (do_fb ? 1u : 0u) | (do_z ? 2u : 0u);
-    const std::uint32_t param =
-        push_params({t.key.fbp, t.key.fbw, t.key.fpsm, t.key.zbp, t.key.zpsm, rt_w, rt_h, flags, z_max(t.key.zpsm)});
-    // Hardware targets can cover more VRAM than the last draw's bounds.
-    g_palettes = {};
-    g_commands.push_back({kHwExport, (rt_w + 7) / 8, (rt_h + 7) / 8, param});
-    if (do_fb) t.fb_dirty = false;
-    if (do_z) t.z_dirty = false;
+    std::uint32_t x0 = ~0u, y0 = ~0u, x1 = 0, y1 = 0;
+    auto grow = [&](std::uint32_t bx0, std::uint32_t by0, std::uint32_t bx1, std::uint32_t by1) {
+        if (bx0 < bx1 && by0 < by1) {
+            x0 = std::min(x0, bx0);
+            y0 = std::min(y0, by0);
+            x1 = std::max(x1, bx1);
+            y1 = std::max(y1, by1);
+        }
+    };
+    if (do_fb) grow(t.fb_x0, t.fb_y0, t.fb_x1, t.fb_y1);
+    if (do_z) grow(t.z_x0, t.z_y0, t.z_x1, t.z_y1);
+    if (x0 >= x1 || y0 >= y1) {
+        x0 = 0;
+        y0 = 0;
+        x1 = rt_w;
+        y1 = rt_h;
+    } else {
+        x0 = std::min(x0, rt_w);
+        y0 = std::min(y0, rt_h);
+        x1 = std::min(x1, rt_w);
+        y1 = std::min(y1, rt_h);
+    }
+    const std::uint32_t rw = x1 > x0 ? x1 - x0 : 0u;
+    const std::uint32_t rh = y1 > y0 ? y1 - y0 : 0u;
+    if (rw && rh) {
+        const std::uint32_t rt_wh = rt_w | (rt_h << 16);
+        const std::uint32_t origin = x0 | (y0 << 16);
+        const std::uint32_t size = rw | (rh << 16);
+        const std::uint32_t fz = ((do_fb ? 1u : 0u) | (do_z ? 2u : 0u)) | (z_max(t.key.zpsm) << 2);
+        const std::uint32_t param = push_params({t.key.fbp, t.key.fbw, t.key.fpsm, t.key.zbp, t.key.zpsm, rt_wh, origin, size, fz});
+        // Hardware targets can cover more VRAM than the last draw's bounds.
+        g_palettes = {};
+        g_commands.push_back({kHwExport, (rw + 7) / 8, (rh + 7) / 8, param});
+    }
+    if (do_fb) {
+        t.fb_dirty = false;
+        t.fb_x0 = t.fb_y0 = ~0u;
+        t.fb_x1 = t.fb_y1 = 0;
+    }
+    if (do_z) {
+        t.z_dirty = false;
+        t.z_x0 = t.z_y0 = ~0u;
+        t.z_x1 = t.z_y1 = 0;
+    }
 }
 
 void sync_hw_range(const Range &r) {
@@ -1322,7 +1372,32 @@ void queue_display(const DisplaySource &src, std::uint32_t mode_h, std::uint32_t
     g_commands.push_back({kDisplay, (src.width * g_scale + 7u) / 8u, (disp_h + 7u) / 8u, param});
 }
 
-std::uint32_t hw_pipeline_key(const std::uint32_t *setup) {
+// Classify exact FIX-based alpha blend modes (0 = opaque, 1..4 = HW blend, ~0u = unsupported).
+inline std::uint32_t hw_blend_mode(const std::uint32_t *w, std::uint32_t &out_fix) {
+    out_fix = 128u;
+    if ((w[0] & 8u) == 0) return 0u;
+    // Require !PABE, COLCLAMP=1, C >= 2 (FIX), FIX <= 128.
+    if ((w[0] & 1024u) != 0 || (w[0] & 2048u) == 0) return ~0u;
+    const std::uint32_t modes = w[7];
+    const std::uint32_t ba = (modes >> 12) & 3u;
+    const std::uint32_t bb = (modes >> 14) & 3u;
+    const std::uint32_t bc = (modes >> 16) & 3u;
+    const std::uint32_t bd = (modes >> 18) & 3u;
+    const std::uint32_t fix = w[9];
+    if (bc < 2u || fix > 128u) return ~0u;
+    out_fix = fix;
+    if (ba == 0u && bb == 1u && bd == 1u) return 1u; // (Cs - Cd) * fix + Cd
+    if (ba == 1u && bb == 0u && bd == 0u) {          // (Cd - Cs) * fix + Cs
+        out_fix = 128u - fix;
+        return 1u;
+    }
+    if (ba == 0u && bb == 2u && bd == 1u) return 2u; // Cs * fix + Cd
+    if (ba == 2u && bb == 0u && bd == 1u) return 3u; // Cd - Cs * fix
+    if (ba == 0u && bb == 2u && bd == 2u) return 4u; // Cs * fix
+    return ~0u;
+}
+
+std::uint32_t hw_pipeline_key(const std::uint32_t *setup, std::uint32_t &out_fix) {
     const std::uint32_t flags = setup[0];
     const std::uint32_t fpsm = setup[3];
     const std::uint32_t fbmsk = setup[4];
@@ -1337,13 +1412,16 @@ std::uint32_t hw_pipeline_key(const std::uint32_t *setup) {
     const std::uint32_t zwrite = (zte && (flags & 32u) == 0) ? 1u : 0u;
     const std::uint32_t zen = zte ? 1u : 0u;
     const bool may_discard = ((modes >> 28) & 3u) >= 2u || ((flags & 64u) != 0 && ((modes >> 4) & 3u) == 0);
-    return cwm | (ztst << 4) | (zwrite << 6) | (zen << 7) | (may_discard ? 256u : 0u);
+    const std::uint32_t bm = hw_blend_mode(setup, out_fix);
+    return cwm | (ztst << 4) | (zwrite << 6) | (zen << 7) | (may_discard ? 256u : 0u) | ((bm < kHwBlendModes ? bm : 0u) * 512u);
 }
 
 inline bool hw_setup_eligible(const std::uint32_t *w) {
     const std::uint32_t flags = w[0], fbmsk = w[4], modes = w[7];
-    // Require !ABE, !DATE, COLCLAMP=1.
-    if ((flags & (8u | 128u)) != 0 || (flags & 2048u) == 0) return false;
+    // Require !DATE, COLCLAMP=1, and either !ABE or an exact FIX-based blend mode.
+    if ((flags & 128u) != 0 || (flags & 2048u) == 0) return false;
+    std::uint32_t fix = 0;
+    if (hw_blend_mode(w, fix) == ~0u) return false;
     // Require byte-aligned FBMSK (each byte 0x00 or 0xFF).
     for (int shift = 0; shift < 32; shift += 8) {
         const std::uint32_t byte = (fbmsk >> shift) & 0xFFu;
@@ -1698,6 +1776,8 @@ void flush_batch(int independent_rows) {
             t.z_valid = false;
             t.fb_dirty = false;
             t.z_dirty = false;
+            t.fb_x0 = t.fb_y0 = t.z_x0 = t.z_y0 = ~0u;
+            t.fb_x1 = t.fb_y1 = t.z_x1 = t.z_y1 = 0;
         }
         const std::uint32_t rt_w = t.native_w * g_scale;
         const std::uint32_t rt_h = t.native_h * g_scale;
@@ -1713,9 +1793,10 @@ void flush_batch(int independent_rows) {
         }
         const std::uint32_t zmax_val = b.zte ? z_max(b.zpsm) : 0xFFFFFFu;
         std::uint32_t run_start = 0;
-        auto setup_draw_state = [&](std::uint32_t si, std::uint32_t &pk, std::uint32_t &sc_xy, std::uint32_t &sc_wh) {
+        bool any_hw_draw = false;
+        auto setup_draw_state = [&](std::uint32_t si, std::uint32_t &pk, std::uint32_t &sc_xy, std::uint32_t &sc_wh, std::uint32_t &fix) {
             const std::uint32_t *w = b.setups.data() + si * kSetupWords;
-            pk = hw_pipeline_key(w);
+            pk = hw_pipeline_key(w, fix);
             const std::uint32_t sx0 = std::min(w[10] & 0xFFFFu, t.native_w) * g_scale;
             const std::uint32_t sy0 = std::min(w[11] & 0xFFFFu, t.native_h) * g_scale;
             const std::uint32_t sx1 = std::min((w[10] >> 16) + 1u, t.native_w) * g_scale;
@@ -1723,28 +1804,46 @@ void flush_batch(int independent_rows) {
             sc_xy = sx0 | (sy0 << 16);
             sc_wh = (sx1 > sx0 ? sx1 - sx0 : 0u) | ((sy1 > sy0 ? sy1 - sy0 : 0u) << 16);
         };
-        std::uint32_t cur_pk = 0, cur_xy = 0, cur_wh = 0;
-        setup_draw_state(0, cur_pk, cur_xy, cur_wh);
-        auto emit_hw_run = [&](std::uint32_t first, std::uint32_t count, std::uint32_t pk, std::uint32_t sc_xy, std::uint32_t sc_wh) {
-            if (!count || (sc_wh & 0xFFFFu) == 0 || (sc_wh >> 16) == 0) return;
-            const std::uint32_t dp = push_params({prim_offset, setup_offset, attribute_offset, rt_w, rt_h, zmax_val, sc_xy, sc_wh, pk});
+        std::uint32_t cur_pk = 0, cur_xy = 0, cur_wh = 0, cur_fix = 128u;
+        setup_draw_state(0, cur_pk, cur_xy, cur_wh, cur_fix);
+        auto emit_hw_run = [&](std::uint32_t first, std::uint32_t count, std::uint32_t pk, std::uint32_t sc_xy, std::uint32_t sc_wh,
+                               std::uint32_t fix) {
+            const std::uint32_t sw = sc_wh & 0xFFFFu, sh = sc_wh >> 16;
+            if (!count || !sw || !sh) return;
+            const std::uint32_t sx = sc_xy & 0xFFFFu, sy = sc_xy >> 16;
+            t.fb_x0 = std::min(t.fb_x0, sx);
+            t.fb_y0 = std::min(t.fb_y0, sy);
+            t.fb_x1 = std::max(t.fb_x1, sx + sw);
+            t.fb_y1 = std::max(t.fb_y1, sy + sh);
+            if (b.zwrite) {
+                t.z_x0 = std::min(t.z_x0, sx);
+                t.z_y0 = std::min(t.z_y0, sy);
+                t.z_x1 = std::max(t.z_x1, sx + sw);
+                t.z_y1 = std::max(t.z_y1, sy + sh);
+            }
+            const std::uint32_t dp =
+                push_params({prim_offset, setup_offset, attribute_offset, rt_w, rt_h, zmax_val, sc_xy, sc_wh, pk | (fix << 16)});
             g_commands.push_back({kHwDraw, first * 3u, count * 3u, dp});
+            any_hw_draw = true;
         };
         for (std::uint32_t si = 1; si < b.setup_count; ++si) {
-            std::uint32_t pk = 0, xy = 0, wh = 0;
-            setup_draw_state(si, pk, xy, wh);
-            if (pk != cur_pk || xy != cur_xy || wh != cur_wh) {
+            std::uint32_t pk = 0, xy = 0, wh = 0, fix = 128u;
+            setup_draw_state(si, pk, xy, wh, fix);
+            if (pk != cur_pk || xy != cur_xy || wh != cur_wh || (pk >= 512u && fix != cur_fix)) {
                 const auto i = b.setup_starts[si - 1];
-                emit_hw_run(run_start, i - run_start, cur_pk, cur_xy, cur_wh);
+                emit_hw_run(run_start, i - run_start, cur_pk, cur_xy, cur_wh, cur_fix);
                 run_start = i;
                 cur_pk = pk;
                 cur_xy = xy;
                 cur_wh = wh;
+                cur_fix = fix;
             }
         }
-        emit_hw_run(run_start, prims - run_start, cur_pk, cur_xy, cur_wh);
-        t.fb_dirty = true;
-        if (b.zwrite) t.z_dirty = true;
+        emit_hw_run(run_start, prims - run_start, cur_pk, cur_xy, cur_wh, cur_fix);
+        if (any_hw_draw) {
+            t.fb_dirty = true;
+            if (b.zwrite) t.z_dirty = true;
+        }
     } else {
         sync_hw_range(fb);
         if (b.zte) sync_hw_range(pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy));
@@ -2219,8 +2318,10 @@ void rebuild_hw_bind_groups() {
 }
 
 WGPURenderPipeline get_hw_draw_pipeline(std::uint32_t key) {
-    const std::uint32_t idx = key & 0x1FFu;
+    const std::uint32_t idx = key < kHwDrawPipelines ? key : 0u;
     if (g_hw.draw_pipelines[idx]) return g_hw.draw_pipelines[idx];
+    const std::uint32_t bm = idx / 512u;
+    const std::uint32_t base = idx % 512u;
     WGPUConstantEntry scale_const = WGPU_CONSTANT_ENTRY_INIT;
     scale_const.key = view("SCALE");
     scale_const.value = static_cast<double>(g_scale);
@@ -2228,15 +2329,39 @@ WGPURenderPipeline get_hw_draw_pipeline(std::uint32_t key) {
     WGPUColorTargetState color = WGPU_COLOR_TARGET_STATE_INIT;
     color.format = WGPUTextureFormat_RGBA8Unorm;
     WGPUColorWriteMask mask = WGPUColorWriteMask_None;
-    if (idx & 1u) mask |= WGPUColorWriteMask_Red;
-    if (idx & 2u) mask |= WGPUColorWriteMask_Green;
-    if (idx & 4u) mask |= WGPUColorWriteMask_Blue;
-    if (idx & 8u) mask |= WGPUColorWriteMask_Alpha;
+    if (base & 1u) mask |= WGPUColorWriteMask_Red;
+    if (base & 2u) mask |= WGPUColorWriteMask_Green;
+    if (base & 4u) mask |= WGPUColorWriteMask_Blue;
+    if (base & 8u) mask |= WGPUColorWriteMask_Alpha;
     color.writeMask = mask;
+    WGPUBlendState blend = WGPU_BLEND_STATE_INIT;
+    if (bm != 0u) {
+        blend.alpha.operation = WGPUBlendOperation_Add;
+        blend.alpha.srcFactor = WGPUBlendFactor_One;
+        blend.alpha.dstFactor = WGPUBlendFactor_Zero;
+        if (bm == 1u) {
+            blend.color.operation = WGPUBlendOperation_Add;
+            blend.color.srcFactor = WGPUBlendFactor_Constant;
+            blend.color.dstFactor = WGPUBlendFactor_OneMinusConstant;
+        } else if (bm == 2u) {
+            blend.color.operation = WGPUBlendOperation_Add;
+            blend.color.srcFactor = WGPUBlendFactor_Constant;
+            blend.color.dstFactor = WGPUBlendFactor_One;
+        } else if (bm == 3u) {
+            blend.color.operation = WGPUBlendOperation_ReverseSubtract;
+            blend.color.srcFactor = WGPUBlendFactor_Constant;
+            blend.color.dstFactor = WGPUBlendFactor_One;
+        } else {
+            blend.color.operation = WGPUBlendOperation_Add;
+            blend.color.srcFactor = WGPUBlendFactor_Constant;
+            blend.color.dstFactor = WGPUBlendFactor_Zero;
+        }
+        color.blend = &blend;
+    }
 
     WGPUFragmentState frag = WGPU_FRAGMENT_STATE_INIT;
     frag.module = g_hw.draw_module;
-    frag.entryPoint = view((idx & 256u) ? "hw_fs" : "hw_fs_opaque");
+    frag.entryPoint = view((base & 256u) ? "hw_fs" : "hw_fs_opaque");
     frag.constantCount = 1;
     frag.constants = &scale_const;
     frag.targetCount = 1;
@@ -2248,12 +2373,12 @@ WGPURenderPipeline get_hw_draw_pipeline(std::uint32_t key) {
         WGPUCompareFunction_GreaterEqual,
         WGPUCompareFunction_Greater,
     };
-    const bool z_en = (idx & 128u) != 0;
-    const bool z_wr = z_en && (idx & 64u) != 0;
+    const bool z_en = (base & 128u) != 0;
+    const bool z_wr = z_en && (base & 64u) != 0;
     WGPUDepthStencilState ds = WGPU_DEPTH_STENCIL_STATE_INIT;
     ds.format = WGPUTextureFormat_Depth32Float;
     ds.depthWriteEnabled = z_wr ? WGPUOptionalBool_True : WGPUOptionalBool_False;
-    ds.depthCompare = z_en ? kCompare[(idx >> 4) & 3u] : WGPUCompareFunction_Always;
+    ds.depthCompare = z_en ? kCompare[(base >> 4) & 3u] : WGPUCompareFunction_Always;
 
     WGPURenderPipelineDescriptor rd = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
     rd.layout = g_hw.draw_pl;
@@ -2529,6 +2654,11 @@ void init_hw() {
         return;
     }
     g_hw.enabled = true;
+    // Pre-warm the hottest opaque render pipelines to avoid mid-race compilation stalls.
+    for (std::uint32_t cwm : {7u, 15u})
+        for (std::uint32_t ztst : {1u, 2u})
+            for (std::uint32_t zw : {0u, 1u})
+                for (std::uint32_t disc : {0u, 256u}) (void)get_hw_draw_pipeline(cwm | (ztst << 4) | (zw << 6) | (1u << 7) | disc);
 }
 
 void rebuild_group() {
@@ -2919,7 +3049,7 @@ void submit(WGPUTextureView present_view = nullptr, WGPUBuffer copy_target = nul
                 wgpuRenderPassEncoderSetViewport(rp, 0.0f, 0.0f, static_cast<float>(rt_w), static_cast<float>(rt_h), 0.0f, 1.0f);
 #if defined(__EMSCRIPTEN__) && !defined(PS2_DEVELOPER_TOOLS)
                 for (std::size_t k = i; k < j; ++k) {
-                    const std::uint32_t pk = g_param_records[g_commands[k].param][8];
+                    const std::uint32_t pk = g_param_records[g_commands[k].param][8] & 0xFFFFu;
                     if (!g_hw.draw_pipelines[pk]) get_hw_draw_pipeline(pk);
                 }
                 static_assert(sizeof(WGPURenderPipeline) == 4 && sizeof(Command) == 16 && sizeof(Pipeline) == 4);
@@ -2928,16 +3058,26 @@ void submit(WGPUTextureView present_view = nullptr, WGPUBuffer copy_target = nul
                                           g_commands.data() + i, static_cast<unsigned>(j - i));
 #else
                 wgpuRenderPassEncoderSetBindGroup(rp, 0, g_hw.draw_bg, 0, nullptr);
-                std::uint32_t cur_pipe = ~0u;
+                std::uint32_t cur_pipe = ~0u, cur_fix = ~0u;
                 for (std::size_t k = i; k < j; ++k) {
                     const Command &c = g_commands[k];
                     const auto &p = g_param_records[c.param];
 #if !defined(__EMSCRIPTEN__) || defined(PS2_DEVELOPER_TOOLS)
                     if constexpr (kDiagnostics) ++g_dispatches[kind];
 #endif
-                    if (p[8] != cur_pipe) {
-                        cur_pipe = p[8];
+                    const std::uint32_t pk = p[8] & 0xFFFFu;
+                    if (pk != cur_pipe) {
+                        cur_pipe = pk;
                         wgpuRenderPassEncoderSetPipeline(rp, get_hw_draw_pipeline(cur_pipe));
+                    }
+                    if (cur_pipe >= 512u) {
+                        const std::uint32_t fix = p[8] >> 16;
+                        if (fix != cur_fix) {
+                            cur_fix = fix;
+                            const double f = static_cast<double>(cur_fix) / 128.0;
+                            const WGPUColor bc = {f, f, f, 1.0};
+                            wgpuRenderPassEncoderSetBlendConstant(rp, &bc);
+                        }
                     }
                     wgpuRenderPassEncoderSetScissorRect(rp, p[6] & 0xFFFFu, p[6] >> 16, p[7] & 0xFFFFu, p[7] >> 16);
                     wgpuRenderPassEncoderDraw(rp, c.y, 1, c.x, c.param);
@@ -2949,7 +3089,7 @@ void submit(WGPUTextureView present_view = nullptr, WGPUBuffer copy_target = nul
             } else if (kind == kHwExport) {
                 const Command &c = g_commands[i];
                 const auto &p = g_param_records[c.param];
-                ensure_hw_target_textures(p[5], p[6], &retired_textures);
+                ensure_hw_target_textures(p[5] & 0xFFFFu, p[5] >> 16, &retired_textures);
                 WGPUComputePassDescriptor cd = WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;
                 WGPUComputePassEncoder pass = wgpuCommandEncoderBeginComputePass(enc, &cd);
                 ++g_total_passes;
@@ -4408,11 +4548,14 @@ bool restore_device() {
         bool active = false, fb_valid = false, z_valid = false, fb_dirty = false, z_dirty = false;
         HwKey key{};
         std::uint32_t native_w = 0, native_h = 0;
+        std::uint32_t fb_x0 = ~0u, fb_y0 = ~0u, fb_x1 = 0, fb_y1 = 0;
+        std::uint32_t z_x0 = ~0u, z_y0 = ~0u, z_x1 = 0, z_y1 = 0;
         Range fb_range{}, z_range{};
     };
     const SavedHwTarget saved_hw{
-        g_hw.target.active, g_hw.target.fb_valid, g_hw.target.z_valid,  g_hw.target.fb_dirty, g_hw.target.z_dirty,
-        g_hw.target.key,    g_hw.target.native_w, g_hw.target.native_h, g_hw.target.fb_range, g_hw.target.z_range,
+        g_hw.target.active,   g_hw.target.fb_valid, g_hw.target.z_valid, g_hw.target.fb_dirty, g_hw.target.z_dirty,  g_hw.target.key,
+        g_hw.target.native_w, g_hw.target.native_h, g_hw.target.fb_x0,   g_hw.target.fb_y0,    g_hw.target.fb_x1,    g_hw.target.fb_y1,
+        g_hw.target.z_x0,     g_hw.target.z_y0,     g_hw.target.z_x1,    g_hw.target.z_y1,     g_hw.target.fb_range, g_hw.target.z_range,
     };
     release_hw();
     wgpuBindGroupRelease(g_group);
@@ -4540,6 +4683,14 @@ bool restore_device() {
         g_hw.target.z_valid = saved_hw.z_valid;
         g_hw.target.fb_dirty = saved_hw.fb_dirty;
         g_hw.target.z_dirty = saved_hw.z_dirty;
+        g_hw.target.fb_x0 = saved_hw.fb_x0;
+        g_hw.target.fb_y0 = saved_hw.fb_y0;
+        g_hw.target.fb_x1 = saved_hw.fb_x1;
+        g_hw.target.fb_y1 = saved_hw.fb_y1;
+        g_hw.target.z_x0 = saved_hw.z_x0;
+        g_hw.target.z_y0 = saved_hw.z_y0;
+        g_hw.target.z_x1 = saved_hw.z_x1;
+        g_hw.target.z_y1 = saved_hw.z_y1;
         g_hw.target.fb_range = saved_hw.fb_range;
         g_hw.target.z_range = saved_hw.z_range;
     }

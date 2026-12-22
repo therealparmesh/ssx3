@@ -138,10 +138,18 @@ fn store_vram(l: Loc, k: u32, value: u32) {
 
 @compute @workgroup_size(8, 8)
 fn rt_to_vram(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let sx = gid.x;
-    let sy = gid.y;
-    let rt_w = prm(5u);
-    let rt_h = prm(6u);
+    let origin = prm(6u);
+    let size = prm(7u);
+    let rw = size & 0xFFFFu;
+    let rh = size >> 16u;
+    if (gid.x >= rw || gid.y >= rh) {
+        return;
+    }
+    let sx = (origin & 0xFFFFu) + gid.x;
+    let sy = (origin >> 16u) + gid.y;
+    let rt_wh = prm(5u);
+    let rt_w = rt_wh & 0xFFFFu;
+    let rt_h = rt_wh >> 16u;
     if (sx >= rt_w || sy >= rt_h) {
         return;
     }
@@ -151,7 +159,8 @@ fn rt_to_vram(@builtin(global_invocation_id) gid: vec3<u32>) {
     let ry = sy - px_y * SCALE;
     let k = ry * SCALE + rx;
     let fbw = prm(1u);
-    let flags = prm(7u);
+    let fz = prm(8u);
+    let flags = fz & 3u;
     if ((flags & 1u) != 0u) {
         let fpsm = prm(2u);
         let c = pack4x8unorm(textureLoad(rt_color, vec2<i32>(i32(sx), i32(sy)), 0));
@@ -166,7 +175,7 @@ fn rt_to_vram(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     if ((flags & 2u) != 0u) {
         let zpsm = prm(4u);
-        let zmax = prm(8u);
+        let zmax = fz >> 2u;
         let df = textureLoad(rt_depth, vec2<i32>(i32(sx), i32(sy)), 0);
         let z = min(u32(round(clamp(df, 0.0, 1.0) * f32(zmax))), zmax);
         let zl = addr(fmt_of(zpsm, prm(3u), fbw), px_x, px_y);
