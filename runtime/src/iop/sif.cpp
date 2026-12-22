@@ -446,12 +446,21 @@ void install_iop_side() {
             std::memcpy(g_ram + (dst & (kRamSize - 1)), iop::ram_ptr(src), extra);
             watch_span(dst, extra, "sif:send_cmd");
         }
-        std::vector<std::uint8_t> bytes(size);
-        std::memcpy(bytes.data(), iop::ram_ptr(packet), size);
-        const std::uint32_t words[2] = {(size & 0xFFu) | (extra << 8), dst};
-        std::memcpy(bytes.data(), words, 8);
-        std::memcpy(bytes.data() + 8, &cid, 4);
-        send(bytes.data(), size);
+        if (size <= 256) {
+            alignas(16) std::uint8_t bytes[256];
+            std::memcpy(bytes, iop::ram_ptr(packet), size);
+            const std::uint32_t words[2] = {(size & 0xFFu) | (extra << 8), dst};
+            std::memcpy(bytes, words, 8);
+            std::memcpy(bytes + 8, &cid, 4);
+            send(bytes, size);
+        } else {
+            std::vector<std::uint8_t> bytes(size);
+            std::memcpy(bytes.data(), iop::ram_ptr(packet), size);
+            const std::uint32_t words[2] = {(size & 0xFFu) | (extra << 8), dst};
+            std::memcpy(bytes.data(), words, 8);
+            std::memcpy(bytes.data() + 8, &cid, 4);
+            send(bytes.data(), size);
+        }
         c.r[2] = 1;
     };
     def("sifcmd", 12, "sceSifSendCmd", send_cmd);
@@ -567,17 +576,23 @@ void install_iop_side() {
     def("sifcmd", 28, "sceSifSendCmdIntr", send_cmd);
 }
 
-void fileio_reply(std::uint32_t args, std::uint32_t command, const std::vector<std::uint32_t> &body) {
+void fileio_reply(std::uint32_t args, std::uint32_t command, const std::uint32_t *body, std::size_t count) {
     if (g_fileio_result) {
         const std::uint32_t header[4] = {ee_read<std::uint32_t>(args), command, ee_read<std::uint32_t>(args + 4),
                                          ee_read<std::uint32_t>(args + 8)};
         std::memcpy(g_ram + (g_fileio_result & (kRamSize - 1)), header, 16);
         watch_span(g_fileio_result, 16, "sif:fileio_hdr");
-        std::memcpy(g_ram + (g_fileio_result & (kRamSize - 1)) + 16, body.data(), body.size() * 4);
-        watch_span(g_fileio_result + 16, static_cast<std::uint32_t>(body.size() * 4), "sif:fileio_body");
+        std::memcpy(g_ram + (g_fileio_result & (kRamSize - 1)) + 16, body, count * 4);
+        watch_span(g_fileio_result + 16, static_cast<std::uint32_t>(count * 4), "sif:fileio_body");
     }
     const std::uint32_t packet[4] = {16, 0, 0x80000011u, 0};
     send(packet, 16);
+}
+
+void fileio_reply4(std::uint32_t args, std::uint32_t command, std::uint32_t a, std::uint32_t b = 0, std::uint32_t c = 0,
+                   std::uint32_t d = 0) {
+    const std::uint32_t body[4] = {a, b, c, d};
+    fileio_reply(args, command, body, 4);
 }
 
 bool fileio_async(std::uint32_t method, std::uint32_t args, std::uint32_t, std::uint32_t ret, std::uint32_t) {
@@ -593,36 +608,39 @@ bool fileio_async(std::uint32_t method, std::uint32_t args, std::uint32_t, std::
     case 0: {
         const std::int32_t fd = iop::io::open(text(20), word(12));
         std::fprintf(stderr, "[fileio] open %s -> %d\n", text(20).c_str(), fd);
-        fileio_reply(args, 0, {static_cast<std::uint32_t>(fd), 0, 0, 0});
+        fileio_reply4(args, 0, static_cast<std::uint32_t>(fd));
         return true;
     }
-    case 1: fileio_reply(args, 1, {static_cast<std::uint32_t>(iop::io::close(static_cast<int>(word(12)))), 0, 0, 0}); return true;
+    case 1: fileio_reply4(args, 1, static_cast<std::uint32_t>(iop::io::close(static_cast<int>(word(12))))); return true;
     case 2: {
-        const std::uint32_t size = word(20);
-        std::vector<std::uint8_t> buffer(size);
-        const int n = iop::io::read(static_cast<int>(word(12)), buffer.data(), size);
-        if (n > 0) {
-            std::memcpy(g_ram + (word(16) & (kRamSize - 1)), buffer.data(), static_cast<std::size_t>(n));
-            watch_span(word(16), static_cast<std::uint32_t>(n), "sif:file_read");
+        const std::uint32_t dst = word(16) & (kRamSize - 1), size = word(20);
+        int n;
+        if (size <= kRamSize - dst) {
+            n = iop::io::read(static_cast<int>(word(12)), g_ram + dst, size);
+        } else {
+            std::vector<std::uint8_t> buffer(size);
+            n = iop::io::read(static_cast<int>(word(12)), buffer.data(), size);
+            if (n > 0) std::memcpy(g_ram + dst, buffer.data(), std::min<std::size_t>(static_cast<std::size_t>(n), kRamSize - dst));
         }
-        fileio_reply(args, 2, {static_cast<std::uint32_t>(n), 0, 0, 0});
+        if (n > 0) watch_span(word(16), static_cast<std::uint32_t>(n), "sif:file_read");
+        fileio_reply4(args, 2, static_cast<std::uint32_t>(n));
         return true;
     }
-    case 3: fileio_reply(args, 3, {word(20), 0, 0, 0}); return true;
+    case 3: fileio_reply4(args, 3, word(20)); return true;
     case 4: {
         const std::int64_t pos = iop::io::seek(static_cast<int>(word(12)), static_cast<std::int32_t>(word(16)), static_cast<int>(word(20)));
-        fileio_reply(args, 4, {static_cast<std::uint32_t>(pos), 0, 0, 0});
+        fileio_reply4(args, 4, static_cast<std::uint32_t>(pos));
         return true;
     }
     case 12: {
         std::uint32_t mode = 0, fsize = 0;
         const bool found = iop::io::stat(text(16), mode, fsize);
-        std::vector<std::uint32_t> body(2 + 10, 0);
+        std::uint32_t body[12] = {};
         body[0] = found ? 0u : static_cast<std::uint32_t>(-2);
         body[1] = word(12);
         body[2] = mode;
         body[4] = fsize;
-        fileio_reply(args, 12, body);
+        fileio_reply(args, 12, body, 12);
         return true;
     }
     case 23: {
@@ -637,12 +655,12 @@ bool fileio_async(std::uint32_t method, std::uint32_t args, std::uint32_t, std::
             store<std::uint32_t>(g_ram + out, 0u);
         else if (cmd != 0x430Cu)
             std::fprintf(stderr, "[fileio] devctl %s 0x%X\n", device.c_str(), cmd);
-        fileio_reply(args, 23, {result, 0, 0, 0});
+        fileio_reply4(args, 23, result);
         return true;
     }
     default:
         std::fprintf(stderr, "[fileio] async method %u\n", method);
-        fileio_reply(args, method, {static_cast<std::uint32_t>(-1), 0, 0, 0});
+        fileio_reply4(args, method, static_cast<std::uint32_t>(-1));
         return true;
     }
 }
@@ -734,12 +752,16 @@ void install_servers() {
                 break;
             case 1: result = iop::io::close(static_cast<int>(word(0))); break;
             case 2: {
-                std::vector<std::uint8_t> buffer(word(2));
-                result = iop::io::read(static_cast<int>(word(0)), buffer.data(), word(2));
-                if (result > 0) {
-                    std::memcpy(g_ram + (word(1) & (kRamSize - 1)), buffer.data(), static_cast<std::size_t>(result));
-                    watch_span(word(1), static_cast<std::uint32_t>(result), "sif:file_read");
+                const std::uint32_t dst = word(1) & (kRamSize - 1), size = word(2);
+                if (size <= kRamSize - dst) {
+                    result = iop::io::read(static_cast<int>(word(0)), g_ram + dst, size);
+                } else {
+                    std::vector<std::uint8_t> buffer(size);
+                    result = iop::io::read(static_cast<int>(word(0)), buffer.data(), size);
+                    if (result > 0)
+                        std::memcpy(g_ram + dst, buffer.data(), std::min<std::size_t>(static_cast<std::size_t>(result), kRamSize - dst));
                 }
+                if (result > 0) watch_span(word(1), static_cast<std::uint32_t>(result), "sif:file_read");
                 break;
             }
             case 3: result = static_cast<std::int32_t>(word(2)); break;

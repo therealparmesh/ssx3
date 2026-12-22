@@ -21,7 +21,6 @@ async function startWorkerPlayer(runtimeUrl) {
   Module.discSize = bytes;
   Module.gpuInfo = gpu;
   Module.presentCopy = splitPresenter;
-  Module.inlineVU = true;
   Module.bufferedSurface = !splitPresenter;
   fitCanvas();
   const worker = new Worker(assetUrl('game-runtime-worker.js'), { name: 'ssx3-runtime' });
@@ -54,6 +53,16 @@ async function startWorkerPlayer(runtimeUrl) {
     presenterChannel?.port1.close();
     presenterChannel?.port2.close();
     presenterChannel = null;
+  }
+  let cardWriter = null,
+    cardWriterBusy = false;
+  function stopCardWriter() {
+    if (cardWriter) {
+      cardWriter.onmessage = cardWriter.onerror = cardWriter.onmessageerror = null;
+      cardWriter.terminate();
+      cardWriter = null;
+    }
+    cardWriterBusy = false;
   }
   function presenterError(event) {
     event.preventDefault?.();
@@ -95,6 +104,7 @@ async function startWorkerPlayer(runtimeUrl) {
   }));
   const closeBridge = bridge.close.bind(bridge);
   bridge.close = (...args) => {
+    stopCardWriter();
     stopThreads();
     stopPresenter();
     closeBridge(...args);
@@ -161,32 +171,49 @@ async function startWorkerPlayer(runtimeUrl) {
   Object.defineProperty(Module, 'HEAPU8', { get: () => bridge.heap() });
   Module.callMain = () => bridge.request('start');
   // IndexedDB serializes the entire 8 MiB card synchronously inside put().
-  // Create a sibling only for live saves so that neither rendering nor input
-  // has to wait for that work. flushCard serializes revisions through commit.
+  // Reuse one sibling writer for live saves so that neither rendering nor
+  // input pays worker startup or blocks on that work. flushCard serializes
+  // revisions through commit.
   async function syncCard() {
     const snapshot = await bridge.request('syncCard', [true]);
     if (!snapshot) return;
-    let writer;
-    try {
-      writer = new Worker(assetUrl('game-runtime-worker.js'), { name: 'ssx3-card' });
-    } catch {
-      // Nothing has been submitted. The original IDBFS path is still safe.
-      return bridge.request('syncCard');
+    const reuse = !cardWriterBusy;
+    let writer = reuse ? cardWriter : null;
+    let created = false;
+    if (!writer) {
+      try {
+        writer = new Worker(assetUrl('game-runtime-worker.js'), { name: 'ssx3-card' });
+        created = true;
+      } catch {
+        // Nothing has been submitted. The original IDBFS path is still safe.
+        return bridge.request('syncCard');
+      }
+      if (reuse) cardWriter = writer;
     }
-    let timer;
+    if (reuse) cardWriterBusy = true;
+    let timer,
+      broken = false;
     try {
       await new Promise((resolve, reject) => {
-        timer = setTimeout(() => reject(new Error('Memory-card storage timed out')), 10000);
+        timer = setTimeout(() => {
+          broken = true;
+          reject(new Error('Memory-card storage timed out'));
+        }, 10000);
         writer.onmessage = ({ data }) => (data === null ? resolve() : reject(new Error(String(data))));
         writer.onerror = writer.onmessageerror = (event) => {
           event.preventDefault?.();
+          broken = true;
           reject(new Error(event.message || 'Memory-card writer failed'));
         };
         writer.postMessage(snapshot, [snapshot.entry.contents.buffer]);
       });
     } finally {
       clearTimeout(timer);
-      writer.terminate();
+      writer.onmessage = writer.onerror = writer.onmessageerror = null;
+      if (reuse) {
+        cardWriterBusy = false;
+        if (broken && cardWriter === writer) stopCardWriter();
+      } else if (created) writer.terminate();
     }
   }
   Module.cardFS = {
@@ -204,20 +231,17 @@ async function startWorkerPlayer(runtimeUrl) {
     const transfer = presenterChannel ? [offscreen, presenterChannel.port1] : [offscreen];
     let threadPorts;
     // Firefox can block the owner worker in a nested Worker constructor.
-    // Start its helpers as siblings instead, before handing over the canvas.
-    if (/Firefox\//.test(navigator.userAgent)) {
+    // Start its helper as a sibling instead, before handing over the canvas.
+    if (splitPresenter) {
       threadPorts = [];
-      const helperCount = Module.inlineVU ? 1 : 2;
-      for (let i = 0; i < helperCount; ++i) {
-        const thread = new Worker(assetUrl('game-runtime-worker.js'), { name: 'em-pthread' });
-        threads.push(thread);
-        thread.addEventListener('error', threadError);
-        thread.addEventListener('messageerror', threadError);
-        const { port1, port2 } = new MessageChannel();
-        thread.postMessage({ runtimeUrl: runtimeUrl.href, port: port2 }, [port2]);
-        threadPorts.push(port1);
-        transfer.push(port1);
-      }
+      const thread = new Worker(assetUrl('game-runtime-worker.js'), { name: 'em-pthread' });
+      threads.push(thread);
+      thread.addEventListener('error', threadError);
+      thread.addEventListener('messageerror', threadError);
+      const { port1, port2 } = new MessageChannel();
+      thread.postMessage({ runtimeUrl: runtimeUrl.href, port: port2 }, [port2]);
+      threadPorts.push(port1);
+      transfer.push(port1);
     }
     bridge.start(
       {
@@ -225,7 +249,6 @@ async function startWorkerPlayer(runtimeUrl) {
         runtimeUrl: runtimeUrl.href,
         threadPorts,
         splitPresenter,
-        lowLatency: true,
         presenterPort: presenterChannel?.port1,
         assetBase: new URL(globalThis.SSX3_ASSET_BASE || '.', runtimeUrl).href,
         assetUrls: globalThis.SSX3_ASSET_URLS || null,

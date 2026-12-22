@@ -13,16 +13,18 @@
 namespace ps2::audio {
 
 // Streaming stereo conversion for small clock corrections around 48 kHz.
-// The 96-tap Blackman-windowed sinc retains the audible passband and rejects
+// The 56-tap Kaiser-windowed sinc (beta 7.5, 128 phases, single coefficient
+// table ~28 KiB L1-resident) retains the audible passband and rejects
 // frequencies above the lowest supported output Nyquist frequency. No heap
 // allocation, growing queue, or accumulating floating-point time coordinate.
 class RateConverter {
   public:
     static constexpr double kMinimumRatio = 0.995;
     static constexpr double kMaximumRatio = 1.005;
-    static constexpr std::size_t kTaps = 96, kPhases = 256, kHistory = 128;
+    static constexpr std::size_t kTaps = 56, kPhases = 128, kHistory = 128;
     static constexpr std::size_t kLookahead = kTaps / 2;
     static_assert((kHistory & (kHistory - 1)) == 0 && kHistory > kTaps);
+    static_assert(kTaps % 8 == 0);
 
     static void prepare() { (void)tables(); }
 
@@ -72,7 +74,7 @@ class RateConverter {
                 const float *wl = history_l_.data() + base;
                 const float *wr = history_r_.data() + base;
                 const float *c0 = tbl.c[index].data();
-                const float *cd = tbl.d[index].data();
+                const float *c1 = tbl.c[index + 1].data();
 #ifdef __wasm_simd128__
                 v128_t acc_l0 = wasm_f32x4_splat(0.0f);
                 v128_t acc_l1 = wasm_f32x4_splat(0.0f);
@@ -89,9 +91,12 @@ class RateConverter {
                     }
                 } else {
                     const v128_t vmix = wasm_f32x4_splat(mix);
+                    const v128_t vinv = wasm_f32x4_splat(1.0f - mix);
                     for (std::size_t tap = 0; tap < kTaps; tap += 8) {
-                        const v128_t w0 = wasm_f32x4_add(wasm_v128_load(c0 + tap), wasm_f32x4_mul(wasm_v128_load(cd + tap), vmix));
-                        const v128_t w1 = wasm_f32x4_add(wasm_v128_load(c0 + tap + 4), wasm_f32x4_mul(wasm_v128_load(cd + tap + 4), vmix));
+                        const v128_t w0 =
+                            wasm_f32x4_add(wasm_f32x4_mul(wasm_v128_load(c0 + tap), vinv), wasm_f32x4_mul(wasm_v128_load(c1 + tap), vmix));
+                        const v128_t w1 = wasm_f32x4_add(wasm_f32x4_mul(wasm_v128_load(c0 + tap + 4), vinv),
+                                                         wasm_f32x4_mul(wasm_v128_load(c1 + tap + 4), vmix));
                         acc_l0 = wasm_f32x4_add(acc_l0, wasm_f32x4_mul(wasm_v128_load(wl + tap), w0));
                         acc_l1 = wasm_f32x4_add(acc_l1, wasm_f32x4_mul(wasm_v128_load(wl + tap + 4), w1));
                         acc_r0 = wasm_f32x4_add(acc_r0, wasm_f32x4_mul(wasm_v128_load(wr + tap), w0));
@@ -112,8 +117,9 @@ class RateConverter {
                         right += wr[tap] * weight;
                     }
                 } else {
+                    const float inv_mix = 1.0f - mix;
                     for (std::size_t tap = 0; tap < kTaps; ++tap) {
-                        const float weight = c0[tap] + cd[tap] * mix;
+                        const float weight = c0[tap] * inv_mix + c1[tap] * mix;
                         left += wl[tap] * weight;
                         right += wr[tap] * weight;
                     }
@@ -131,28 +137,37 @@ class RateConverter {
   private:
     struct Tables {
         alignas(16) std::array<std::array<float, kTaps>, kPhases + 1> c{};
-        alignas(16) std::array<std::array<float, kTaps>, kPhases> d{};
     };
+    static double bessel_i0(double z) {
+        double sum = 1.0, term = 1.0;
+        const double q = 0.25 * z * z;
+        for (int k = 1; term > 1e-14 * sum; ++k) {
+            term *= q / static_cast<double>(k * k);
+            sum += term;
+        }
+        return sum;
+    }
     static const Tables &tables() {
         static const Tables coefficients = [] {
             Tables result{};
             constexpr double pi = 3.1415926535897932384626433832795;
-            constexpr double cutoff = 0.46;
+            constexpr double cutoff = 0.455;
+            constexpr double beta = 7.5;
+            const double norm = 1.0 / bessel_i0(beta);
             for (std::size_t phase = 0; phase <= kPhases; ++phase) {
                 const double fraction = static_cast<double>(phase) / kPhases;
                 std::array<double, kTaps> weights{};
                 double sum = 0;
                 for (std::size_t tap = 0; tap < kTaps; ++tap) {
                     const double x = static_cast<double>(tap) - (kLookahead - 1) - fraction;
-                    const double window = 0.42 + 0.5 * std::cos(pi * x / kLookahead) + 0.08 * std::cos(2 * pi * x / kLookahead);
+                    const double r = x / kLookahead;
+                    const double window = std::abs(r) >= 1.0 ? 0.0 : bessel_i0(beta * std::sqrt(std::max(0.0, 1.0 - r * r))) * norm;
                     const double sinc = std::abs(x) < 1e-12 ? 2 * cutoff : std::sin(2 * pi * cutoff * x) / (pi * x);
                     weights[tap] = sinc * window;
                     sum += weights[tap];
                 }
                 for (std::size_t tap = 0; tap < kTaps; ++tap) result.c[phase][tap] = static_cast<float>(weights[tap] / sum);
             }
-            for (std::size_t phase = 0; phase < kPhases; ++phase)
-                for (std::size_t tap = 0; tap < kTaps; ++tap) result.d[phase][tap] = result.c[phase + 1][tap] - result.c[phase][tap];
             return result;
         }();
         return coefficients;

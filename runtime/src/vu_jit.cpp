@@ -28,6 +28,8 @@ constexpr ImportType kImportTypes[kImports] = {
     {1, true}, {1, true}, {1, true}, {2, false}, {5, false}, {4, false}, {1, false}, {0, true}, {0, true}, {2, false},
 };
 
+enum ConstMask : unsigned { kCZero = 0, kCAbs, kCSign, kCExp, kCMax, kCMin, kConstCount };
+
 enum Local : std::uint32_t {
     kR,
     kMem,
@@ -58,7 +60,8 @@ enum Local : std::uint32_t {
     kV3,
     kV4,
     kV5,
-    kShadow0
+    kConst0,
+    kShadow0 = kConst0 + kConstCount
 };
 constexpr std::uint32_t kI32Count = kI32Locals - 2;
 constexpr std::uint32_t kVecTemps = kShadow0 - kUv;
@@ -201,8 +204,15 @@ struct Code : Out {
         u32(f);
     }
     void tail(std::uint32_t f) {
+#if !defined(__wasm__) || defined(__wasm_tail_call__)
         byte(0x12);
         u32(f);
+#else
+        // Builds without tail calls must still emit valid Wasm on the escape path.
+        byte(0x10);
+        u32(f);
+        byte(0x0F);
+#endif
     }
     void op(std::uint8_t o) { byte(o); }
     void open_if() {
@@ -224,6 +234,7 @@ enum : std::uint8_t {
     kOpLtS = 0x48,
     kOpGtS = 0x4A,
     kOpLeS = 0x4C,
+    kOpLeU = 0x4D,
     kOpGeS = 0x4E,
     kOpGeU = 0x4F,
     kOpAdd = 0x6A,
@@ -553,7 +564,7 @@ class Translator {
     std::vector<std::uint64_t> shadow_in_, shadow_out_;
     std::map<std::uint32_t, std::uint32_t> case_of_;
     std::uint32_t cases_ = 0, case_index_ = 0;
-    std::uint32_t vi_used_ = 0, vi_written_ = 0;
+    std::uint32_t vi_used_ = 0, vi_written_ = 0, const_used_ = 0;
     std::map<std::uint32_t, unsigned> vi_def_;
     std::map<std::uint32_t, int> delay_;
     std::set<std::uint32_t> keep_bk_, set_bi_;
@@ -681,42 +692,89 @@ class Translator {
         br(loop_depth());
     }
 
+    void const_v(ConstMask m) {
+        const_used_ |= 1u << m;
+        c_.get(static_cast<std::uint32_t>(kConst0) + static_cast<std::uint32_t>(m));
+    }
+
+    void inline_flag_read(std::uint32_t head_off, std::uint32_t ts_off, std::uint32_t val_off) {
+        // Matches FlagPipe::mac_slot()/clip(): walk newest->oldest until ts[i] + 4u <= t.
+        fl();
+        c_.load(head_off);
+        c_.set(kTmp);
+        c_.i32c(1);
+        c_.set(kTmp2);
+        c_.byte(0x02);
+        c_.byte(0x40);
+        c_.byte(0x03);
+        c_.byte(0x40);
+        c_.get(kTmp);
+        c_.get(kTmp2);
+        c_.op(kOpSub);
+        c_.i32c(7);
+        c_.op(kOpAnd);
+        c_.i32c(2);
+        c_.op(kOpShl);
+        c_.tee(kSlot);
+        c_.load(layout_.flags + ts_off);
+        c_.i32c(4);
+        c_.op(kOpAdd);
+        c_.get(kT);
+        c_.op(kOpLeU);
+        c_.get(kTmp2);
+        c_.i32c(8);
+        c_.op(kOpEq);
+        c_.op(kOpOr);
+        c_.byte(0x0D);
+        c_.u32(1);
+        c_.get(kTmp2);
+        c_.i32c(1);
+        c_.op(kOpAdd);
+        c_.set(kTmp2);
+        c_.op(kOpBr);
+        c_.u32(0);
+        c_.byte(0x0B);
+        c_.byte(0x0B);
+        c_.get(kSlot);
+        c_.load(layout_.flags + val_off);
+    }
+
     void vfix() {
         c_.tee(kV0);
-        c_.vsplatc(0x7FFFFFFFu);
+        const_v(kCAbs);
         c_.simd(kVAnd);
-        c_.vsplatc(0x7F7FFFFFu);
+        const_v(kCMax);
         c_.simd(kI32x4MinS);
         c_.tee(kV1);
         c_.get(kV1);
-        c_.vsplatc(0x00800000u);
+        const_v(kCMin);
         c_.simd(kI32x4GeS);
         c_.simd(kVAnd);
         c_.get(kV0);
-        c_.vsplatc(0x80000000u);
+        const_v(kCSign);
         c_.simd(kVAnd);
         c_.simd(kVOr);
     }
 
     void vkey_of(std::uint32_t local) {
         c_.get(local);
-        c_.vsplatc(0x80000000u);
+        const_v(kCSign);
         c_.simd(kVAnd);
         c_.get(local);
         c_.get(local);
-        c_.vsplatc(0x7F800000u);
+        const_v(kCExp);
         c_.simd(kVAnd);
-        c_.vsplatc(0);
+        const_v(kCZero);
         c_.simd(kI32x4Eq);
         c_.simd(kVBitselect);
         c_.tee(kV4);
-        c_.vsplatc(0x7FFFFFFFu);
+        const_v(kCAbs);
         c_.simd(kVAnd);
         c_.tee(kV5);
         c_.simd(kI32x4Neg);
         c_.get(kV5);
         c_.get(kV4);
-        c_.vsplatc(0);
+        const_v(kCZero);
         c_.simd(kI32x4LtS);
         c_.simd(kVBitselect);
     }
@@ -879,22 +937,22 @@ class Translator {
         };
         c_.set(kV0);
         c_.get(kV0);
-        c_.vsplatc(0x7F800000u);
+        const_v(kCExp);
         c_.simd(kVAnd);
-        c_.vsplatc(0);
+        const_v(kCZero);
         c_.simd(kI32x4Eq);
         bits(0);
         c_.simd(kVAnd);
         c_.get(kV0);
-        c_.vsplatc(0);
+        const_v(kCZero);
         c_.simd(kI32x4LtS);
         bits(4);
         c_.simd(kVAnd);
         c_.simd(kVOr);
         c_.get(kV0);
-        c_.vsplatc(0x7FFFFFFFu);
+        const_v(kCAbs);
         c_.simd(kVAnd);
-        c_.vsplatc(0x7FFFFFFFu);
+        const_v(kCAbs);
         c_.simd(kI32x4Eq);
         bits(12);
         c_.simd(kVAnd);
@@ -1087,7 +1145,7 @@ void Translator::itof(const Up &u) {
     c_.simd(kI32x4TruncF32x4S);
     c_.set(kV5);
     c_.get(kV2);
-    c_.vsplatc(0);
+    const_v(kCZero);
     c_.simd(kI32x4GeS);
     c_.get(kV5);
     c_.get(kV2);
@@ -1095,7 +1153,7 @@ void Translator::itof(const Up &u) {
     c_.simd(kVAnd);
     c_.simd(kVOr);
     c_.get(kV2);
-    c_.vsplatc(0);
+    const_v(kCZero);
     c_.simd(kI32x4LtS);
     c_.get(kV5);
     c_.get(kV2);
@@ -1221,7 +1279,7 @@ void Translator::upper_pre(const Up &u, bool flags_live) {
     }
     raw_vec(u.fs);
     if (u.kind == Abs) {
-        c_.vsplatc(0x7FFFFFFFu);
+        const_v(kCAbs);
         c_.simd(kVAnd);
         c_.set(kUv);
         return;
@@ -1566,21 +1624,9 @@ bool Translator::lower(std::uint32_t w, std::uint32_t pc) {
     const std::uint32_t imm15 = ((w >> 10) & 0x7800u) | (w & 0x7FFu);
     const std::uint32_t imm12 = ((w >> 10) & 0x800u) | (w & 0x7FFu);
     const std::uint32_t imm24 = w & 0xFFFFFFu;
-    const auto status = [&] {
-        store_t();
-        fl();
-        c_.call(kStatus);
-    };
-    const auto mac = [&] {
-        store_t();
-        fl();
-        c_.call(kMac);
-    };
-    const auto clip = [&] {
-        store_t();
-        fl();
-        c_.call(kClip);
-    };
+    const auto status = [&] { inline_flag_read(kOffMh, kOffMacTs, kOffStatusV); };
+    const auto mac = [&] { inline_flag_read(kOffMh, kOffMacTs, kOffMacV); };
+    const auto clip = [&] { inline_flag_read(kOffCh, kOffClipTs, kOffClipV); };
     const auto offset_qword = [&](unsigned reg) {
         if (!reg) {
             c_.get(kMem);
@@ -1712,6 +1758,8 @@ bool Translator::lower(std::uint32_t w, std::uint32_t pc) {
         c_.i32c(imm12 & 0xFC0u);
         c_.op(kOpOr);
         c_.store(kOffStatus);
+        // kForceMac reads fl->t directly; inline status() no longer stores it.
+        store_t();
         fl();
         c_.get(kR);
         c_.call(kForceMac);
@@ -1938,10 +1986,24 @@ void Translator::instruction(std::uint32_t pc, std::uint32_t following) {
 }
 
 void Translator::prologue() {
+    static constexpr std::uint32_t kConstValues[kConstCount] = {
+        0u, 0x7FFFFFFFu, 0x80000000u, 0x7F800000u, 0x7F7FFFFFu, 0x00800000u,
+    };
+    for (unsigned m = 0; m < kConstCount; ++m) {
+        if (!(const_used_ & (1u << m))) continue;
+        c_.vsplatc(kConstValues[m]);
+        c_.set(kConst0 + m);
+    }
+    const auto push_zero = [&] {
+        if (const_used_ & (1u << kCZero))
+            c_.get(static_cast<std::uint32_t>(kConst0) + static_cast<std::uint32_t>(kCZero));
+        else
+            c_.vconst(0, 0, 0, 0);
+    };
     if (any_flags_) {
         for (const std::uint32_t at : {kOffMacTs, kOffMacTs + 16u}) {
             fl();
-            c_.vconst(0, 0, 0, 0);
+            push_zero();
             c_.vstore(at);
         }
         const std::pair<std::uint32_t, std::uint32_t> rings[2] = {{kOffMac, kOffMacV}, {kOffStatus, kOffStatusV}};
@@ -1964,7 +2026,7 @@ void Translator::prologue() {
     if (any_clip_read_) {
         for (const std::uint32_t at : {kOffClipTs, kOffClipTs + 16u}) {
             fl();
-            c_.vconst(0, 0, 0, 0);
+            push_zero();
             c_.vstore(at);
         }
         c_.get(kR);

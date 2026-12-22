@@ -35,9 +35,9 @@ EM_JS_DEPS(ps2_webgpu_upload_buffers, "$ps2webUploadBuffers");
 // Consume the existing command stream synchronously, one Wasm crossing per pass.
 // The caller owns the offset word. WebGPU copies it during setBindGroup.
 EM_JS(void, ps2_webgpu_encode_pass,
-      (WGPUComputePassEncoder encoder, WGPUBindGroup binding, const WGPUComputePipeline *pipelines, const void *commands,
-       unsigned count, unsigned stride, unsigned *offset), {
-    const pass = WebGPU.getJsObject(encoder), group = WebGPU.getJsObject(binding);
+      (WGPUComputePassEncoder encoder, WGPUBindGroup binding, WGPUBindGroup ro_binding, unsigned ro_mask,
+       const WGPUComputePipeline *pipelines, const void *commands, unsigned count, unsigned stride, unsigned *offset), {
+    const pass = WebGPU.getJsObject(encoder), group = WebGPU.getJsObject(binding), roGroup = WebGPU.getJsObject(ro_binding);
     const words = HEAPU32, dynamic = offset >>> 2, table = pipelines >>> 2;
     let current = -1, at = commands >>> 2;
     for (let n = 0; n < count; ++n, at += 4) {
@@ -47,9 +47,31 @@ EM_JS(void, ps2_webgpu_encode_pass,
             current = pipeline;
         }
         words[dynamic] = words[at + 3] * stride;
-        pass.setBindGroup(0, group, words, dynamic, 1);
+        pass.setBindGroup(0, ((ro_mask >>> pipeline) & 1) ? roGroup : group, words, dynamic, 1);
         const x = words[at + 1], y = words[at + 2];
         if (x && y) pass.dispatchWorkgroups(x, y, 1);
+    }
+});
+// Batch consecutive hardware raster draws within one render pass into a single crossing.
+EM_JS(void, ps2_webgpu_encode_hw_pass,
+      (WGPURenderPassEncoder encoder, WGPUBindGroup binding, const WGPURenderPipeline *pipelines,
+       const void *params, unsigned param_stride_words, const void *commands, unsigned count), {
+    const pass = WebGPU.getJsObject(encoder);
+    pass.setBindGroup(0, WebGPU.getJsObject(binding));
+    const words = HEAPU32, table = pipelines >>> 2;
+    const pbase = params >>> 2;
+    let curPipe = -1, at = commands >>> 2;
+    for (let n = 0; n < count; ++n, at += 4) {
+        const param = words[at + 3];
+        const pat = pbase + param * param_stride_words;
+        const pk = words[pat + 8];
+        if (pk !== curPipe) {
+            pass.setPipeline(WebGPU.getJsObject(words[table + pk]));
+            curPipe = pk;
+        }
+        const sxy = words[pat + 6], swh = words[pat + 7];
+        pass.setScissorRect(sxy & 0xFFFF, sxy >>> 16, swh & 0xFFFF, swh >>> 16);
+        pass.draw(words[at + 2], 1, words[at + 1], param);
     }
 });
 EM_JS(void, ps2_webgpu_submit, (WGPUQueue queue, WGPUCommandBuffer command), { ps2webSubmitCommand(WebGPU.getJsObject(queue), WebGPU.getJsObject(command));
@@ -109,12 +131,16 @@ EM_JS(void, ps2_webgpu_manage_futures, (), {
 });
 
 EM_JS(void, ps2_webgpu_queue_frame,
-      (std::uintptr_t device_ptr, std::uintptr_t queue_ptr, std::uintptr_t pipeline_ptr, std::uintptr_t pixels_ptr,
-       std::uint32_t width, std::uint32_t height, std::uint32_t current, std::uint32_t previous, int blend, int wide), {
+      (std::uintptr_t device_ptr, std::uintptr_t queue_ptr, std::uintptr_t pipeline_ptr, std::uintptr_t tex_pipeline_ptr,
+       std::uintptr_t sampler_ptr, std::uintptr_t pixels_ptr, std::uint32_t width, std::uint32_t height,
+       std::uint32_t current, std::uint32_t previous, int blend, int wide), {
     if (!Module.surfaceFrames) {
         const device = WebGPU.getJsObject(device_ptr);
         const queue = WebGPU.getJsObject(queue_ptr);
         const pipeline = WebGPU.getJsObject(pipeline_ptr);
+        const texPipeline = tex_pipeline_ptr ? WebGPU.getJsObject(tex_pipeline_ptr) : null;
+        const sampler = sampler_ptr ? WebGPU.getJsObject(sampler_ptr) : null;
+        const texLayout = texPipeline ? texPipeline.getBindGroupLayout(0) : null;
         const pixels = WebGPU.getJsObject(pixels_ptr);
         const canvas = Module.canvas;
         const context = canvas.getContext('webgpu');
@@ -125,13 +151,14 @@ EM_JS(void, ps2_webgpu_queue_frame,
         // display bindings on that cycle, independent of the three queued
         // frames. Check all inputs even after a dropped frame or resize.
         let slot = 0;
+        let texs = [], texViews = [], texW = 0, texH = 0, lastCurrent = -1, lastTexIdx = 0;
         const fields = Array.from({ length: 4 }, () => {
             const uniform = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
             const group = device.createBindGroup({ layout, entries: [
                 { binding: 0, resource: { buffer: pixels } },
                 { binding: 1, resource: { buffer: uniform, size: 32 } },
             ] });
-            return { uniform, group, params: new Uint32Array(8) };
+            return { uniform, group, params: new Uint32Array(8), texBundles: null };
         });
         const attachment = { view: null, loadOp: 'clear', storeOp: 'store',
             clearValue: { r: 0, g: 0, b: 0, a: 1 } };
@@ -161,19 +188,71 @@ EM_JS(void, ps2_webgpu_queue_frame,
                     p[5] = vw; p[6] = vh;
                     queue.writeBuffer(field.uniform, 0, p);
                 }
-                if (!field.bundles) {
-                    const bundle = device.createRenderBundleEncoder({ colorFormats: [target.format] });
-                    bundle.setPipeline(pipeline);
-                    bundle.setBindGroup(0, field.group);
-                    bundle.draw(3);
-                    field.bundles = [bundle.finish()];
-                }
+                const useTex = Boolean(texPipeline && sampler && frame.width > 0 && frame.height > 0 && (frame.width & 63) === 0);
                 const encoder = device.createCommandEncoder();
+                let execBundles;
+                if (useTex) {
+                    if (texW !== frame.width || texH !== frame.height) {
+                        for (const t of texs) t.destroy();
+                        texs = [0, 1].map(() => device.createTexture({
+                            size: { width: frame.width, height: frame.height },
+                            format: 'rgba8unorm',
+                            usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
+                        }));
+                        texViews = texs.map((t) => t.createView());
+                        texW = frame.width;
+                        texH = frame.height;
+                        Module.surfaceTextures = texs;
+                        for (const f of fields) f.texBundles = null;
+                        lastCurrent = -1;
+                    }
+                    const texIdx = lastCurrent === frame.previous ? 1 - lastTexIdx : 0;
+                    const prevIdx = 1 - texIdx;
+                    encoder.copyBufferToTexture(
+                        { buffer: pixels, offset: frame.current * 4, bytesPerRow: frame.width * 4, rowsPerImage: frame.height },
+                        { texture: texs[texIdx] },
+                        { width: frame.width, height: frame.height }
+                    );
+                    if (frame.blend && lastCurrent !== frame.previous) {
+                        encoder.copyBufferToTexture(
+                            { buffer: pixels, offset: frame.previous * 4, bytesPerRow: frame.width * 4, rowsPerImage: frame.height },
+                            { texture: texs[prevIdx] },
+                            { width: frame.width, height: frame.height }
+                        );
+                    }
+                    lastCurrent = frame.current;
+                    lastTexIdx = texIdx;
+                    if (!field.texBundles) {
+                        field.texBundles = [0, 1].map((idx) => {
+                            const grp = device.createBindGroup({ layout: texLayout, entries: [
+                                { binding: 1, resource: { buffer: field.uniform, size: 32 } },
+                                { binding: 2, resource: texViews[idx] },
+                                { binding: 3, resource: texViews[1 - idx] },
+                                { binding: 4, resource: sampler },
+                            ] });
+                            const bundle = device.createRenderBundleEncoder({ colorFormats: [target.format] });
+                            bundle.setPipeline(texPipeline);
+                            bundle.setBindGroup(0, grp);
+                            bundle.draw(3);
+                            return bundle.finish();
+                        });
+                    }
+                    execBundles = [field.texBundles[texIdx]];
+                } else {
+                    if (!field.bundles) {
+                        const bundle = device.createRenderBundleEncoder({ colorFormats: [target.format] });
+                        bundle.setPipeline(pipeline);
+                        bundle.setBindGroup(0, field.group);
+                        bundle.draw(3);
+                        field.bundles = [bundle.finish()];
+                    }
+                    execBundles = field.bundles;
+                }
                 attachment.view = target.createView();
                 let pass;
                 try { pass = encoder.beginRenderPass(descriptor); } finally { attachment.view = null; }
                 pass.setViewport((canvas.width - w) / 2, (canvas.height - h) / 2, w, h, 0, 1);
-                pass.executeBundles(field.bundles);
+                pass.executeBundles(execBundles);
                 pass.end();
                 ps2webSubmitCommand(queue, encoder.finish());
                 Module.surfacePresentedAt = performance.now();
@@ -239,6 +318,9 @@ enum Pipeline {
     kHwDisplay,
     kPipelines
 };
+constexpr std::uint32_t kRoPipelineMask =
+    (1u << kCopyRead) | (1u << kLoadClut) | (1u << kDisplay) | (1u << kResolve) | (1u << kSnapshot) | (1u << kDecode);
+
 const char *const kEntryPoints[kPipelines] = {"upload",          "copy_read",       "copy_write", "load_clut", "display",
                                               "raster",          "resolve",         "snapshot",   "decode",    "raster",
                                               "hw_import_color", "hw_import_depth", "hw_draw",    "hw_export", "hw_display"};
@@ -275,9 +357,19 @@ WGPUSurface g_surface = nullptr;
 WGPUTextureFormat g_surface_format = WGPUTextureFormat_Undefined;
 WGPUPresentMode g_present_mode = WGPUPresentMode_Fifo;
 std::uint32_t g_surface_width = 0, g_surface_height = 0;
-WGPURenderPipeline g_blit = nullptr;
-WGPUBindGroup g_blit_group = nullptr;
+WGPURenderPipeline g_blit = nullptr, g_blit_tex_pipeline = nullptr;
+WGPUBindGroup g_blit_group = nullptr, g_blit_tex_group[2] = {};
+WGPUBindGroupLayout g_blit_tex_layout = nullptr;
+WGPUSampler g_blit_sampler = nullptr;
+WGPUTexture g_blit_tex[2] = {};
+WGPUTextureView g_blit_tex_view[2] = {};
+std::uint32_t g_blit_tex_w = 0, g_blit_tex_h = 0;
 WGPUBuffer g_blit_params = nullptr;
+struct BlitTexCopy {
+    std::uint32_t width = 0, height = 0, offset = 0, slot = 0, prev_offset = 0;
+    bool copy_prev = false;
+};
+std::uint32_t g_blit_tex_last_offset = ~0u, g_blit_tex_last_slot = 0;
 std::uint32_t g_field = 0, g_last_width = 0, g_last_height = 0;
 bool g_have_previous = false;
 bool g_buffered_surface = false;
@@ -301,9 +393,9 @@ std::uint32_t g_decoded_used = 0;
 bool g_rendered[512] = {};
 bool g_decode = true;
 std::uint64_t g_params_size = 0, g_data_size = 0, g_readback_size = 0;
-WGPUBindGroupLayout g_layout = nullptr;
-WGPUPipelineLayout g_pipeline_layout = nullptr;
-WGPUBindGroup g_group = nullptr;
+WGPUBindGroupLayout g_layout = nullptr, g_ro_layout = nullptr;
+WGPUPipelineLayout g_pipeline_layout = nullptr, g_ro_pipeline_layout = nullptr;
+WGPUBindGroup g_group = nullptr, g_ro_group = nullptr;
 WGPUComputePipeline g_pipelines[kComputePipelines] = {};
 
 struct Command {
@@ -385,12 +477,23 @@ struct Recovery {
     struct Record {
         std::uint32_t start, words, params, commands, offset;
     };
+    struct SnapshotHw {
+        bool active = false, fb_valid = false, z_valid = false;
+        std::uint32_t fbp = 0, fbw = 0, fpsm = 0, zbp = 0, zpsm = 0, native_w = 0, native_h = 0;
+        std::uint64_t fb_lo = 0, fb_hi = 0, z_lo = 0, z_hi = 0;
+    };
+    struct SnapshotDecode {
+        std::uint32_t key[9];
+        std::uint32_t offset;
+    };
     // Keep the original 12 MiB reserve for in-flight checkpoints. Only
     // allocate the pages touched by writes, including during slow maps.
     static constexpr unsigned threshold = 4u << 20; // 16 MiB
     static constexpr unsigned capacity = threshold + (3u << 20);
     RecoveryLog<capacity> log;
     std::unique_ptr<std::uint32_t[]> snapshot;
+    SnapshotHw pending_hw{}, snapshot_hw{};
+    std::vector<SnapshotDecode> pending_decodes, snapshot_decodes;
     DirtyVram dirty{~0ull}, captured;
     unsigned capture_bytes = 0;
     std::vector<Record> records;
@@ -1051,6 +1154,49 @@ struct CachedDecode {
 };
 std::vector<Decode> g_decodes;
 std::vector<CachedDecode> g_decoded_cache;
+struct DecodedCacheIndex {
+    static constexpr std::uint32_t kEmpty = ~0u;
+    std::vector<std::uint32_t> table;
+
+    void clear() { std::fill(table.begin(), table.end(), kEmpty); }
+
+    void rebuild(const std::vector<CachedDecode> &entries) {
+        std::size_t cap = 256;
+        while (cap < entries.size() * 2 + 1) cap *= 2;
+        if (table.size() < cap) table.resize(cap);
+        std::fill(table.begin(), table.end(), kEmpty);
+        const std::size_t mask = table.size() - 1;
+        for (std::uint32_t i = 0; i < entries.size(); ++i) {
+            std::size_t slot = static_cast<std::size_t>(entries[i].hash) & mask;
+            while (table[slot] != kEmpty) slot = (slot + 1) & mask;
+            table[slot] = i;
+        }
+    }
+
+    const CachedDecode *find(const std::vector<CachedDecode> &entries, std::uint64_t h, const std::uint32_t key[9]) const {
+        if (table.empty()) return nullptr;
+        const std::size_t mask = table.size() - 1;
+        std::size_t slot = static_cast<std::size_t>(h) & mask;
+        while (table[slot] != kEmpty) {
+            const CachedDecode &c = entries[table[slot]];
+            if (c.hash == h && std::memcmp(c.key, key, sizeof(c.key)) == 0) return &c;
+            slot = (slot + 1) & mask;
+        }
+        return nullptr;
+    }
+
+    void insert(const std::vector<CachedDecode> &entries, std::uint32_t index) {
+        if (table.empty() || entries.size() * 2 > table.size()) {
+            rebuild(entries);
+            return;
+        }
+        const std::size_t mask = table.size() - 1;
+        std::size_t slot = static_cast<std::size_t>(entries[index].hash) & mask;
+        while (table[slot] != kEmpty) slot = (slot + 1) & mask;
+        table[slot] = index;
+    }
+};
+DecodedCacheIndex g_decoded_index;
 struct LastClut {
     bool valid = false;
     std::uint32_t params[8] = {};
@@ -1096,7 +1242,7 @@ struct HwState {
     WGPUShaderModule draw_module = nullptr;
     WGPUBindGroup import_depth_bg = nullptr;
     WGPUBindGroup draw_bg = nullptr;
-    WGPURenderPipeline draw_pipelines[256] = {};
+    WGPURenderPipeline draw_pipelines[512] = {};
     HwTarget target{};
 } g_hw;
 
@@ -1145,7 +1291,7 @@ bool can_hw_display(const DisplaySource &src) {
     const HwTarget &t = g_hw.target;
     if (!g_hw.enabled || !t.active || !t.fb_valid) return false;
 #ifdef __EMSCRIPTEN__
-    if (recovery.enabled && !recovery.lost && !recovery.pending &&
+    if (recovery.enabled && !recovery.lost && !recovery.pending && (t.fb_dirty || t.z_dirty) &&
         (recovery.overflow || recovery.used >= Recovery::threshold || recovery.records.size() >= 32768))
         return false;
 #endif
@@ -1190,7 +1336,8 @@ std::uint32_t hw_pipeline_key(const std::uint32_t *setup) {
     const std::uint32_t ztst = zte ? ((modes >> 8) & 3u) : 1u;
     const std::uint32_t zwrite = (zte && (flags & 32u) == 0) ? 1u : 0u;
     const std::uint32_t zen = zte ? 1u : 0u;
-    return cwm | (ztst << 4) | (zwrite << 6) | (zen << 7);
+    const bool may_discard = ((modes >> 28) & 3u) >= 2u || ((flags & 64u) != 0 && ((modes >> 4) & 3u) == 0);
+    return cwm | (ztst << 4) | (zwrite << 6) | (zen << 7) | (may_discard ? 256u : 0u);
 }
 
 inline bool hw_setup_eligible(const std::uint32_t *w) {
@@ -1253,16 +1400,20 @@ void invalidate_decoded_range(const Range &r) {
     if (g_decoded_cache.empty() || r.lo >= r.hi) return;
     if (r.hi > kMemorySize) {
         g_decoded_cache.clear();
+        g_decoded_index.clear();
         return;
     }
+    bool removed = false;
     for (std::size_t i = 0; i < g_decoded_cache.size();) {
         if (g_decoded_cache[i].range.hi > kMemorySize || g_decoded_cache[i].range.overlaps(r.lo, r.hi)) {
             g_decoded_cache[i] = g_decoded_cache.back();
             g_decoded_cache.pop_back();
+            removed = true;
         } else {
             ++i;
         }
     }
+    if (removed) g_decoded_index.rebuild(g_decoded_cache);
 }
 
 bool plan_decodes(std::uint32_t prims, bool force_allow = false) {
@@ -1300,16 +1451,11 @@ bool plan_decodes(std::uint32_t prims, bool force_allow = false) {
             key[8] = kClutSlots;
         }
         const std::uint64_t h = hash_decode_key(key);
-        bool shared = false;
-        for (const CachedDecode &c : g_decoded_cache) {
-            if (c.hash == h && std::memcmp(c.key, key, sizeof key) == 0) {
-                w[24] = c.offset;
-                ++reused;
-                shared = true;
-                break;
-            }
+        if (const CachedDecode *c = g_decoded_index.find(g_decoded_cache, h, key)) {
+            w[24] = c->offset;
+            ++reused;
+            continue;
         }
-        if (shared) continue;
         if (!allow_new) {
             complete = false;
             continue;
@@ -1327,7 +1473,9 @@ bool plan_decodes(std::uint32_t prims, bool force_allow = false) {
         std::memcpy(entry.key, key, sizeof key);
         entry.offset = g_decoded_used;
         entry.range = tex_range;
+        const auto idx = static_cast<std::uint32_t>(g_decoded_cache.size());
         g_decoded_cache.push_back(entry);
+        g_decoded_index.insert(g_decoded_cache, idx);
         g_decoded_used += words;
     }
     // A single direct sample requires the general pipeline for the whole
@@ -1685,12 +1833,40 @@ void emit_pre() {
     while (i < g_pre.size()) {
         const bool clut = g_pre[i].clut;
         std::size_t j = i + 1;
-        while (j < g_pre.size() && g_pre[j].clut == clut) {
-            bool overlap = false;
-            if (!clut)
-                for (std::size_t k = i; k < j && !overlap; ++k) overlap = uploads_overlap(g_pre[k], g_pre[j]);
-            if (overlap) break;
-            ++j;
+        if (!clut) {
+            DirtyVram seen;
+            seen.add(g_pre[i].range.lo, g_pre[i].range.hi);
+            const std::uint32_t img = g_pre[i].image;
+            bool same_image = img != 0 && g_pre[i].range.hi <= kMemorySize && g_pre[i].y1 < 2048;
+            std::uint32_t view_width = 0;
+            if (same_image) {
+                const auto layout = page_layout(g_pre[i].rec[2]);
+                view_width = std::min(2048u, layout.pages_per_row(g_pre[i].rec[1]) << layout.x_shift);
+                same_image = g_pre[i].x1 < view_width;
+            }
+            while (j < g_pre.size() && !g_pre[j].clut) {
+                const PreOp &cur = g_pre[j];
+                DirtyVram cur_bits;
+                cur_bits.add(cur.range.lo, cur.range.hi);
+                if (seen.bits & cur_bits.bits) {
+                    const bool cur_same_image = same_image && cur.image == img && cur.rec[0] == g_pre[i].rec[0] &&
+                                                cur.rec[1] == g_pre[i].rec[1] && cur.rec[2] == g_pre[i].rec[2] &&
+                                                cur.range.hi <= kMemorySize && cur.x1 < view_width && cur.y1 < 2048;
+                    if (!cur_same_image) {
+                        bool overlap = false;
+                        for (std::size_t k = i; k < j && !overlap; ++k) overlap = uploads_overlap(g_pre[k], cur);
+                        if (overlap) break;
+                    }
+                }
+                seen.bits |= cur_bits.bits;
+                if (same_image) {
+                    same_image = cur.image == img && cur.rec[0] == g_pre[i].rec[0] && cur.rec[1] == g_pre[i].rec[1] &&
+                                 cur.rec[2] == g_pre[i].rec[2] && cur.range.hi <= kMemorySize && cur.x1 < view_width && cur.y1 < 2048;
+                }
+                ++j;
+            }
+        } else {
+            while (j < g_pre.size() && g_pre[j].clut) ++j;
         }
         const std::uint32_t count = static_cast<std::uint32_t>(j - i);
         std::uint32_t *records = g_arena.grow(count * 12u);
@@ -2032,7 +2208,7 @@ void rebuild_hw_bind_groups() {
         e[1].size = WGPU_WHOLE_SIZE;
         e[2].binding = 2;
         e[2].buffer = g_params;
-        e[2].size = kParamStride;
+        e[2].size = WGPU_WHOLE_SIZE;
         WGPUBindGroupDescriptor d = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
         d.layout = g_hw.draw_bgl;
         d.entryCount = 3;
@@ -2043,7 +2219,7 @@ void rebuild_hw_bind_groups() {
 }
 
 WGPURenderPipeline get_hw_draw_pipeline(std::uint32_t key) {
-    const std::uint32_t idx = key & 0xFFu;
+    const std::uint32_t idx = key & 0x1FFu;
     if (g_hw.draw_pipelines[idx]) return g_hw.draw_pipelines[idx];
     WGPUConstantEntry scale_const = WGPU_CONSTANT_ENTRY_INIT;
     scale_const.key = view("SCALE");
@@ -2060,7 +2236,7 @@ WGPURenderPipeline get_hw_draw_pipeline(std::uint32_t key) {
 
     WGPUFragmentState frag = WGPU_FRAGMENT_STATE_INIT;
     frag.module = g_hw.draw_module;
-    frag.entryPoint = view("hw_fs");
+    frag.entryPoint = view((idx & 256u) ? "hw_fs" : "hw_fs_opaque");
     frag.constantCount = 1;
     frag.constants = &scale_const;
     frag.targetCount = 1;
@@ -2140,7 +2316,7 @@ void init_hw() {
     if (!env_enabled) return;
     WGPULimits dev_limits = WGPU_LIMITS_INIT;
     if (wgpuDeviceGetLimits(g_device, &dev_limits) != WGPUStatus_Success) return;
-    if (dev_limits.maxStorageBuffersPerShaderStage < 2 || dev_limits.maxStorageTexturesPerShaderStage < 1 ||
+    if (dev_limits.maxStorageBuffersPerShaderStage < 3 || dev_limits.maxStorageTexturesPerShaderStage < 1 ||
         dev_limits.maxSampledTexturesPerShaderStage < 2 || dev_limits.maxColorAttachments < 1)
         return;
     g_hw.max_tex_dim = dev_limits.maxTextureDimension2D >= 2048 ? dev_limits.maxTextureDimension2D : 2048u;
@@ -2298,9 +2474,9 @@ void init_hw() {
         le[1].buffer.type = WGPUBufferBindingType_ReadOnlyStorage;
         le[2].binding = 2;
         le[2].visibility = WGPUShaderStage_Vertex | WGPUShaderStage_Fragment;
-        le[2].buffer.type = WGPUBufferBindingType_Uniform;
-        le[2].buffer.hasDynamicOffset = true;
-        le[2].buffer.minBindingSize = kParamStride;
+        le[2].buffer.type = WGPUBufferBindingType_ReadOnlyStorage;
+        le[2].buffer.hasDynamicOffset = false;
+        le[2].buffer.minBindingSize = 0;
         WGPUBindGroupLayoutDescriptor ld = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
         ld.entryCount = 3;
         ld.entries = le;
@@ -2357,6 +2533,7 @@ void init_hw() {
 
 void rebuild_group() {
     if (g_group) wgpuBindGroupRelease(g_group);
+    if (g_ro_group) wgpuBindGroupRelease(g_ro_group);
     WGPUBindGroupEntry e[8] = {};
     WGPUBuffer buffers[8] = {g_vram, g_tables, g_params, g_data, g_clut, g_scratch, g_cache, g_decoded};
     for (int i = 0; i < 8; ++i) {
@@ -2370,6 +2547,8 @@ void rebuild_group() {
     d.entryCount = 8;
     d.entries = e;
     g_group = wgpuDeviceCreateBindGroup(g_device, &d);
+    d.layout = g_ro_layout;
+    g_ro_group = wgpuDeviceCreateBindGroup(g_device, &d);
     rebuild_hw_bind_groups();
 }
 
@@ -2386,7 +2565,7 @@ void ensure_capacity() {
     if (param_bytes > g_params_size) {
         retire_buffer(g_params);
         g_params_size = std::max<std::uint64_t>(g_params_size * 2, std::max<std::uint64_t>(param_bytes, 64 * 1024));
-        g_params = make_buffer(g_params_size, WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
+        g_params = make_buffer(g_params_size, WGPUBufferUsage_Uniform | WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
         changed = true;
     }
     if (changed || !g_group) rebuild_group();
@@ -2419,7 +2598,8 @@ void profile_submit() {
         WGPUComputePassEncoder pass = wgpuCommandEncoderBeginComputePass(enc, &cd);
         wgpuComputePassEncoderSetPipeline(pass, g_pipelines[c.pipeline]);
         const std::uint32_t offset = c.param * kParamStride;
-        wgpuComputePassEncoderSetBindGroup(pass, 0, g_group, 1, &offset);
+        WGPUBindGroup group = ((kRoPipelineMask >> c.pipeline) & 1u) ? g_ro_group : g_group;
+        wgpuComputePassEncoderSetBindGroup(pass, 0, group, 1, &offset);
         if (c.x && c.y) wgpuComputePassEncoderDispatchWorkgroups(pass, c.x, c.y, 1);
         wgpuComputePassEncoderEnd(pass);
         wgpuComputePassEncoderRelease(pass);
@@ -2462,6 +2642,7 @@ void profile_submit() {
     g_arena.clear();
     g_decoded_used = 0;
     g_decoded_cache.clear();
+    g_decoded_index.clear();
     g_clut_loads = 0;
 }
 #endif
@@ -2491,10 +2672,16 @@ void finish_checkpoint() {
     wgpuBufferUnmap(r.staging);
     if (!ok) {
         r.dirty.bits |= r.captured.bits;
+        r.pending_hw = {};
+        r.pending_decodes.clear();
         return;
     }
     r.have_snapshot = r.valid = true;
     r.slot = r.pending_slot;
+    r.snapshot_hw = r.pending_hw;
+    r.snapshot_decodes = std::move(r.pending_decodes);
+    r.pending_decodes.clear();
+    r.pending_hw = {};
     const unsigned first = r.cut == r.records.size() ? r.used : r.records[r.cut].start;
     r.records.erase(r.records.begin(), r.records.begin() + r.cut);
     r.log.discard(first, r.used);
@@ -2526,8 +2713,10 @@ bool checkpoint(WGPUCommandEncoder encoder) {
     r.capture_bytes = cursor + palette;
     r.pending_slot = g_clut_slot;
     r.cut = r.records.size();
-    g_hw.target.fb_valid = false;
-    g_hw.target.z_valid = false;
+    const HwTarget &t = g_hw.target;
+    r.pending_hw = {t.active,   t.fb_valid, t.z_valid,  t.key.fbp,     t.key.fbw,     t.key.fpsm,   t.key.zbp,
+                    t.key.zpsm, t.native_w, t.native_h, t.fb_range.lo, t.fb_range.hi, t.z_range.lo, t.z_range.hi};
+    r.pending_decodes.clear();
     return true;
 }
 
@@ -2546,7 +2735,8 @@ void map_checkpoint() {
 #endif
 
 void submit(WGPUTextureView present_view = nullptr, WGPUBuffer copy_target = nullptr, std::uint64_t copy_bytes = 0,
-            WGPUBuffer copy_source = nullptr, std::uint64_t copy_offset = 0, [[maybe_unused]] bool surface_frame = false) {
+            WGPUBuffer copy_source = nullptr, std::uint64_t copy_offset = 0, [[maybe_unused]] bool surface_frame = false,
+            const BlitTexCopy *tex_copy = nullptr) {
     WGPUBuffer src_buf = copy_source ? copy_source : g_scratch;
     if (g_commands.empty() && !present_view) {
         if (copy_target) submit_copy(src_buf, copy_target, copy_bytes, copy_offset);
@@ -2617,8 +2807,8 @@ void submit(WGPUTextureView present_view = nullptr, WGPUBuffer copy_target = nul
         static_assert(offsetof(Command, pipeline) == 0 && offsetof(Command, x) == 4 && offsetof(Command, y) == 8 &&
                       offsetof(Command, param) == 12);
         unsigned offset;
-        ps2_webgpu_encode_pass(pass, g_group, g_pipelines, g_commands.data() + begin, static_cast<unsigned>(end - begin), kParamStride,
-                               &offset);
+        ps2_webgpu_encode_pass(pass, g_group, g_ro_group, kRoPipelineMask, g_pipelines, g_commands.data() + begin,
+                               static_cast<unsigned>(end - begin), kParamStride, &offset);
 #else
         Pipeline current = kPipelines;
         for (std::size_t k = begin; k < end; ++k) {
@@ -2629,7 +2819,8 @@ void submit(WGPUTextureView present_view = nullptr, WGPUBuffer copy_target = nul
                 current = c.pipeline;
             }
             const std::uint32_t offset = c.param * kParamStride;
-            wgpuComputePassEncoderSetBindGroup(pass, 0, g_group, 1, &offset);
+            WGPUBindGroup group = ((kRoPipelineMask >> c.pipeline) & 1u) ? g_ro_group : g_group;
+            wgpuComputePassEncoderSetBindGroup(pass, 0, group, 1, &offset);
             if (c.x && c.y) wgpuComputePassEncoderDispatchWorkgroups(pass, c.x, c.y, 1);
         }
 #endif
@@ -2726,6 +2917,17 @@ void submit(WGPUTextureView present_view = nullptr, WGPUBuffer copy_target = nul
                 WGPURenderPassEncoder rp = wgpuCommandEncoderBeginRenderPass(enc, &rd);
                 ++g_total_passes;
                 wgpuRenderPassEncoderSetViewport(rp, 0.0f, 0.0f, static_cast<float>(rt_w), static_cast<float>(rt_h), 0.0f, 1.0f);
+#if defined(__EMSCRIPTEN__) && !defined(PS2_DEVELOPER_TOOLS)
+                for (std::size_t k = i; k < j; ++k) {
+                    const std::uint32_t pk = g_param_records[g_commands[k].param][8];
+                    if (!g_hw.draw_pipelines[pk]) get_hw_draw_pipeline(pk);
+                }
+                static_assert(sizeof(WGPURenderPipeline) == 4 && sizeof(Command) == 16 && sizeof(Pipeline) == 4);
+                static_assert(sizeof(g_param_records[0]) == kParamStride);
+                ps2_webgpu_encode_hw_pass(rp, g_hw.draw_bg, g_hw.draw_pipelines, g_param_records.data(), kParamStride / 4,
+                                          g_commands.data() + i, static_cast<unsigned>(j - i));
+#else
+                wgpuRenderPassEncoderSetBindGroup(rp, 0, g_hw.draw_bg, 0, nullptr);
                 std::uint32_t cur_pipe = ~0u;
                 for (std::size_t k = i; k < j; ++k) {
                     const Command &c = g_commands[k];
@@ -2738,10 +2940,9 @@ void submit(WGPUTextureView present_view = nullptr, WGPUBuffer copy_target = nul
                         wgpuRenderPassEncoderSetPipeline(rp, get_hw_draw_pipeline(cur_pipe));
                     }
                     wgpuRenderPassEncoderSetScissorRect(rp, p[6] & 0xFFFFu, p[6] >> 16, p[7] & 0xFFFFu, p[7] >> 16);
-                    const std::uint32_t offset = c.param * kParamStride;
-                    wgpuRenderPassEncoderSetBindGroup(rp, 0, g_hw.draw_bg, 1, &offset);
-                    wgpuRenderPassEncoderDraw(rp, c.y, 1, c.x, 0);
+                    wgpuRenderPassEncoderDraw(rp, c.y, 1, c.x, c.param);
                 }
+#endif
                 wgpuRenderPassEncoderEnd(rp);
                 wgpuRenderPassEncoderRelease(rp);
                 i = j;
@@ -2798,6 +2999,23 @@ void submit(WGPUTextureView present_view = nullptr, WGPUBuffer copy_target = nul
         if ((surface_frame || (copy_target && !copy_source)) && !recovery.lost) capture = checkpoint(enc);
     }
 #endif
+    if (tex_copy) {
+        WGPUTexelCopyBufferInfo src_info = WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
+        src_info.buffer = g_scratch;
+        src_info.layout.offset = tex_copy->offset;
+        src_info.layout.bytesPerRow = tex_copy->width * 4u;
+        src_info.layout.rowsPerImage = tex_copy->height;
+        WGPUTexelCopyTextureInfo dst_info = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+        dst_info.texture = g_blit_tex[tex_copy->slot];
+        dst_info.origin = {0, 0, 0};
+        const WGPUExtent3D extent = {tex_copy->width, tex_copy->height, 1};
+        wgpuCommandEncoderCopyBufferToTexture(enc, &src_info, &dst_info, &extent);
+        if (tex_copy->copy_prev) {
+            src_info.layout.offset = tex_copy->prev_offset;
+            dst_info.texture = g_blit_tex[1u - tex_copy->slot];
+            wgpuCommandEncoderCopyBufferToTexture(enc, &src_info, &dst_info, &extent);
+        }
+    }
     if (present_view) {
         WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
         color.view = present_view;
@@ -2812,8 +3030,13 @@ void submit(WGPUTextureView present_view = nullptr, WGPUBuffer copy_target = nul
         const float aspect = g_options.widescreen ? 16.0f / 9.0f : 4.0f / 3.0f;
         const float vw = std::min(w, h * aspect), vh = vw / aspect;
         wgpuRenderPassEncoderSetViewport(rp, (w - vw) * 0.5f, (h - vh) * 0.5f, vw, vh, 0.0f, 1.0f);
-        wgpuRenderPassEncoderSetPipeline(rp, g_blit);
-        wgpuRenderPassEncoderSetBindGroup(rp, 0, g_blit_group, 0, nullptr);
+        if (tex_copy) {
+            wgpuRenderPassEncoderSetPipeline(rp, g_blit_tex_pipeline);
+            wgpuRenderPassEncoderSetBindGroup(rp, 0, g_blit_tex_group[tex_copy->slot], 0, nullptr);
+        } else {
+            wgpuRenderPassEncoderSetPipeline(rp, g_blit);
+            wgpuRenderPassEncoderSetBindGroup(rp, 0, g_blit_group, 0, nullptr);
+        }
         wgpuRenderPassEncoderDraw(rp, 3, 1, 0, 0);
         wgpuRenderPassEncoderEnd(rp);
         wgpuRenderPassEncoderRelease(rp);
@@ -2855,14 +3078,40 @@ void submit(WGPUTextureView present_view = nullptr, WGPUBuffer copy_target = nul
     ++g_serial;
     g_param_records.clear();
     g_arena.clear();
-    bool reset_decoded = g_decoded_used > (kDecodedWords * 3u) / 4u;
-#ifdef __EMSCRIPTEN__
-    if (recovery.enabled && capture) reset_decoded = true;
-#endif
+    const bool reset_decoded = g_decoded_used > (kDecodedWords * 7u) / 8u;
     if (reset_decoded) {
         g_decoded_used = 0;
         g_decoded_cache.clear();
+        g_decoded_index.clear();
+#ifdef __EMSCRIPTEN__
+        if (recovery.enabled && capture) recovery.pending_decodes.clear();
+#endif
     }
+#ifdef __EMSCRIPTEN__
+    else if (recovery.enabled && capture) {
+        recovery.pending_decodes.clear();
+        recovery.pending_decodes.reserve(g_decoded_cache.size());
+        const bool evict_other_clut = !g_batch.prepared_setups;
+        bool removed = false;
+        for (std::size_t i = 0; i < g_decoded_cache.size();) {
+            const CachedDecode &c = g_decoded_cache[i];
+            if (c.key[8] == kClutSlots || c.key[8] == g_clut_slot) {
+                Recovery::SnapshotDecode sd{};
+                std::memcpy(sd.key, c.key, sizeof sd.key);
+                sd.offset = c.offset;
+                recovery.pending_decodes.push_back(sd);
+                ++i;
+            } else if (evict_other_clut) {
+                g_decoded_cache[i] = g_decoded_cache.back();
+                g_decoded_cache.pop_back();
+                removed = true;
+            } else {
+                ++i;
+            }
+        }
+        if (removed) g_decoded_index.rebuild(g_decoded_cache);
+    }
+#endif
     g_clut_loads = 0;
 }
 
@@ -3240,15 +3489,83 @@ bool init(Mode m) {
     pld.bindGroupLayouts = &g_layout;
     g_pipeline_layout = wgpuDeviceCreatePipelineLayout(g_device, &pld);
 
-    WGPUShaderSourceWGSL source = WGPU_SHADER_SOURCE_WGSL_INIT;
-    source.code = view(kGsShader);
-    WGPUShaderModuleDescriptor md = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
-    md.nextInChain = &source.chain;
-    WGPUShaderModule module = wgpuDeviceCreateShaderModule(g_device, &md);
+    le[0].buffer.type = WGPUBufferBindingType_ReadOnlyStorage;
+    g_ro_layout = wgpuDeviceCreateBindGroupLayout(g_device, &ld);
+    pld.bindGroupLayouts = &g_ro_layout;
+    g_ro_pipeline_layout = wgpuDeviceCreatePipelineLayout(g_device, &pld);
+
+    auto slice_between = [](const std::string &src, const char *a, const char *b, std::string &out) -> bool {
+        const std::size_t i = src.find(a);
+        if (i == std::string::npos) return false;
+        const std::size_t j = src.find(b, i);
+        if (j == std::string::npos) return false;
+        out.append(src, i, j - i);
+        return true;
+    };
+    auto erase_between = [](std::string &src, const char *a, const char *b) -> bool {
+        const std::size_t i = src.find(a);
+        if (i == std::string::npos) return false;
+        const std::size_t j = src.find(b, i);
+        if (j == std::string::npos) return false;
+        src.erase(i, j - i);
+        return true;
+    };
+    const std::string full_shader(kGsShader);
+    constexpr const char *kCopyReadStart = "@compute @workgroup_size(64)\nfn copy_read(";
+    constexpr const char *kCopyWriteStart = "@compute @workgroup_size(64)\nfn copy_write(";
+    constexpr const char *kLoadClutStart = "@compute @workgroup_size(256)\nfn load_clut(";
+    constexpr const char *kDecodeStart = "@compute @workgroup_size(64)\nfn decode(";
+    constexpr const char *kRasterStart = "@compute @workgroup_size(16, 16)\nfn raster(";
+
+    std::string rw_code = full_shader;
+    if (!erase_between(rw_code, kCopyReadStart, kCopyWriteStart) || !erase_between(rw_code, kLoadClutStart, "struct Setup {") ||
+        !erase_between(rw_code, kDecodeStart, kRasterStart))
+        return false;
+
+    std::string ro_code;
+    const std::size_t store_pos = full_shader.find("fn store(");
+    if (store_pos == std::string::npos) return false;
+    ro_code.append(full_shader, 0, store_pos);
+    if (!slice_between(full_shader, kCopyReadStart, kCopyWriteStart, ro_code) ||
+        !slice_between(full_shader, kLoadClutStart, "struct Setup {", ro_code) ||
+        !slice_between(full_shader, "struct Setup {", "fn load_setup(", ro_code) ||
+        !slice_between(full_shader, "fn has(", "fn mode(", ro_code) ||
+        !slice_between(full_shader, "fn expand16(", "fn wrap_coord(", ro_code) ||
+        !slice_between(full_shader, "fn convert(", "fn sample(", ro_code) ||
+        !slice_between(full_shader, kDecodeStart, kRasterStart, ro_code))
+        return false;
+    constexpr const char *kAtomicVramDecl = "var<storage, read_write> vram: array<atomic<u32>>;";
+    const std::size_t decl_pos = ro_code.find(kAtomicVramDecl);
+    if (decl_pos == std::string::npos) return false;
+    ro_code.replace(decl_pos, std::strlen(kAtomicVramDecl), "var<storage, read> vram: array<u32>;");
+    constexpr const char *kAtomicLoadPrefix = "atomicLoad(&vram[";
+    const std::size_t prefix_len = std::strlen(kAtomicLoadPrefix);
+    std::size_t load_pos = 0;
+    while ((load_pos = ro_code.find(kAtomicLoadPrefix, load_pos)) != std::string::npos) {
+        const std::size_t close_pos = ro_code.find("])", load_pos + prefix_len);
+        if (close_pos == std::string::npos) return false;
+        ro_code.replace(close_pos, 2, "]");
+        ro_code.replace(load_pos, prefix_len, "vram[");
+        load_pos += 5;
+    }
+
+    WGPUShaderSourceWGSL rw_source = WGPU_SHADER_SOURCE_WGSL_INIT;
+    rw_source.code = view(rw_code.c_str());
+    WGPUShaderModuleDescriptor rw_md = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
+    rw_md.nextInChain = &rw_source.chain;
+    WGPUShaderModule rw_module = wgpuDeviceCreateShaderModule(g_device, &rw_md);
+
+    WGPUShaderSourceWGSL ro_source = WGPU_SHADER_SOURCE_WGSL_INIT;
+    ro_source.code = view(ro_code.c_str());
+    WGPUShaderModuleDescriptor ro_md = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
+    ro_md.nextInChain = &ro_source.chain;
+    WGPUShaderModule ro_module = wgpuDeviceCreateShaderModule(g_device, &ro_md);
+
     for (int i = 0; i < kComputePipelines; ++i) {
+        const bool is_ro = ((kRoPipelineMask >> i) & 1u) != 0;
         WGPUComputePipelineDescriptor cd = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
-        cd.layout = g_pipeline_layout;
-        cd.compute.module = module;
+        cd.layout = is_ro ? g_ro_pipeline_layout : g_pipeline_layout;
+        cd.compute.module = is_ro ? ro_module : rw_module;
         cd.compute.entryPoint = view(kEntryPoints[i]);
         WGPUConstantEntry constants[] = {WGPU_CONSTANT_ENTRY_INIT, WGPU_CONSTANT_ENTRY_INIT};
         constants[0].key = view("SCALE");
@@ -3260,7 +3577,8 @@ bool init(Mode m) {
         g_pipelines[i] = wgpuDeviceCreateComputePipeline(g_device, &cd);
         if (!g_pipelines[i]) return false;
     }
-    wgpuShaderModuleRelease(module);
+    wgpuShaderModuleRelease(rw_module);
+    wgpuShaderModuleRelease(ro_module);
     init_hw();
     ensure_capacity();
     g_mode = m;
@@ -3611,14 +3929,17 @@ void load_clut(std::uint64_t tex0, std::uint64_t texclut) {
     g_last_clut.valid = true;
     std::memcpy(g_last_clut.params, rec + 2, sizeof g_last_clut.params);
     g_last_clut.range = op.range;
+    bool removed_decoded = false;
     for (std::size_t i = 0; i < g_decoded_cache.size();) {
         if (g_decoded_cache[i].key[8] == next) {
             g_decoded_cache[i] = g_decoded_cache.back();
             g_decoded_cache.pop_back();
+            removed_decoded = true;
         } else {
             ++i;
         }
     }
+    if (removed_decoded) g_decoded_index.rebuild(g_decoded_cache);
     g_clut_slot = next;
     ++g_clut_loads;
 }
@@ -3636,7 +3957,7 @@ bool flush_pending() {
     // while the next packet is prepared. No arena offsets survive flush_all.
     static const std::size_t limit = [] {
         const char *value = std::getenv("PS2_GPU_SUBMIT_COMMANDS");
-        return value ? static_cast<std::size_t>(std::clamp(std::atoi(value), 1, 4096)) : 32u;
+        return value ? static_cast<std::size_t>(std::clamp(std::atoi(value), 1, 4096)) : 128u;
     }();
     if (g_commands.size() < limit) return false;
     flush_all();
@@ -3693,6 +4014,7 @@ void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, co
     g_readback_cache.clear();
     g_decoded_used = 0;
     g_decoded_cache.clear();
+    g_decoded_index.clear();
     g_last_clut.valid = false;
     const std::size_t words = kMemorySize / 4;
     const std::uint32_t from = scale * scale, to = g_scale * g_scale;
@@ -3811,7 +4133,6 @@ bool attach_surface(const SurfaceTarget &target) {
     rd.vertex.entryPoint = view("vs");
     rd.fragment = &fragment;
     g_blit = wgpuDeviceCreateRenderPipeline(g_device, &rd);
-    wgpuShaderModuleRelease(module);
     wgpuPipelineLayoutRelease(pipeline_layout);
     g_blit_params = make_buffer(32, WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
     WGPUBindGroupEntry be[2] = {WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT};
@@ -3827,7 +4148,104 @@ bool attach_surface(const SurfaceTarget &target) {
     bd.entries = be;
     g_blit_group = wgpuDeviceCreateBindGroup(g_device, &bd);
     wgpuBindGroupLayoutRelease(layout);
+
+    {
+        WGPUBindGroupLayoutEntry tle[4] = {WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT,
+                                           WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT};
+        tle[0].binding = 1;
+        tle[0].visibility = WGPUShaderStage_Fragment;
+        tle[0].buffer.type = WGPUBufferBindingType_Uniform;
+        tle[1].binding = 2;
+        tle[1].visibility = WGPUShaderStage_Fragment;
+        tle[1].texture.sampleType = WGPUTextureSampleType_Float;
+        tle[1].texture.viewDimension = WGPUTextureViewDimension_2D;
+        tle[2].binding = 3;
+        tle[2].visibility = WGPUShaderStage_Fragment;
+        tle[2].texture.sampleType = WGPUTextureSampleType_Float;
+        tle[2].texture.viewDimension = WGPUTextureViewDimension_2D;
+        tle[3].binding = 4;
+        tle[3].visibility = WGPUShaderStage_Fragment;
+        tle[3].sampler.type = WGPUSamplerBindingType_Filtering;
+        WGPUBindGroupLayoutDescriptor tld = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+        tld.entryCount = 4;
+        tld.entries = tle;
+        g_blit_tex_layout = wgpuDeviceCreateBindGroupLayout(g_device, &tld);
+        WGPUPipelineLayoutDescriptor tpld = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+        tpld.bindGroupLayoutCount = 1;
+        tpld.bindGroupLayouts = &g_blit_tex_layout;
+        WGPUPipelineLayout tex_pl = wgpuDeviceCreatePipelineLayout(g_device, &tpld);
+        fragment.entryPoint = view("fs_tex");
+        rd.layout = tex_pl;
+        g_blit_tex_pipeline = wgpuDeviceCreateRenderPipeline(g_device, &rd);
+        wgpuPipelineLayoutRelease(tex_pl);
+        WGPUSamplerDescriptor sd = WGPU_SAMPLER_DESCRIPTOR_INIT;
+        sd.addressModeU = WGPUAddressMode_ClampToEdge;
+        sd.addressModeV = WGPUAddressMode_ClampToEdge;
+        sd.magFilter = WGPUFilterMode_Linear;
+        sd.minFilter = WGPUFilterMode_Linear;
+        g_blit_sampler = wgpuDeviceCreateSampler(g_device, &sd);
+    }
+    wgpuShaderModuleRelease(module);
     return g_blit != nullptr;
+}
+
+void release_blit_tex() {
+    for (int i = 0; i < 2; ++i) {
+        if (g_blit_tex_group[i]) wgpuBindGroupRelease(g_blit_tex_group[i]);
+        if (g_blit_tex_view[i]) wgpuTextureViewRelease(g_blit_tex_view[i]);
+        if (g_blit_tex[i]) {
+            wgpuTextureDestroy(g_blit_tex[i]);
+            wgpuTextureRelease(g_blit_tex[i]);
+        }
+        g_blit_tex_group[i] = nullptr;
+        g_blit_tex_view[i] = nullptr;
+        g_blit_tex[i] = nullptr;
+    }
+    g_blit_tex_w = g_blit_tex_h = 0;
+    g_blit_tex_last_offset = ~0u;
+    g_blit_tex_last_slot = 0;
+}
+
+bool ensure_blit_tex(std::uint32_t w, std::uint32_t h) {
+    if (!g_blit_tex_pipeline || !g_blit_tex_layout || !g_blit_sampler || !w || !h || (w % 64) != 0) return false;
+    if (g_blit_tex_w == w && g_blit_tex_h == h && g_blit_tex_group[0] && g_blit_tex_group[1]) return true;
+    release_blit_tex();
+    for (int i = 0; i < 2; ++i) {
+        WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
+        td.usage = WGPUTextureUsage_CopyDst | WGPUTextureUsage_TextureBinding;
+        td.dimension = WGPUTextureDimension_2D;
+        td.size = {w, h, 1};
+        td.format = WGPUTextureFormat_RGBA8Unorm;
+        td.mipLevelCount = 1;
+        td.sampleCount = 1;
+        g_blit_tex[i] = wgpuDeviceCreateTexture(g_device, &td);
+        if (!g_blit_tex[i]) {
+            release_blit_tex();
+            return false;
+        }
+        g_blit_tex_view[i] = wgpuTextureCreateView(g_blit_tex[i], nullptr);
+    }
+    for (int i = 0; i < 2; ++i) {
+        WGPUBindGroupEntry tbe[4] = {WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT,
+                                     WGPU_BIND_GROUP_ENTRY_INIT};
+        tbe[0].binding = 1;
+        tbe[0].buffer = g_blit_params;
+        tbe[0].size = 32;
+        tbe[1].binding = 2;
+        tbe[1].textureView = g_blit_tex_view[i];
+        tbe[2].binding = 3;
+        tbe[2].textureView = g_blit_tex_view[1 - i];
+        tbe[3].binding = 4;
+        tbe[3].sampler = g_blit_sampler;
+        WGPUBindGroupDescriptor tbd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+        tbd.layout = g_blit_tex_layout;
+        tbd.entryCount = 4;
+        tbd.entries = tbe;
+        g_blit_tex_group[i] = wgpuDeviceCreateBindGroup(g_device, &tbd);
+    }
+    g_blit_tex_w = w;
+    g_blit_tex_h = h;
+    return true;
 }
 
 void resize_surface(std::uint32_t width, std::uint32_t height) {
@@ -3857,8 +4275,9 @@ bool present(const DisplaySource &src) {
     if (g_buffered_surface) {
         submit(nullptr, nullptr, 0, nullptr, 0, true);
         ps2_webgpu_queue_frame(reinterpret_cast<std::uintptr_t>(g_device), reinterpret_cast<std::uintptr_t>(g_queue),
-                               reinterpret_cast<std::uintptr_t>(g_blit), reinterpret_cast<std::uintptr_t>(g_scratch), src.width * g_scale,
-                               src.height * g_scale, current, previous, blend ? 1 : 0, g_options.widescreen ? 1 : 0);
+                               reinterpret_cast<std::uintptr_t>(g_blit), reinterpret_cast<std::uintptr_t>(g_blit_tex_pipeline),
+                               reinterpret_cast<std::uintptr_t>(g_blit_sampler), reinterpret_cast<std::uintptr_t>(g_scratch),
+                               src.width * g_scale, src.height * g_scale, current, previous, blend ? 1 : 0, g_options.widescreen ? 1 : 0);
         return true;
     }
 #endif
@@ -3884,7 +4303,16 @@ bool present(const DisplaySource &src) {
         return true;
     }
     WGPUTextureView target = wgpuTextureCreateView(st.texture, nullptr);
-    submit(target);
+    BlitTexCopy tex_copy{};
+    const bool use_tex_blit = ensure_blit_tex(src.width * g_scale, src.height * g_scale);
+    if (use_tex_blit) {
+        const std::uint32_t slot = g_blit_tex_last_offset == previous ? 1u - g_blit_tex_last_slot : 0u;
+        const bool copy_prev = blend && g_blit_tex_last_offset != previous;
+        tex_copy = {src.width * g_scale, src.height * g_scale, current * 4u, slot, previous * 4u, copy_prev};
+        g_blit_tex_last_offset = current;
+        g_blit_tex_last_slot = slot;
+    }
+    submit(target, nullptr, 0, nullptr, 0, false, use_tex_blit ? &tex_copy : nullptr);
 #ifndef __EMSCRIPTEN__
     wgpuSurfacePresent(g_surface);
 #endif
@@ -3932,6 +4360,10 @@ bool restore_device() {
         EM_ASM({
             // The canvas can be attached before the first field creates its queue.
             if (Module.surfaceFrames) Module.surfaceFrames.length = 0;
+            if (Module.surfaceTextures) {
+                for (const t of Module.surfaceTextures) t.destroy();
+                Module.surfaceTextures = undefined;
+            }
             Module.surfaceFrames = Module.surfaceClock = Module.surfaceFree = undefined;
             Module.presentIfDue = undefined;
             // The retired RAF cannot acknowledge an outstanding refresh.
@@ -3944,6 +4376,19 @@ bool restore_device() {
         });
         wgpuBindGroupRelease(g_blit_group);
         wgpuRenderPipelineRelease(g_blit);
+        release_blit_tex();
+        if (g_blit_tex_pipeline) {
+            wgpuRenderPipelineRelease(g_blit_tex_pipeline);
+            g_blit_tex_pipeline = nullptr;
+        }
+        if (g_blit_sampler) {
+            wgpuSamplerRelease(g_blit_sampler);
+            g_blit_sampler = nullptr;
+        }
+        if (g_blit_tex_layout) {
+            wgpuBindGroupLayoutRelease(g_blit_tex_layout);
+            g_blit_tex_layout = nullptr;
+        }
         retire_buffer(g_blit_params);
         wgpuSurfaceRelease(g_surface);
         g_surface = nullptr;
@@ -3972,9 +4417,13 @@ bool restore_device() {
     release_hw();
     wgpuBindGroupRelease(g_group);
     g_group = nullptr;
+    wgpuBindGroupRelease(g_ro_group);
+    g_ro_group = nullptr;
     for (auto pipeline : g_pipelines) wgpuComputePipelineRelease(pipeline);
     wgpuPipelineLayoutRelease(g_pipeline_layout);
+    wgpuPipelineLayoutRelease(g_ro_pipeline_layout);
     wgpuBindGroupLayoutRelease(g_layout);
+    wgpuBindGroupLayoutRelease(g_ro_layout);
     for (auto b : {g_vram, g_tables, g_params, g_data, g_clut, g_scratch, g_cache, g_decoded, g_readback}) retire_buffer(b);
     g_params = g_data = g_readback = nullptr;
     g_params_size = g_data_size = g_readback_size = 0;
@@ -3989,6 +4438,7 @@ bool restore_device() {
     g_readback_cache.clear();
     g_decoded_used = 0;
     g_decoded_cache.clear();
+    g_decoded_index.clear();
     g_last_clut.valid = false;
     if (r.have_snapshot) {
         wgpuQueueWriteBuffer(g_queue, g_vram, 0, r.snapshot.get(), g_copy_words * 4);
@@ -4007,6 +4457,56 @@ bool restore_device() {
     auto commands = std::move(g_commands);
     const auto serial = g_serial;
     const auto loads = g_clut_loads;
+    if (r.have_snapshot &&
+        (!r.snapshot_decodes.empty() || (g_hw.enabled && r.snapshot_hw.active && (r.snapshot_hw.fb_valid || r.snapshot_hw.z_valid)))) {
+        if (!r.snapshot_decodes.empty()) {
+            const auto count = static_cast<std::uint32_t>(r.snapshot_decodes.size());
+            std::uint32_t *records = g_arena.grow(count * 4u);
+            const auto records_offset = static_cast<std::uint32_t>(records - g_arena.data());
+            std::uint32_t total = 0;
+            for (std::uint32_t i = 0; i < count; ++i) {
+                const auto &sd = r.snapshot_decodes[i];
+                std::uint32_t *setup = g_arena.grow(kSetupWords);
+                const auto setup_offset = static_cast<std::uint32_t>(setup - g_arena.data());
+                std::memset(setup, 0, kSetupWords * 4u);
+                static const int kKey[] = {12, 13, 14, 15, 16, 17, 20, 22};
+                setup[0] = sd.key[0];
+                for (int j = 0; j < 8; ++j) setup[kKey[j]] = sd.key[j + 1];
+                const std::uint32_t tw = sd.key[4] & 0xFFu, th = sd.key[4] >> 8;
+                const std::uint32_t words = 1u << (tw + th);
+                records = g_arena.data() + records_offset;
+                records[i * 4 + 0] = setup_offset;
+                records[i * 4 + 1] = sd.offset;
+                records[i * 4 + 2] = words;
+                records[i * 4 + 3] = total;
+                total += words;
+            }
+            if (total) dispatch_linear(kDecode, total, push_params({records_offset, count, total}));
+        }
+        if (g_hw.enabled && r.snapshot_hw.active && (r.snapshot_hw.fb_valid || r.snapshot_hw.z_valid)) {
+            const auto &sh = r.snapshot_hw;
+            g_hw.target.active = true;
+            g_hw.target.key = {sh.fbp, sh.fbw, sh.fpsm, sh.zbp, sh.zpsm};
+            g_hw.target.native_w = sh.native_w;
+            g_hw.target.native_h = sh.native_h;
+            g_hw.target.fb_range = {sh.fb_lo, sh.fb_hi};
+            g_hw.target.z_range = {sh.z_lo, sh.z_hi};
+            g_hw.target.fb_valid = sh.fb_valid;
+            g_hw.target.z_valid = sh.z_valid;
+            g_hw.target.fb_dirty = false;
+            g_hw.target.z_dirty = false;
+            const std::uint32_t rt_w = sh.native_w * g_scale, rt_h = sh.native_h * g_scale;
+            if (sh.fb_valid) {
+                const std::uint32_t iparam = push_params({sh.fbp, sh.fbw, sh.fpsm, rt_w, rt_h});
+                g_commands.push_back({kHwImportColor, (rt_w + 7) / 8, (rt_h + 7) / 8, iparam});
+            }
+            if (sh.z_valid) {
+                const std::uint32_t dparam = push_params({sh.zbp, sh.fbw, sh.zpsm, rt_w, rt_h, z_max(sh.zpsm)});
+                g_commands.push_back({kHwImportDepth, rt_w, rt_h, dparam});
+            }
+        }
+        submit();
+    }
     for (const auto &rec : r.records) {
         if (!rec.commands) {
             auto *data = g_cache_copy.get() + rec.offset;
@@ -4052,6 +4552,10 @@ bool restore_device() {
     r.log = {};
     r.snapshot.reset();
     r.records.clear();
+    r.pending_hw = {};
+    r.snapshot_hw = {};
+    r.pending_decodes.clear();
+    r.snapshot_decodes.clear();
     r.lost = false;
     return true;
 }

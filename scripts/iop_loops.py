@@ -13,7 +13,7 @@ from pathlib import Path
 
 EE_RAM = 32 << 20
 IOP_RAM = 2 << 20
-MAX_LOOPS = 8
+MAX_LOOPS = 24
 
 
 class Unsupported(Exception):
@@ -46,37 +46,63 @@ class Accesses:
         offset = immediate(word)
         if not word:
             return ""
-        if op in (0x21, 0x23, 0x29, 0x2B):  # LH, LW, SH, SW
+        if op in (0x21, 0x23, 0x24, 0x28, 0x29, 0x2B):  # LH, LW, LBU, SB, SH, SW
             # Check each base once per iteration. A base updated here may only
             # be used again after the next guard, on every possible path.
             if offset < 0 or not rs or rs in self.modified:
                 raise Unsupported
-            width = 4 if op in (0x23, 0x2B) else 2
+            width = 4 if op in (0x23, 0x2B) else 2 if op in (0x21, 0x29) else 1
             self.read_write[rs] = max(self.read_write[rs], offset + width)
             ptr = f"g_ram + {x} + {offset}"
-            if op in (0x29, 0x2B):
+            if op in (0x28, 0x29, 0x2B):
                 self.stores[rs] = max(self.stores[rs], offset + width)
                 if width == 4:
                     return f"std::memcpy({ptr}, &r[{rt}], 4);"
-                return f"{{ const auto h = static_cast<std::uint16_t>({y}); std::memcpy({ptr}, &h, 2); }}"
+                if width == 2:
+                    return f"{{ const auto h = static_cast<std::uint16_t>({y}); std::memcpy({ptr}, &h, 2); }}"
+                return f"g_ram[{x} + {offset}] = static_cast<std::uint8_t>({y});"
             if not rt:
                 raise Unsupported
             self.modified.add(rt)
             if width == 4:
                 return f"std::memcpy(&{y}, {ptr}, 4);"
-            return f"{{ std::int16_t h; std::memcpy(&h, {ptr}, 2); {y} = static_cast<std::uint32_t>(h); }}"
+            if width == 2:
+                return (
+                    f"{{ std::int16_t h; std::memcpy(&h, {ptr}, 2); {y} = static_cast<std::uint32_t>(h); }}"
+                )
+            return f"{y} = g_ram[{x} + {offset}];"
         if op == 9:  # ADDIU
             dest, value = rt, f"{x} + {offset & 0xFFFFFFFF}u"
         elif op == 10:  # SLTI
             dest, value = rt, f"{signed(rs)} < {offset}"
+        elif op == 11:  # SLTIU
+            dest, value = rt, f"{x} < {offset & 0xFFFFFFFF}u"
+        elif op == 12:  # ANDI
+            dest, value = rt, f"{x} & {word & 0xFFFF}u"
+        elif op == 13:  # ORI
+            dest, value = rt, f"{x} | {word & 0xFFFF}u"
         elif op == 0 and fn == 0 and not rs:
             dest, value = rd, f"{y} << {shift}"
+        elif op == 0 and fn == 2 and not rs:
+            dest, value = rd, f"{y} >> {shift}"
         elif op == 0 and fn == 3 and not rs:
             dest, value = rd, f"static_cast<std::uint32_t>({signed(rt)} >> {shift})"
         elif op == 0 and fn == 0x21 and not shift:
             dest, value = rd, f"{x} + {y}"
+        elif op == 0 and fn == 0x23 and not shift:
+            dest, value = rd, f"{x} - {y}"
+        elif op == 0 and fn == 0x24 and not shift:
+            dest, value = rd, f"{x} & {y}"
+        elif op == 0 and fn == 0x25 and not shift:
+            dest, value = rd, f"{x} | {y}"
+        elif op == 0 and fn == 0x26 and not shift:
+            dest, value = rd, f"{x} ^ {y}"
+        elif op == 0 and fn == 0x27 and not shift:
+            dest, value = rd, f"~({x} | {y})"
         elif op == 0 and fn == 0x2A and not shift:
             dest, value = rd, f"{signed(rs)} < {signed(rt)}"
+        elif op == 0 and fn == 0x2B and not shift:
+            dest, value = rd, f"{x} < {y}"
         else:
             raise Unsupported
         if not dest:

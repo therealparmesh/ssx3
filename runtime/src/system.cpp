@@ -539,7 +539,12 @@ int run() {
             continue;
         }
         if (c.budget <= 0) refill(c);
-        dispatch(c, 0, 0);
+        // Stay on the fast dispatch loop until a budget, event, reschedule,
+        // halt, or unwind boundary requires full event/kernel servicing.
+        do {
+            dispatch(c, 0, 0);
+        } while (!g_halted && !(kMachineSnapshots && g_state_request) && c.budget > 0 && !(c.pc & kUnwind) && c.pc != kIdle &&
+                 c.pc != kHandlerReturn && !kernel::must_unwind());
     }
     kernel::dump();
     iop::dump();

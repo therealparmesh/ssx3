@@ -79,7 +79,13 @@ void check_product_boundaries() {
     }
     p = original;
     instruction(p, 32, (0x28u << 25) | 0x7FDu, word(p.code, 36)); // IBEQ back into the chain at PC 16
-    expect(!folded(p), "Merged across a branch target");
+    const auto branched = generate(p, name);
+    const auto at_16 = branched.find("L_0010:");
+    const auto prod0 = branched.find("product0 = ");
+    const auto fold = branched.find("sum_products(nacc, (v4f)nacc, product0, product1)");
+    expect(at_16 != std::string::npos && prod0 != std::string::npos && prod0 > at_16 && fold != std::string::npos && fold > at_16 &&
+               branched.find("product2") == std::string::npos,
+           "Merged across a branch target");
 }
 } // namespace
 

@@ -72,7 +72,6 @@ add_library(
     runtime/src/gs/gs.cpp
     runtime/src/gs/gif.cpp
     runtime/src/gs/queue.cpp
-    runtime/src/gs/raster.cpp
     runtime/src/iop/cpu.cpp
     runtime/src/iop/kernel.cpp
     runtime/src/iop/libs.cpp
@@ -83,6 +82,9 @@ add_library(
     runtime/src/iop/cdvd.cpp
     runtime/src/iop/sif.cpp
     runtime/src/iop/cdvdfsv.cpp)
+if(NOT EMSCRIPTEN OR PS2_DEVELOPER_TOOLS)
+    target_sources(ps2runtime PRIVATE runtime/src/gs/raster.cpp)
+endif()
 target_include_directories(ps2runtime PUBLIC runtime/include)
 target_compile_options(ps2runtime PRIVATE -Wall -Wextra)
 if(PS2_DEVELOPER_TOOLS)
@@ -130,7 +132,6 @@ if(EMSCRIPTEN OR EXISTS "${PS2_WGPU_DIR}/lib/libwgpu_native.a")
     target_compile_definitions(ps2runtime PUBLIC PS2_GPU)
     if(EMSCRIPTEN)
         target_compile_options(ps2runtime PUBLIC --use-port=emdawnwebgpu)
-        target_compile_options(ps2runtime PRIVATE $<$<CONFIG:Release>:-O3>)
         target_link_options(ps2runtime PUBLIC --use-port=emdawnwebgpu)
     else()
         target_include_directories(ps2runtime PRIVATE "${PS2_WGPU_DIR}/include")
@@ -196,9 +197,19 @@ if(PS2_GENERATED)
             set_property(SOURCE runtime/src/iop/cpu.cpp APPEND PROPERTY COMPILE_DEFINITIONS PS2_IOP_LOOPS)
             set_property(SOURCE runtime/src/iop/cpu.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${PS2_GENERATED}")
         endif()
+        # Keep units with profiled hot blocks (inline_mem::) at Release -O3 and
+        # optimize the remaining cold units for size. Unprofiled builds apply
+        # -Os to every unit.
         file(GLOB PS2_EE_UNITS CONFIGURE_DEPENDS "${PS2_GENERATED}/unit_*.cpp")
-        if(PS2_EE_UNITS)
-            set_property(SOURCE ${PS2_EE_UNITS} APPEND PROPERTY COMPILE_OPTIONS "$<$<CONFIG:Release>:-Os>")
+        set(PS2_EE_COLD_UNITS "")
+        foreach(ee_unit IN LISTS PS2_EE_UNITS)
+            file(STRINGS "${ee_unit}" has_hot_block LIMIT_COUNT 1 REGEX "inline_mem::")
+            if(NOT has_hot_block)
+                list(APPEND PS2_EE_COLD_UNITS "${ee_unit}")
+            endif()
+        endforeach()
+        if(PS2_EE_COLD_UNITS)
+            set_property(SOURCE ${PS2_EE_COLD_UNITS} APPEND PROPERTY COMPILE_OPTIONS "$<$<CONFIG:Release>:-Os>")
         endif()
     endif()
 
@@ -296,7 +307,7 @@ if(PS2_GENERATED)
             ${PS2_WEB_SUSPEND_FLAGS}
             -sALLOW_MEMORY_GROWTH=1
             -sINITIAL_MEMORY=268435456
-            "-sPTHREAD_POOL_SIZE=Module['deferPthreads']?0:Module['inlineVU']?1:2"
+            "-sPTHREAD_POOL_SIZE=Module['deferPthreads']?0:1"
             -sALLOW_TABLE_GROWTH=1
             -lidbfs.js
             -sSTACK_SIZE=4194304

@@ -183,16 +183,17 @@ std::uint32_t bits_per_pixel(std::uint32_t psm) {
 
 #ifdef PS2_GPU
 void download_source(const State &s) {
+    const std::uint32_t w = static_cast<std::uint32_t>(s.trxreg) & 0xFFFu, h = static_cast<std::uint32_t>(s.trxreg >> 32) & 0xFFFu;
+    if (!w || !h) return;
     const std::uint32_t sbp = static_cast<std::uint32_t>(s.bitbltbuf) & 0x3FFFu,
                         sbw = static_cast<std::uint32_t>(s.bitbltbuf >> 16) & 0x3Fu;
     const std::uint32_t spsm = static_cast<std::uint32_t>(s.bitbltbuf >> 24) & 0x3Fu;
     const std::uint32_t x = static_cast<std::uint32_t>(s.trxpos) & 0x7FFu, y = static_cast<std::uint32_t>(s.trxpos >> 16) & 0x7FFu;
-    const std::uint32_t w = static_cast<std::uint32_t>(s.trxreg) & 0xFFFu, h = static_cast<std::uint32_t>(s.trxreg >> 32) & 0xFFFu;
     const bool half = bits_per_pixel(spsm) == 16;
     const std::uint32_t pw = spsm == PSMT8 || spsm == PSMT4 ? 128 : 64, ph = spsm == PSMT4 ? 128 : spsm == PSMT8 || half ? 64 : 32;
     const std::uint32_t first = page_address(sbp, sbw, x, y, pw, ph);
     const std::uint32_t end = page_address(sbp, sbw, x + w - 1, y + h - 1, pw, ph) + 8192;
-    if (!w || !h || x + w > 2048 || y + h > 2048 || end > kMemorySize) {
+    if (x + w > 2048 || y + h > 2048 || end > kMemorySize) {
         gpu::download(g_memory);
         return;
     }
@@ -760,16 +761,10 @@ void write_packed(std::uint32_t reg, const Reg128 &q) {
         vertex(q.w[0] & 0xFFFFu, q.w[1] & 0xFFFFu, (q.w[2] >> 4) & 0xFFFFFFu, static_cast<std::uint8_t>(q.w[3] >> 4),
                !((q.d[1] >> 47) & 1u));
         break;
-    case 0x5:
-        vertex(q.w[0] & 0xFFFFu, q.w[1] & 0xFFFFu, q.w[2], static_cast<std::uint8_t>(s.fog >> 56), !((q.d[1] >> 47) & 1u));
-        break;
+    case 0x5: vertex(q.w[0] & 0xFFFFu, q.w[1] & 0xFFFFu, q.w[2], static_cast<std::uint8_t>(s.fog >> 56), !((q.d[1] >> 47) & 1u)); break;
     case 0xA: s.fog = static_cast<std::uint64_t>((q.w[3] >> 4) & 0xFFu) << 56; break;
-    case 0xC:
-        vertex(q.w[0] & 0xFFFFu, q.w[1] & 0xFFFFu, (q.w[2] >> 4) & 0xFFFFFFu, static_cast<std::uint8_t>(q.w[3] >> 4), false);
-        break;
-    case 0xD:
-        vertex(q.w[0] & 0xFFFFu, q.w[1] & 0xFFFFu, q.w[2], static_cast<std::uint8_t>(s.fog >> 56), false);
-        break;
+    case 0xC: vertex(q.w[0] & 0xFFFFu, q.w[1] & 0xFFFFu, (q.w[2] >> 4) & 0xFFFFFFu, static_cast<std::uint8_t>(q.w[3] >> 4), false); break;
+    case 0xD: vertex(q.w[0] & 0xFFFFu, q.w[1] & 0xFFFFu, q.w[2], static_cast<std::uint8_t>(s.fog >> 56), false); break;
     case 0xE: write(static_cast<std::uint32_t>(q.d[1] & 0xFFu), q.d[0]); break;
     case 0xF: break;
     default: write(reg, q.d[0]); break;
@@ -1082,8 +1077,7 @@ static bool copy_field(const DisplayRegs *regs, std::vector<std::uint32_t> &rgba
                 for (; i + 4 <= row_w; i += 4) {
                     const v128_t c = wasm_v128_load(src + i);
                     const v128_t h = wasm_v128_load(hist + i);
-                    const v128_t avg =
-                        wasm_i32x4_add(wasm_v128_and(c, h), wasm_u32x4_shr(wasm_v128_and(wasm_v128_xor(c, h), mask), 1));
+                    const v128_t avg = wasm_i32x4_add(wasm_v128_and(c, h), wasm_u32x4_shr(wasm_v128_and(wasm_v128_xor(c, h), mask), 1));
                     wasm_v128_store(prev_dst + i, c);
                     wasm_v128_store(dst0 + i, avg);
                     if (dst1) wasm_v128_store(dst1 + i, avg);

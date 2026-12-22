@@ -115,6 +115,45 @@ PS2_LANES(por, d, 2, s.d[i] | t.d[i])
 PS2_LANES(pxor, d, 2, s.d[i] ^ t.d[i])
 PS2_LANES(pnor, d, 2, ~(s.d[i] | t.d[i]))
 #endif
+#ifdef __wasm_simd128__
+inline void pextlw(Reg128 &d, const Reg128 &s, const Reg128 &t) {
+    wasm_v128_store(&d, wasm_i32x4_shuffle(wasm_v128_load(&t), wasm_v128_load(&s), 0, 4, 1, 5));
+}
+inline void pextuw(Reg128 &d, const Reg128 &s, const Reg128 &t) {
+    wasm_v128_store(&d, wasm_i32x4_shuffle(wasm_v128_load(&t), wasm_v128_load(&s), 2, 6, 3, 7));
+}
+inline void pextlh(Reg128 &d, const Reg128 &s, const Reg128 &t) {
+    wasm_v128_store(&d, wasm_i16x8_shuffle(wasm_v128_load(&t), wasm_v128_load(&s), 0, 8, 1, 9, 2, 10, 3, 11));
+}
+inline void pextuh(Reg128 &d, const Reg128 &s, const Reg128 &t) {
+    wasm_v128_store(&d, wasm_i16x8_shuffle(wasm_v128_load(&t), wasm_v128_load(&s), 4, 12, 5, 13, 6, 14, 7, 15));
+}
+inline void pextlb(Reg128 &d, const Reg128 &s, const Reg128 &t) {
+    wasm_v128_store(&d, wasm_i8x16_shuffle(wasm_v128_load(&t), wasm_v128_load(&s), 0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23));
+}
+inline void pextub(Reg128 &d, const Reg128 &s, const Reg128 &t) {
+    wasm_v128_store(
+        &d, wasm_i8x16_shuffle(wasm_v128_load(&t), wasm_v128_load(&s), 8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31));
+}
+inline void ppacw(Reg128 &d, const Reg128 &s, const Reg128 &t) {
+    wasm_v128_store(&d, wasm_i32x4_shuffle(wasm_v128_load(&t), wasm_v128_load(&s), 0, 2, 4, 6));
+}
+inline void ppach(Reg128 &d, const Reg128 &s, const Reg128 &t) {
+    wasm_v128_store(&d, wasm_i16x8_shuffle(wasm_v128_load(&t), wasm_v128_load(&s), 0, 2, 4, 6, 8, 10, 12, 14));
+}
+inline void ppacb(Reg128 &d, const Reg128 &s, const Reg128 &t) {
+    wasm_v128_store(&d,
+                    wasm_i8x16_shuffle(wasm_v128_load(&t), wasm_v128_load(&s), 0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30));
+}
+PS2_LANES(pinth, h, 8, (i & 1) ? s.h[4 + (i >> 1)] : t.h[i >> 1])
+PS2_LANES(pinteh, h, 8, (i & 1) ? s.h[i & ~1] : t.h[i & ~1])
+inline void pcpyld(Reg128 &d, const Reg128 &s, const Reg128 &t) {
+    wasm_v128_store(&d, wasm_i64x2_shuffle(wasm_v128_load(&t), wasm_v128_load(&s), 0, 2));
+}
+inline void pcpyud(Reg128 &d, const Reg128 &s, const Reg128 &t) {
+    wasm_v128_store(&d, wasm_i64x2_shuffle(wasm_v128_load(&t), wasm_v128_load(&s), 3, 1));
+}
+#else
 PS2_LANES(pextlw, w, 4, (i & 1) ? s.w[i >> 1] : t.w[i >> 1])
 PS2_LANES(pextuw, w, 4, (i & 1) ? s.w[2 + (i >> 1)] : t.w[2 + (i >> 1)])
 PS2_LANES(pextlh, h, 8, (i & 1) ? s.h[i >> 1] : t.h[i >> 1])
@@ -128,6 +167,7 @@ PS2_LANES(pinth, h, 8, (i & 1) ? s.h[4 + (i >> 1)] : t.h[i >> 1])
 PS2_LANES(pinteh, h, 8, (i & 1) ? s.h[i & ~1] : t.h[i & ~1])
 PS2_LANES(pcpyld, d, 2, i ? s.d[0] : t.d[0])
 PS2_LANES(pcpyud, d, 2, i ? t.d[1] : s.d[1])
+#endif
 
 #undef PS2_LANES
 
@@ -154,6 +194,26 @@ PS2_UNARY(ppac5, w, 4,
 
 #undef PS2_UNARY
 
+#ifdef __wasm_simd128__
+inline void psllh(Reg128 &d, const Reg128 &t, unsigned sa) {
+    wasm_v128_store(&d, wasm_i16x8_shl(wasm_v128_load(&t), static_cast<std::int32_t>(sa & 15)));
+}
+inline void psrlh(Reg128 &d, const Reg128 &t, unsigned sa) {
+    wasm_v128_store(&d, wasm_u16x8_shr(wasm_v128_load(&t), static_cast<std::int32_t>(sa & 15)));
+}
+inline void psrah(Reg128 &d, const Reg128 &t, unsigned sa) {
+    wasm_v128_store(&d, wasm_i16x8_shr(wasm_v128_load(&t), static_cast<std::int32_t>(sa & 15)));
+}
+inline void psllw(Reg128 &d, const Reg128 &t, unsigned sa) {
+    wasm_v128_store(&d, wasm_i32x4_shl(wasm_v128_load(&t), static_cast<std::int32_t>(sa & 31)));
+}
+inline void psrlw(Reg128 &d, const Reg128 &t, unsigned sa) {
+    wasm_v128_store(&d, wasm_u32x4_shr(wasm_v128_load(&t), static_cast<std::int32_t>(sa & 31)));
+}
+inline void psraw(Reg128 &d, const Reg128 &t, unsigned sa) {
+    wasm_v128_store(&d, wasm_i32x4_shr(wasm_v128_load(&t), static_cast<std::int32_t>(sa & 31)));
+}
+#else
 inline void psllh(Reg128 &d, const Reg128 &t, unsigned sa) {
     for (int i = 0; i < 8; ++i) d.h[i] = static_cast<std::uint16_t>(t.h[i] << (sa & 15));
 }
@@ -172,6 +232,7 @@ inline void psrlw(Reg128 &d, const Reg128 &t, unsigned sa) {
 inline void psraw(Reg128 &d, const Reg128 &t, unsigned sa) {
     for (int i = 0; i < 4; ++i) d.sw[i] = t.sw[i] >> (sa & 31);
 }
+#endif
 
 inline void psllvw(Reg128 &d, const Reg128 &s, const Reg128 &t) {
     const std::int64_t a = static_cast<std::int32_t>(t.w[0] << (s.w[0] & 31)), b = static_cast<std::int32_t>(t.w[2] << (s.w[2] & 31));

@@ -11,6 +11,9 @@ struct Blit {
 
 @group(0) @binding(0) var<storage, read> pixels: array<u32>;
 @group(0) @binding(1) var<uniform> blit: Blit;
+@group(0) @binding(2) var tex_cur: texture_2d<f32>;
+@group(0) @binding(3) var tex_prev: texture_2d<f32>;
+@group(0) @binding(4) var tex_samp: sampler;
 
 struct VertexOut {
     @builtin(position) position: vec4<f32>,
@@ -68,6 +71,22 @@ fn fs(in: VertexOut) -> @location(0) vec4<f32> {
     var c = sample_at(blit.current, o00, o10, o01, o11, f);
     if (blit.blend != 0u) {
         c = (c + sample_at(blit.previous, o00, o10, o01, o11, f)) * 0.5;
+    }
+    return vec4<f32>(c.rgb, 1.0);
+}
+
+@fragment
+fn fs_tex(in: VertexOut) -> @location(0) vec4<f32> {
+    let size = vec2<f32>(f32(blit.width), f32(blit.height));
+    let scale = max(floor(vec2<f32>(f32(blit.out_width), f32(blit.out_height)) / size), vec2<f32>(1.0));
+    let t = in.uv * size;
+    let d = fract(t) - 0.5;
+    let region = 0.5 - 0.5 / scale;
+    let p = floor(t) + (d - clamp(d, -region, region)) * scale;
+    let uv = (p + 0.5) / size;
+    var c = textureSampleLevel(tex_cur, tex_samp, uv, 0.0);
+    if (blit.blend != 0u) {
+        c = (c + textureSampleLevel(tex_prev, tex_samp, uv, 0.0)) * 0.5;
     }
     return vec4<f32>(c.rgb, 1.0);
 }

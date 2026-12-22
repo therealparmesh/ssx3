@@ -28,10 +28,9 @@ constexpr std::uint32_t kKernelBase = 0x00001000u;
 constexpr std::uint32_t kUserBase = 0x00020000u;
 constexpr std::uint32_t kInterruptStack = 0x0001F000u;
 constexpr int kDefaultModulePriority = 8;
-constexpr std::int64_t kSlice = 512;
+constexpr std::int64_t kSlice = 2048;
 
 struct HleEntry {
-    std::string library;
     std::uint32_t index;
     HleFunction function;
 };
@@ -69,7 +68,11 @@ std::map<std::uint32_t, std::uint32_t> g_used;
 std::uint32_t g_kernel_top = kKernelBase;
 
 using EventQueue = std::priority_queue<Event, std::vector<Event>, std::greater<Event>>;
-EventQueue g_events, g_spu_events;
+EventQueue g_events;
+bool g_spu_tick_armed = false;
+std::uint64_t g_spu_tick_at = 0;
+std::uint64_t g_spu_tick_seq = 0;
+Job g_spu_tick_job{};
 std::uint64_t g_event_seq = 0;
 std::uint64_t g_now = 0;
 std::uint64_t g_target = 0;
@@ -83,10 +86,11 @@ std::uint32_t g_return_stub = 0;
 std::uint32_t g_exit_stub = 0;
 std::set<std::pair<std::string, std::uint32_t>> g_missing_reported;
 
-EventQueue *next_events(bool guest_events) {
-    if (g_spu_events.empty()) return guest_events && !g_events.empty() ? &g_events : nullptr;
-    if (!guest_events || g_events.empty()) return &g_spu_events;
-    return g_spu_events.top() > g_events.top() ? &g_events : &g_spu_events;
+std::uint64_t next_event_at(bool guest_events) {
+    const bool have_guest = guest_events && !g_events.empty();
+    if (!g_spu_tick_armed) return have_guest ? g_events.top().at : ~0ull;
+    if (!have_guest) return g_spu_tick_at;
+    return std::min(g_spu_tick_at, g_events.top().at);
 }
 
 Thread *best_ready() {
@@ -295,9 +299,16 @@ void register_job(std::uint32_t kind, JobHandler handler) { g_jobs[kind] = handl
 
 void schedule(std::uint64_t at, const Job &job) {
     // Mixing is driven by the hardware clock, independently of the guest's
-    // interrupt mask. Keep guest callbacks in their ordinary deferred queue.
-    auto &events = job.kind == kJobSpuTick ? g_spu_events : g_events;
-    events.push(Event{at, ++g_event_seq, job, nullptr});
+    // interrupt mask. Keep the single recurring SPU2 tick out of the
+    // priority queue so 1,500 Hz audio ticks never copy Event/std::function.
+    if (job.kind == kJobSpuTick) {
+        g_spu_tick_armed = true;
+        g_spu_tick_at = at;
+        g_spu_tick_seq = ++g_event_seq;
+        g_spu_tick_job = job;
+        return;
+    }
+    g_events.push(Event{at, ++g_event_seq, job, nullptr});
 }
 
 Thread *current() { return g_current_thread; }
@@ -544,7 +555,9 @@ void boot() {
     g_threads.clear();
     g_used.clear();
     while (!g_events.empty()) g_events.pop();
-    while (!g_spu_events.empty()) g_spu_events.pop();
+    g_spu_tick_armed = false;
+    g_spu_tick_at = g_spu_tick_seq = 0;
+    g_spu_tick_job = Job{};
     g_current = 0;
     g_current_thread = nullptr;
     g_next_thread = g_next_module = 1;
@@ -581,7 +594,7 @@ std::uint32_t register_hle(const std::string &library, std::uint32_t index, HleF
         return it->second;
     }
     const auto id = static_cast<std::uint32_t>(kernel::g_hle.size());
-    kernel::g_hle.push_back({library, index, std::move(function)});
+    kernel::g_hle.push_back({index, std::move(function)});
     kernel::g_hle_ids[key] = id;
     return id;
 }
@@ -614,10 +627,20 @@ void run(std::uint64_t ee_cycles) {
         const bool guest_events = !g_suspended || !running || running->status != kRun;
         // Hardware audio keeps ticking inside CpuSuspendIntr. Guest events,
         // interrupt delivery and thread switches still wait for CpuResumeIntr.
-        while (auto *pending = next_events(guest_events)) {
-            if (pending->top().at > g_now) break;
-            const Event event = pending->top();
-            pending->pop();
+        for (;;) {
+            const bool have_guest = guest_events && !g_events.empty();
+            const bool spu_first = g_spu_tick_armed && (!have_guest || g_spu_tick_at < g_events.top().at ||
+                                                        (g_spu_tick_at == g_events.top().at && g_spu_tick_seq < g_events.top().seq));
+            if (spu_first) {
+                if (g_spu_tick_at > g_now) break;
+                const Job job = g_spu_tick_job;
+                g_spu_tick_armed = false;
+                g_jobs[job.kind](job);
+                continue;
+            }
+            if (!have_guest || g_events.top().at > g_now) break;
+            const Event event = g_events.top();
+            g_events.pop();
             if (event.job.kind)
                 g_jobs[event.job.kind](event.job);
             else
@@ -631,14 +654,14 @@ void run(std::uint64_t ee_cycles) {
         // for presentation with the final hardware audio batch still due.
         if (g_now >= g_target) break;
         if (!current()) {
-            const auto *pending = next_events(true);
-            const std::uint64_t next = pending ? std::min(g_target, pending->top().at) : g_target;
+            const std::uint64_t next_at = next_event_at(true);
+            const std::uint64_t next = next_at != ~0ull ? std::min(g_target, next_at) : g_target;
             g_now = std::max(g_now, next);
             continue;
         }
         std::int64_t budget = static_cast<std::int64_t>(std::min<std::uint64_t>(kSlice, g_target - g_now));
-        if (const auto *pending = next_events(guest_events); pending && pending->top().at > g_now)
-            budget = std::min<std::int64_t>(budget, static_cast<std::int64_t>(pending->top().at - g_now));
+        if (const std::uint64_t next_at = next_event_at(guest_events); next_at != ~0ull && next_at > g_now)
+            budget = std::min<std::int64_t>(budget, static_cast<std::int64_t>(next_at - g_now));
         if (budget <= 0) budget = 1;
         const std::int64_t given = budget;
         execute(g_cpu, budget);
@@ -646,7 +669,7 @@ void run(std::uint64_t ee_cycles) {
     }
 }
 
-bool idle() { return !kernel::current() && kernel::g_events.empty() && kernel::g_spu_events.empty(); }
+bool idle() { return !kernel::current() && kernel::g_events.empty() && !kernel::g_spu_tick_armed; }
 
 void dump() {
     using namespace kernel;
@@ -802,8 +825,7 @@ void state(ps2::state::Stream &s) {
     std::vector<Event> events;
     if (s.saving()) {
         auto pending = g_events;
-        auto spu = g_spu_events;
-        for (; !spu.empty(); spu.pop()) pending.push(spu.top());
+        if (g_spu_tick_armed) pending.push(Event{g_spu_tick_at, g_spu_tick_seq, g_spu_tick_job, nullptr});
         for (; !pending.empty(); pending.pop()) {
             if (!pending.top().job.kind) {
 #ifdef __cpp_exceptions
@@ -823,8 +845,19 @@ void state(ps2::state::Stream &s) {
     });
     if (s.loading()) {
         while (!g_events.empty()) g_events.pop();
-        while (!g_spu_events.empty()) g_spu_events.pop();
-        for (const Event &e : events) (e.job.kind == kJobSpuTick ? g_spu_events : g_events).push(e);
+        g_spu_tick_armed = false;
+        g_spu_tick_at = g_spu_tick_seq = 0;
+        g_spu_tick_job = Job{};
+        for (const Event &e : events) {
+            if (e.job.kind == kJobSpuTick) {
+                g_spu_tick_armed = true;
+                g_spu_tick_at = e.at;
+                g_spu_tick_seq = e.seq;
+                g_spu_tick_job = e.job;
+            } else {
+                g_events.push(e);
+            }
+        }
     }
     s.pod(g_current);
     s.pod(g_next_thread);

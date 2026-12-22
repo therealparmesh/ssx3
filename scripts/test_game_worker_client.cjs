@@ -201,10 +201,8 @@ async function exercise(userAgent, query, expectedSplit, failureMode, assetUrls)
   assert.equal(calls[0][1].assetUrls, assetUrls || null);
   assert.equal(transferred, 1);
   assert.equal(initialized, 1);
-  const inline = true;
   const helpers = workers.filter((w) => w.name === 'em-pthread');
-  assert.equal(helpers.length, userAgent.startsWith('Firefox/') ? (inline ? 1 : 2) : 0);
-  assert.equal(Module.inlineVU, inline);
+  assert.equal(helpers.length, userAgent.startsWith('Firefox/') ? 1 : 0);
   assert.equal(workers.length, (expectedSplit ? 2 : 1) + helpers.length);
   for (const [i, thread] of helpers.entries()) {
     const channel = ports[i + Number(expectedSplit)];
@@ -326,6 +324,7 @@ async function exercise(userAgent, query, expectedSplit, failureMode, assetUrls)
     method === 'syncCard' && args?.[0]
       ? Promise.resolve({ entry: { contents: Uint8Array.of(9, 2, 5) } })
       : request(method, args);
+  let cardWriter;
   for (const failure of [null, 'Quota exceeded', 'Worker stopped']) {
     let acknowledgement = 'pending';
     const saved = Module.cardFS.syncfs(false, (error) => {
@@ -335,15 +334,31 @@ async function exercise(userAgent, query, expectedSplit, failureMode, assetUrls)
     const writer = workers.at(-1);
     assert.equal(writer.name, 'ssx3-card');
     assert.equal(writer.url, workers[0].url);
-    const [{ message, transfer }] = writer.messages;
+    if (cardWriter) assert.equal(writer, cardWriter, 'Healthy card writer must be reused');
+    else cardWriter = writer;
+    const { message, transfer } = writer.messages.at(-1);
     assert.equal(transfer[0], message.entry.contents.buffer);
     assert.equal(acknowledgement, 'pending');
     if (failure === 'Worker stopped') writer.onerror({ message: failure });
     else writer.onmessage({ data: failure });
     await saved;
     assert.equal(acknowledgement, failure);
-    assert.equal(writer.terminated, 1);
+    assert.equal(writer.terminated, failure === 'Worker stopped' ? 1 : 0);
   }
+  assert.equal(workers.filter((thread) => thread.name === 'ssx3-card').length, 1);
+  // A live healthy writer must be terminated cleanly when the bridge closes.
+  let liveAck = 'pending';
+  const liveSave = Module.cardFS.syncfs(false, (error) => {
+    liveAck = error?.message || null;
+  });
+  await new Promise(setImmediate);
+  const liveWriter = workers.at(-1);
+  assert.notEqual(liveWriter, cardWriter, 'A failed writer must be replaced on the next save');
+  assert.equal(liveWriter.name, 'ssx3-card');
+  liveWriter.onmessage({ data: null });
+  await liveSave;
+  assert.equal(liveAck, null);
+  assert.equal(liveWriter.terminated, 0);
   bridge.request = request;
   bridge.phase = 'failed';
   onFatal(new Error('Worker crashed'));
@@ -356,13 +371,13 @@ async function exercise(userAgent, query, expectedSplit, failureMode, assetUrls)
   assert.equal(failures, 1);
   bridge.close();
   bridge.close();
+  assert.equal(liveWriter.terminated, 1, 'Card writer cleanup must be idempotent');
   assert(helpers.every((w) => w.terminated === 1));
   if (expectedSplit) assert.equal(workers[1].terminated, 1, 'Presenter cleanup must be idempotent');
   bridge.phase = 'closed';
   assert.equal(Module._ps2web_audio_queued_ms(), 0);
   const config = calls[0][1];
   assert.equal(config.splitPresenter, expectedSplit);
-  assert.equal(config.lowLatency, true);
   assert.equal(config.discUrl, 'http://localhost/game/disc.iso');
   assert.equal(config.cardStorageOwned, true);
 }

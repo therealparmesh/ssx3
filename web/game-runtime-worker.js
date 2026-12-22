@@ -230,10 +230,9 @@ if (self.name !== 'em-pthread' && self.name !== 'ssx3-card')
     });
     const agent = self.navigator?.userAgent || '';
     const chromium = /(?:Chrom(?:e|ium)|Edg)\//.test(agent);
-    const firefoxPresenter = (config.splitPresenter || config.lowLatency) && /Firefox\//.test(agent);
+    const firefoxPresenter = /Firefox\//.test(agent);
     // WebKit uses the same compute path across form factors and browser brands.
     const webkit = !chromium && /AppleWebKit\//.test(agent);
-    const shareDisplay = config.splitPresenter && (chromium || webkit);
     if (config.splitPresenter) {
       try {
         importScripts('./pixel-producer.js', './readback-progress.js');
@@ -241,20 +240,15 @@ if (self.name !== 'em-pthread' && self.name !== 'ssx3-card')
         // in hand, give the browser time to finish the map without polling.
         const firstPoll = () => {
           if (!ready || Module.paused) return 3;
-          if (producer.frames.length >= 2) return shareDisplay && Module.audioQueuedMs() >= 40 ? 12 : 3;
+          if (producer.frames.length >= 2) return 3;
           return Module.audioQueuedMs() < 40 ? 1 : 3;
         };
-        readbackProgress = ps2ReadbackProgress.install(
-          self,
-          failure,
-          firefoxPresenter || shareDisplay ? firstPoll : 1
-        );
+        readbackProgress = ps2ReadbackProgress.install(self, failure, firefoxPresenter ? firstPoll : 1);
         producer = ps2PixelProducer.create({
           canvas: config.canvas,
           port: config.presenterPort,
-          primeFrames: config.lowLatency ? 2 : 3,
+          primeFrames: 2,
           slotBytes: 4,
-          prepareTexture: shareDisplay,
           url: assetUrl('pixel-presenter-worker.js'),
           lowPower: config.lowPower,
           onFailure: failure,
@@ -275,12 +269,10 @@ if (self.name !== 'em-pthread' && self.name !== 'ssx3-card')
       noInitialRun: true,
       mainScriptUrlOrBlob: config.runtimeUrl,
       deferPthreads: !!config.threadPorts,
-      inlineVU: !!producer || !!config.lowLatency,
       // Firefox's two-frame pre-refresh draw needs one extra slot in the pool
       // so a spare frame stays ready when the early wake settles.
-      surfaceLimit: config.lowLatency && !(producer && firefoxPresenter) ? 2 : 3,
-      recoverSurface: !producer && !!config.lowLatency,
-      shareDisplay,
+      surfaceLimit: !(producer && firefoxPresenter) ? 2 : 3,
+      recoverSurface: !producer,
       locateFile: assetUrl,
       arguments: config.arguments,
       discUrl: config.discUrl,
@@ -296,7 +288,7 @@ if (self.name !== 'em-pthread' && self.name !== 'ssx3-card')
       prepareCopyFrames: !!producer,
       // Coalesce graphics packet wakes. Present, download and other
       // synchronization commands still wake the consumer immediately.
-      batchRenderWakes: shareDisplay || (!producer && !!config.lowLatency),
+      batchRenderWakes: !producer,
       yieldForBufferedFrames: true,
       stagedUploads: config.stagedUploads,
       print: (text) => host.event('log', text),
@@ -328,13 +320,11 @@ if (self.name !== 'em-pthread' && self.name !== 'ssx3-card')
           // Keep WebKit on WebGPU compute to avoid color/depth transfers
           // when mixed batches alternate between render and compute passes.
           if (webkit) ENV.PS2_GPU_HW_RASTER = '0';
-          // Amortize GPU process traffic across more commands.
-          // The display copy still flushes the last partial batch each frame.
+          // Amortize GPU process traffic across more commands. Chromium uses
+          // the runtime default (128); the display copy still flushes the last
+          // partial batch each frame.
           if (webkit) ENV.PS2_GPU_SUBMIT_COMMANDS = '256';
           else if (firefoxPresenter) ENV.PS2_GPU_SUBMIT_COMMANDS = '64';
-          // Match the pool supplied by the client. A single helper owns both
-          // EE and VU1, avoiding a second DMA stream and a separate 16 MiB ring.
-          if (Module.inlineVU) ENV.PS2_NO_VU_THREAD = '1';
           ENV.PS2_SCALE = config.scale;
           ENV.PS2_GPU_TIMESTAMPS = config.debug ? '1' : '0';
           if (config.lowPower) ENV.PS2_GPU_LOW_POWER = '1';

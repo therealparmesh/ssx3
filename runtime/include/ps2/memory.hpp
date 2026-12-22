@@ -53,9 +53,8 @@ template <typename T, bool RamAliases = false> inline T *fast(std::uint32_t a) {
     // Large stores/loads dominate uncached RAM traffic; leave other helpers compact.
     if constexpr (RamAliases)
         if ((a & 0xE0000000u) == 0x20000000u) return reinterpret_cast<T *>(g_ram + (a & (kRamSize - 1)));
-#else
-    if ((a >> 14) == (kScratchpadBase >> 14)) return reinterpret_cast<T *>(g_spr + (a & (kScratchpadSize - 1)));
 #endif
+    if ((a & ~(kScratchpadSize - 1)) == kScratchpadBase) return reinterpret_cast<T *>(g_spr + (a & (kScratchpadSize - 1)));
     return nullptr;
 }
 

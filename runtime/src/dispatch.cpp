@@ -59,8 +59,11 @@ struct StaticCacheEntry {
     UnitFn function = nullptr;
     std::uint16_t entry = 0;
 };
+struct StaticCacheSet {
+    StaticCacheEntry ways[2];
+};
 constexpr std::uint32_t kStaticCacheMask = 4095u;
-StaticCacheEntry g_static_cache[kStaticCacheMask + 1];
+StaticCacheSet g_static_cache[kStaticCacheMask + 1];
 struct ModuleCacheEntry {
     std::uint32_t pc = ~0u;
     UnitFn function = nullptr;
@@ -179,8 +182,12 @@ inline std::uint16_t lookup_entry(const UnitInfo &unit, std::uint32_t word_offse
 }
 
 Target resolve(std::uint32_t pc) {
-    StaticCacheEntry &slot = g_static_cache[(pc >> 2) & kStaticCacheMask];
-    if (slot.pc == pc) return {slot.function, slot.entry};
+    StaticCacheSet &set = g_static_cache[(pc >> 2) & kStaticCacheMask];
+    if (set.ways[0].pc == pc) return {set.ways[0].function, set.ways[0].entry};
+    if (set.ways[1].pc == pc) {
+        std::swap(set.ways[0], set.ways[1]);
+        return {set.ways[0].function, set.ways[0].entry};
+    }
     ModuleCacheEntry &mslot = g_module_cache[(pc >> 2) & kModuleCacheMask];
     if (mslot.pc == pc) {
         if (in_place(mslot.base, *mslot.module, mslot.spot)) return {mslot.function, mslot.entry, true, mslot.base};
@@ -189,7 +196,8 @@ Target resolve(std::uint32_t pc) {
     if (const auto *unit = g_units.find(pc)) {
         const auto entry = lookup_entry(*unit, (pc - unit->base) >> 2);
         if (entry) {
-            slot = {pc, unit->function, entry};
+            set.ways[1] = set.ways[0];
+            set.ways[0] = {pc, unit->function, entry};
             return {unit->function, entry};
         }
     }

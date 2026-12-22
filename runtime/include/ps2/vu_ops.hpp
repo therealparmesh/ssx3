@@ -40,10 +40,13 @@ ProgramFn match_generated_vu0(const std::uint8_t *, std::uint32_t);
 
 inline bool vu0_code_matches(const std::uint8_t *code, const std::uint8_t *expected) {
 #if defined(__wasm_simd128__)
-    v128_t changed = wasm_i32x4_splat(0);
-    for (unsigned at = 0; at < 4096; at += 16)
-        changed = wasm_v128_or(changed, wasm_v128_xor(wasm_v128_load(code + at), wasm_v128_load(expected + at)));
-    return !wasm_v128_any_true(changed);
+    for (unsigned base = 0; base < 4096; base += 64) {
+        v128_t changed = wasm_i32x4_splat(0);
+        for (unsigned at = base; at < base + 64; at += 16)
+            changed = wasm_v128_or(changed, wasm_v128_xor(wasm_v128_load(code + at), wasm_v128_load(expected + at)));
+        if (wasm_v128_any_true(changed)) return false;
+    }
+    return true;
 #else
     return std::memcmp(code, expected, 4096) == 0;
 #endif

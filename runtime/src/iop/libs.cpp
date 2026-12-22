@@ -87,24 +87,24 @@ void print(const std::string &text) {
 struct Sema {
     int count, max;
     std::uint32_t attr, option;
-    std::deque<int> waiters;
+    std::vector<int> waiters;
 };
 
 struct EventFlag {
     std::uint32_t bits, attr, option;
-    std::deque<int> waiters;
+    std::vector<int> waiters;
 };
 
 struct Mbx {
     std::uint32_t attr, option;
     std::deque<std::uint32_t> messages;
-    std::deque<int> waiters;
+    std::vector<int> waiters;
 };
 
 struct Fpl {
     std::uint32_t attr, option, block_size, blocks, base;
     std::vector<std::uint32_t> free;
-    std::deque<int> waiters;
+    std::vector<int> waiters;
 };
 
 struct VplWaiter {
@@ -115,7 +115,7 @@ struct VplWaiter {
 struct Vpl {
     std::uint32_t attr, option, base, size;
     std::map<std::uint32_t, std::uint32_t> blocks;
-    std::deque<VplWaiter> waiters;
+    std::vector<VplWaiter> waiters;
 };
 
 std::map<int, Vpl> g_vpls;
@@ -136,6 +136,9 @@ std::map<int, Mbx> g_mbxs;
 std::map<int, Fpl> g_fpls;
 std::map<std::uint32_t, std::set<std::uint32_t>> g_heaps;
 std::vector<VblankHandler> g_vblank_handlers;
+std::vector<VblankHandler> g_vblank_snapshot;
+bool g_vblank_handlers_dirty = false;
+int g_vblank_dispatch_depth = 0;
 std::vector<int> g_vblank_start_waiters, g_vblank_end_waiters;
 std::map<std::uint64_t, Alarm> g_alarms;
 std::uint64_t g_next_alarm = 1;
@@ -154,7 +157,7 @@ void signal_sema(Cpu &c, int id, bool from_interrupt) {
     c.r[2] = 0;
     if (!s.waiters.empty()) {
         const int t = s.waiters.front();
-        s.waiters.pop_front();
+        s.waiters.erase(s.waiters.begin());
         if (Thread *th = thread(t)) wake(*th, 0);
         if (!from_interrupt) reschedule();
     } else if (s.count < s.max || s.max <= 0) {
@@ -204,7 +207,7 @@ void send_mbx(Cpu &c, int id, std::uint32_t message, bool from_interrupt) {
     c.r[2] = 0;
     if (!m.waiters.empty()) {
         const int t = m.waiters.front();
-        m.waiters.pop_front();
+        m.waiters.erase(m.waiters.begin());
         if (Thread *th = thread(t)) {
             if (th->message_out) write32(th->message_out, message);
             wake(*th, 0);
@@ -815,7 +818,7 @@ void install_thfpool() {
         }
         if (!it->second.waiters.empty()) {
             const int t = it->second.waiters.front();
-            it->second.waiters.pop_front();
+            it->second.waiters.erase(it->second.waiters.begin());
             if (Thread *th = thread(t)) wake(*th, arg(c, 1));
             reschedule();
         } else {
@@ -911,7 +914,7 @@ void install_thvpool() {
             const std::uint32_t at = vpl_take(v, v.waiters.front().size);
             if (!at) break;
             if (Thread *th = thread(v.waiters.front().thread)) wake(*th, at);
-            v.waiters.pop_front();
+            v.waiters.erase(v.waiters.begin());
             woke = true;
         }
         if (woke) reschedule();
@@ -968,16 +971,29 @@ void install_sysclib() {
         c.r[2] = t;
     });
     def("sysclib", 10, "memchr", [](Cpu &c) {
-        for (std::uint32_t i = 0; i < arg(c, 2); ++i)
-            if (read8(arg(c, 0) + i) == (arg(c, 1) & 0xFF)) {
-                c.r[2] = arg(c, 0) + i;
+        const std::uint32_t addr = arg(c, 0), n = arg(c, 2), p = phys(addr);
+        const int ch = static_cast<int>(arg(c, 1) & 0xFF);
+        if (p <= kRamSize && n <= kRamSize - p) {
+            const std::uint8_t *base = ram_ptr(addr);
+            const void *hit = std::memchr(base, ch, n);
+            c.r[2] = hit ? addr + static_cast<std::uint32_t>(static_cast<const std::uint8_t *>(hit) - base) : 0u;
+            return;
+        }
+        for (std::uint32_t i = 0; i < n; ++i)
+            if (read8(addr + i) == static_cast<std::uint32_t>(ch)) {
+                c.r[2] = addr + i;
                 return;
             }
         c.r[2] = 0;
     });
     def("sysclib", 11, "memcmp", [](Cpu &c) {
-        for (std::uint32_t i = 0; i < arg(c, 2); ++i) {
-            const int d = read8(arg(c, 0) + i) - read8(arg(c, 1) + i);
+        const std::uint32_t a = arg(c, 0), b = arg(c, 1), n = arg(c, 2), pa = phys(a), pb = phys(b);
+        if (pa <= kRamSize && n <= kRamSize - pa && pb <= kRamSize && n <= kRamSize - pb) {
+            c.r[2] = static_cast<std::uint32_t>(std::memcmp(ram_ptr(a), ram_ptr(b), n));
+            return;
+        }
+        for (std::uint32_t i = 0; i < n; ++i) {
+            const int d = read8(a + i) - read8(b + i);
             if (d) {
                 c.r[2] = static_cast<std::uint32_t>(d);
                 return;
@@ -1017,61 +1033,195 @@ void install_sysclib() {
         c.r[2] = static_cast<std::uint32_t>(s.size());
     });
     def("sysclib", 20, "strcat", [](Cpu &c) {
-        const std::string a = ram_string(arg(c, 0), 4096), b = ram_string(arg(c, 1), 4096);
-        std::memcpy(ram_ptr(arg(c, 0) + static_cast<std::uint32_t>(a.size())), b.c_str(), b.size() + 1);
-        c.r[2] = arg(c, 0);
-    });
-    def("sysclib", 21, "strchr", [](Cpu &c) {
-        for (std::uint32_t p = arg(c, 0);; ++p) {
-            const std::uint8_t ch = read8(p);
-            if (ch == (arg(c, 1) & 0xFF)) {
-                c.r[2] = p;
+        const std::uint32_t dst = arg(c, 0), src = arg(c, 1), pd = phys(dst), ps = phys(src);
+        if (pd < kRamSize && ps < kRamSize) {
+            const char *s = reinterpret_cast<const char *>(ram_ptr(src));
+            const std::size_t alen = strnlen(reinterpret_cast<const char *>(ram_ptr(dst)), std::min<std::size_t>(4096, kRamSize - pd));
+            const std::size_t blen = strnlen(s, std::min<std::size_t>(4096, kRamSize - ps));
+            if (alen + blen < kRamSize - pd) {
+                std::memcpy(ram_ptr(dst + static_cast<std::uint32_t>(alen)), s, blen);
+                ram_ptr(dst + static_cast<std::uint32_t>(alen + blen))[0] = 0;
+                c.r[2] = dst;
                 return;
             }
-            if (!ch) {
+        }
+        const std::string a = ram_string(dst, 4096), b = ram_string(src, 4096);
+        std::memcpy(ram_ptr(dst + static_cast<std::uint32_t>(a.size())), b.c_str(), b.size() + 1);
+        c.r[2] = dst;
+    });
+    def("sysclib", 21, "strchr", [](Cpu &c) {
+        const std::uint32_t addr = arg(c, 0), p = phys(addr);
+        const auto ch = static_cast<std::uint8_t>(arg(c, 1) & 0xFF);
+        if (p < kRamSize) {
+            const std::uint8_t *base = ram_ptr(addr);
+            const std::uint32_t max = kRamSize - p;
+            for (std::uint32_t i = 0; i < max; ++i) {
+                const std::uint8_t v = base[i];
+                if (v == ch) {
+                    c.r[2] = addr + i;
+                    return;
+                }
+                if (!v) {
+                    c.r[2] = 0;
+                    return;
+                }
+            }
+        }
+        for (std::uint32_t q = addr;; ++q) {
+            const std::uint8_t v = read8(q);
+            if (v == ch) {
+                c.r[2] = q;
+                return;
+            }
+            if (!v) {
                 c.r[2] = 0;
                 return;
             }
         }
     });
     def("sysclib", 22, "strcmp", [](Cpu &c) {
-        const int r = std::strcmp(ram_string(arg(c, 0), 4096).c_str(), ram_string(arg(c, 1), 4096).c_str());
+        const std::uint32_t a = arg(c, 0), b = arg(c, 1), pa = phys(a), pb = phys(b);
+        if (pa < kRamSize && pb < kRamSize) {
+            const auto *sa = ram_ptr(a);
+            const auto *sb = ram_ptr(b);
+            const std::uint32_t max = std::min<std::uint32_t>({4096u, kRamSize - pa, kRamSize - pb});
+            for (std::uint32_t i = 0; i < max; ++i) {
+                if (sa[i] != sb[i]) {
+                    c.r[2] = static_cast<std::uint32_t>(sa[i] < sb[i] ? -1 : 1);
+                    return;
+                }
+                if (!sa[i]) {
+                    c.r[2] = 0;
+                    return;
+                }
+            }
+        }
+        const int r = std::strcmp(ram_string(a, 4096).c_str(), ram_string(b, 4096).c_str());
         c.r[2] = static_cast<std::uint32_t>(r < 0 ? -1 : r > 0 ? 1 : 0);
     });
     def("sysclib", 23, "strcpy", [](Cpu &c) {
-        const std::string s = ram_string(arg(c, 1), 4096);
-        std::memcpy(ram_ptr(arg(c, 0)), s.c_str(), s.size() + 1);
-        c.r[2] = arg(c, 0);
+        const std::uint32_t dst = arg(c, 0), src = arg(c, 1), pd = phys(dst), ps = phys(src);
+        if (pd < kRamSize && ps < kRamSize) {
+            const char *s = reinterpret_cast<const char *>(ram_ptr(src));
+            const std::size_t len = strnlen(s, std::min<std::size_t>(4096, kRamSize - ps));
+            if (len < kRamSize - pd) {
+                std::memcpy(ram_ptr(dst), s, len);
+                ram_ptr(dst + static_cast<std::uint32_t>(len))[0] = 0;
+                c.r[2] = dst;
+                return;
+            }
+        }
+        const std::string s = ram_string(src, 4096);
+        std::memcpy(ram_ptr(dst), s.c_str(), s.size() + 1);
+        c.r[2] = dst;
     });
     def("sysclib", 25, "index", [](Cpu &c) {
-        const std::string s = ram_string(arg(c, 0), 4096);
+        const std::uint32_t addr = arg(c, 0), p = phys(addr);
+        const auto ch = static_cast<std::uint8_t>(arg(c, 1) & 0xFF);
+        if (p < kRamSize) {
+            const std::uint8_t *base = ram_ptr(addr);
+            const std::uint32_t max = std::min<std::uint32_t>(4096u, kRamSize - p);
+            for (std::uint32_t i = 0; i < max; ++i) {
+                if (base[i] == ch) {
+                    c.r[2] = addr + i;
+                    return;
+                }
+                if (!base[i]) {
+                    c.r[2] = 0;
+                    return;
+                }
+            }
+        }
+        const std::string s = ram_string(addr, 4096);
         const auto pos = s.find(static_cast<char>(arg(c, 1)));
-        c.r[2] = pos == std::string::npos ? 0u : arg(c, 0) + static_cast<std::uint32_t>(pos);
+        c.r[2] = pos == std::string::npos ? 0u : addr + static_cast<std::uint32_t>(pos);
     });
-    def("sysclib", 27, "strlen", [](Cpu &c) { c.r[2] = static_cast<std::uint32_t>(ram_string(arg(c, 0), 65536).size()); });
+    def("sysclib", 27, "strlen", [](Cpu &c) {
+        const std::uint32_t addr = arg(c, 0), p = phys(addr);
+        if (p < kRamSize) {
+            c.r[2] = static_cast<std::uint32_t>(
+                strnlen(reinterpret_cast<const char *>(ram_ptr(addr)), std::min<std::size_t>(65536, kRamSize - p)));
+            return;
+        }
+        c.r[2] = static_cast<std::uint32_t>(ram_string(addr, 65536).size());
+    });
     def("sysclib", 28, "strncat", [](Cpu &c) {
         const std::string a = ram_string(arg(c, 0), 4096), b = ram_string(arg(c, 1), arg(c, 2));
         std::memcpy(ram_ptr(arg(c, 0) + static_cast<std::uint32_t>(a.size())), b.c_str(), b.size() + 1);
         c.r[2] = arg(c, 0);
     });
     def("sysclib", 29, "strncmp", [](Cpu &c) {
-        const int r = std::strncmp(ram_string(arg(c, 0), 4096).c_str(), ram_string(arg(c, 1), 4096).c_str(), arg(c, 2));
+        const std::uint32_t a = arg(c, 0), b = arg(c, 1), n = arg(c, 2), pa = phys(a), pb = phys(b);
+        if (pa < kRamSize && pb < kRamSize) {
+            const auto *sa = ram_ptr(a);
+            const auto *sb = ram_ptr(b);
+            const std::uint32_t max = std::min<std::uint32_t>({n, 4096u, kRamSize - pa, kRamSize - pb});
+            for (std::uint32_t i = 0; i < max; ++i) {
+                if (sa[i] != sb[i]) {
+                    c.r[2] = static_cast<std::uint32_t>(sa[i] < sb[i] ? -1 : 1);
+                    return;
+                }
+                if (!sa[i]) {
+                    c.r[2] = 0;
+                    return;
+                }
+            }
+            if (max == n) {
+                c.r[2] = 0;
+                return;
+            }
+        }
+        const int r = std::strncmp(ram_string(a, 4096).c_str(), ram_string(b, 4096).c_str(), n);
         c.r[2] = static_cast<std::uint32_t>(r < 0 ? -1 : r > 0 ? 1 : 0);
     });
     def("sysclib", 30, "strncpy", [](Cpu &c) {
-        const std::string s = ram_string(arg(c, 1), arg(c, 2));
-        for (std::uint32_t i = 0; i < arg(c, 2); ++i) write8(arg(c, 0) + i, i < s.size() ? static_cast<std::uint8_t>(s[i]) : 0);
-        c.r[2] = arg(c, 0);
+        const std::uint32_t dst = arg(c, 0), src = arg(c, 1), n = arg(c, 2), pd = phys(dst), ps = phys(src);
+        if (pd <= kRamSize && n <= kRamSize - pd && ps <= kRamSize && n <= kRamSize - ps) {
+            std::strncpy(reinterpret_cast<char *>(ram_ptr(dst)), reinterpret_cast<const char *>(ram_ptr(src)), n);
+            c.r[2] = dst;
+            return;
+        }
+        const std::string s = ram_string(src, n);
+        for (std::uint32_t i = 0; i < n; ++i) write8(dst + i, i < s.size() ? static_cast<std::uint8_t>(s[i]) : 0);
+        c.r[2] = dst;
     });
     def("sysclib", 32, "strrchr", [](Cpu &c) {
-        const std::string s = ram_string(arg(c, 0), 4096);
+        const std::uint32_t addr = arg(c, 0), p = phys(addr);
+        const auto ch = static_cast<std::uint8_t>(arg(c, 1) & 0xFF);
+        if (p < kRamSize) {
+            const std::uint8_t *base = ram_ptr(addr);
+            const std::uint32_t max = std::min<std::uint32_t>(4096u, kRamSize - p);
+            std::uint32_t found = 0;
+            for (std::uint32_t i = 0; i < max; ++i) {
+                if (base[i] == ch) found = addr + i;
+                if (!base[i]) {
+                    c.r[2] = found;
+                    return;
+                }
+            }
+        }
+        const std::string s = ram_string(addr, 4096);
         const auto pos = s.rfind(static_cast<char>(arg(c, 1)));
-        c.r[2] = pos == std::string::npos ? 0u : arg(c, 0) + static_cast<std::uint32_t>(pos);
+        c.r[2] = pos == std::string::npos ? 0u : addr + static_cast<std::uint32_t>(pos);
     });
     def("sysclib", 34, "strstr", [](Cpu &c) {
-        const std::string s = ram_string(arg(c, 0), 4096), n = ram_string(arg(c, 1), 4096);
+        const std::uint32_t hay = arg(c, 0), ndl = arg(c, 1), ph = phys(hay), pn = phys(ndl);
+        if (ph < kRamSize && pn < kRamSize) {
+            const char *hs = reinterpret_cast<const char *>(ram_ptr(hay));
+            const char *ns = reinterpret_cast<const char *>(ram_ptr(ndl));
+            const std::size_t hlen = strnlen(hs, std::min<std::size_t>(4096, kRamSize - ph));
+            const std::size_t nlen = strnlen(ns, std::min<std::size_t>(4096, kRamSize - pn));
+            if (nlen == 0) {
+                c.r[2] = hay;
+                return;
+            }
+            const char *hit = std::search(hs, hs + hlen, ns, ns + nlen);
+            c.r[2] = hit != hs + hlen ? hay + static_cast<std::uint32_t>(hit - hs) : 0u;
+            return;
+        }
+        const std::string s = ram_string(hay, 4096), n = ram_string(ndl, 4096);
         const auto pos = s.find(n);
-        c.r[2] = pos == std::string::npos ? 0u : arg(c, 0) + static_cast<std::uint32_t>(pos);
+        c.r[2] = pos == std::string::npos ? 0u : hay + static_cast<std::uint32_t>(pos);
     });
     def("sysclib", 35, "strtok", [](Cpu &c) {
         std::uint32_t p = arg(c, 0) ? arg(c, 0) : g_strtok_next;
@@ -1112,8 +1262,14 @@ void install_sysclib() {
         c.r[2] = arg(c, 0);
     });
     def("sysclib", 41, "_wmemset", [](Cpu &c) {
-        for (std::uint32_t i = 0; i < arg(c, 2); i += 4) write32(arg(c, 0) + i, arg(c, 1));
-        c.r[2] = arg(c, 0);
+        const std::uint32_t dst = arg(c, 0), val = arg(c, 1), n = arg(c, 2), pd = phys(dst);
+        if (pd <= kRamSize && n <= kRamSize - pd) {
+            std::uint8_t *out = ram_ptr(dst);
+            for (std::uint32_t i = 0; i + 4 <= n; i += 4) std::memcpy(out + i, &val, 4);
+        } else {
+            for (std::uint32_t i = 0; i < n; i += 4) write32(dst + i, val);
+        }
+        c.r[2] = dst;
     });
     def("sysclib", 42, "vsprintf", [](Cpu &c) {
         const std::uint32_t list = arg(c, 2);
@@ -1255,6 +1411,7 @@ void install_vblank() {
     });
     def("vblank", 8, "RegisterVblankHandler", [](Cpu &c) {
         g_vblank_handlers.push_back(VblankHandler{static_cast<int>(arg(c, 0)), arg(c, 2), arg(c, 3)});
+        g_vblank_handlers_dirty = true;
         c.r[2] = 0;
     });
     def("vblank", 9, "ReleaseVblankHandler", [](Cpu &c) {
@@ -1262,6 +1419,7 @@ void install_vblank() {
             std::remove_if(g_vblank_handlers.begin(), g_vblank_handlers.end(),
                            [&](const VblankHandler &h) { return h.edge == static_cast<int>(arg(c, 0)) && h.handler == arg(c, 1); }),
             g_vblank_handlers.end());
+        g_vblank_handlers_dirty = true;
         c.r[2] = 0;
     });
 }
@@ -1376,8 +1534,22 @@ void vblank_edge(bool start) {
         if (Thread *t = thread(id)) wake(*t, 0);
     if (!waiters.empty()) reschedule();
     waiters.clear();
-    for (const VblankHandler h : std::vector<VblankHandler>(g_vblank_handlers))
+    if (g_vblank_handlers.empty()) return;
+    if (g_vblank_dispatch_depth > 0) {
+        for (const VblankHandler h : std::vector<VblankHandler>(g_vblank_handlers))
+            if ((h.edge == 0) == start) call_guest(h.handler, h.arg);
+        return;
+    }
+    if (g_vblank_handlers_dirty) {
+        g_vblank_snapshot = g_vblank_handlers;
+        g_vblank_handlers_dirty = false;
+    }
+    ++g_vblank_dispatch_depth;
+    for (std::size_t i = 0; i < g_vblank_snapshot.size(); ++i) {
+        const VblankHandler h = g_vblank_snapshot[i];
         if ((h.edge == 0) == start) call_guest(h.handler, h.arg);
+    }
+    --g_vblank_dispatch_depth;
 }
 
 void install_libraries() {
@@ -1387,6 +1559,9 @@ void install_libraries() {
     g_fpls.clear();
     g_heaps.clear();
     g_vblank_handlers.clear();
+    g_vblank_snapshot.clear();
+    g_vblank_handlers_dirty = false;
+    g_vblank_dispatch_depth = 0;
     g_vblank_start_waiters.clear();
     g_vblank_end_waiters.clear();
     g_alarms.clear();
@@ -1431,19 +1606,19 @@ void libs_state(ps2::state::Stream &s) {
         s.pod(v.max);
         s.pod(v.attr);
         s.pod(v.option);
-        s.deque(v.waiters);
+        s.vec(v.waiters);
     });
     s.map(g_events, [&s](EventFlag &v) {
         s.pod(v.bits);
         s.pod(v.attr);
         s.pod(v.option);
-        s.deque(v.waiters);
+        s.vec(v.waiters);
     });
     s.map(g_mbxs, [&s](Mbx &v) {
         s.pod(v.attr);
         s.pod(v.option);
         s.deque(v.messages);
-        s.deque(v.waiters);
+        s.vec(v.waiters);
     });
     s.map(g_fpls, [&s](Fpl &v) {
         s.pod(v.attr);
@@ -1452,7 +1627,7 @@ void libs_state(ps2::state::Stream &s) {
         s.pod(v.blocks);
         s.pod(v.base);
         s.vec(v.free);
-        s.deque(v.waiters);
+        s.vec(v.waiters);
     });
     if (s.version() >= 3)
         s.map(g_vpls, [&s](Vpl &v) {
@@ -1461,10 +1636,11 @@ void libs_state(ps2::state::Stream &s) {
             s.pod(v.base);
             s.pod(v.size);
             s.map(v.blocks);
-            s.deque(v.waiters);
+            s.vec(v.waiters);
         });
     s.map(g_heaps, [&s](std::set<std::uint32_t> &v) { s.set(v); });
     s.vec(g_vblank_handlers);
+    if (s.loading()) g_vblank_handlers_dirty = true;
     s.vec(g_vblank_start_waiters);
     s.vec(g_vblank_end_waiters);
     s.map(g_alarms);

@@ -425,6 +425,7 @@ Decoded decode_upper(std::uint32_t hi) {
     return d;
 }
 
+#if !defined(__wasm_simd128__)
 float fin(std::uint32_t x) {
     const std::uint32_t e = x & 0x7F800000u;
     if (!e)
@@ -446,6 +447,7 @@ std::uint32_t fout(float f) {
 }
 
 float norm(float f) { return fin(fout(f)); }
+#endif
 
 void fast_upper(Vu0Regs &r, const Decoded &d, UpperOut &o) {
     o.target = -1;
@@ -464,6 +466,17 @@ void fast_upper(Vu0Regs &r, const Decoded &d, UpperOut &o) {
     case kAbs:
         for (int i = 0; i < 4; ++i) o.value.w[i] = s.w[i] & fp::kAbs;
         return;
+#if defined(__wasm_simd128__)
+    case kFtoi: vuops::vstore(o.value, vuops::vftoi(vuops::vload(s), d.frac)); return;
+    case kItof: vuops::vstore(o.value, vuops::vitof(vuops::vload(s), d.frac)); return;
+    case kOpmula:
+    case kOpmsub: {
+        const vuops::v4u a = __builtin_shufflevector(vuops::vload(s), vuops::vload(s), 1, 2, 0, 3);
+        const vuops::v4u b = __builtin_shufflevector(vuops::vload(t), vuops::vload(t), 2, 0, 1, 3);
+        vuops::vstore(o.value, d.kind == kOpmula ? vuops::vmul(a, b) : vuops::vmsub(vuops::vload(r.acc), a, b));
+        return;
+    }
+#else
     case kFtoi:
         for (int i = 0; i < 4; ++i)
             if (d.dest & (8u >> i)) o.value.w[i] = fp::to_fixed(s.w[i], d.frac);
@@ -482,6 +495,7 @@ void fast_upper(Vu0Regs &r, const Decoded &d, UpperOut &o) {
         o.value.w[1] = fout(fin(r.acc.w[1]) - norm(fin(s.w[2]) * fin(t.w[0])));
         o.value.w[2] = fout(fin(r.acc.w[2]) - norm(fin(s.w[0]) * fin(t.w[1])));
         return;
+#endif
     default: break;
     }
 #if defined(__wasm_simd128__)

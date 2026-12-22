@@ -5,14 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../web/game-runtime-worker.js'), 'utf8');
-async function exercise(
-  userAgent,
-  splitPresenter,
-  failProducer = false,
-  assetUrls,
-  failDownload = false,
-  lowLatency = false
-) {
+async function exercise(userAgent, splitPresenter, failProducer = false, assetUrls, failDownload = false) {
   let initialize,
     methods,
     producerUrl,
@@ -25,11 +18,9 @@ async function exercise(
     poll,
     delay;
   const snapshots = [];
-  const firefoxPresenter = (splitPresenter || lowLatency) && /Firefox\//.test(userAgent);
+  const firefoxPresenter = /Firefox\//.test(userAgent);
   const webkit = /AppleWebKit/.test(userAgent) && !/Chrome|Chromium/.test(userAgent);
-  const chromium = /(?:Chrom(?:e|ium)|Edg)\//.test(userAgent);
-  const shareDisplay = splitPresenter && (webkit || chromium);
-  const adaptive = splitPresenter && (firefoxPresenter || shareDisplay);
+  const adaptive = splitPresenter && firefoxPresenter;
   const expected = Number(splitPresenter);
   const scope = {
     navigator: userAgent === undefined ? undefined : { userAgent },
@@ -94,8 +85,8 @@ async function exercise(
     },
     ps2PixelProducer: {
       create(options) {
-        assert.equal(options.prepareTexture, shareDisplay);
-        assert.equal(options.primeFrames, lowLatency ? 2 : 3);
+        assert.equal(options.prepareTexture, undefined);
+        assert.equal(options.primeFrames, 2);
         producerUrl = String(options.url);
         if (failProducer) throw new Error('Controlled presenter failure');
         return { frames: [], close() {}, pause() {} };
@@ -115,7 +106,7 @@ async function exercise(
   scope.self = scope;
   vm.runInContext(source, vm.createContext(scope));
   const threadPorts = /Firefox\//.test(userAgent)
-    ? Array.from({ length: splitPresenter || lowLatency ? 1 : 2 }, () => ({
+    ? Array.from({ length: 1 }, () => ({
         closed: false,
         close() {
           this.closed = true;
@@ -128,7 +119,6 @@ async function exercise(
       session: 'fixture',
       config: {
         splitPresenter,
-        lowLatency,
         threadPorts,
         noCard: true,
         runtimeUrl: 'https://example.test/releases/player/ps2web.js',
@@ -153,7 +143,7 @@ async function exercise(
           'https://example.test/releases/player/'
         ).href
       );
-    assert.equal(scope.Module.batchRenderWakes, (!splitPresenter && lowLatency) || shareDisplay);
+    assert.equal(scope.Module.batchRenderWakes, !splitPresenter);
     assert(imported);
     scope.Module.preRun[0]();
     assert.equal(
@@ -167,11 +157,8 @@ async function exercise(
       'Unexpected split graphics command batch'
     );
     assert.equal(fatals, 0);
-    assert.equal(scope.Module.inlineVU, splitPresenter || lowLatency);
-    assert.equal(scope.Module.recoverSurface, !splitPresenter && lowLatency);
-    assert.equal(scope.Module.surfaceLimit, lowLatency && !(splitPresenter && firefoxPresenter) ? 2 : 3);
-    assert.equal(scope.Module.shareDisplay, shareDisplay);
-    assert.equal(scope.ENV.PS2_NO_VU_THREAD, splitPresenter || lowLatency ? '1' : undefined);
+    assert.equal(scope.Module.recoverSurface, !splitPresenter);
+    assert.equal(scope.Module.surfaceLimit, !(splitPresenter && firefoxPresenter) ? 2 : 3);
     assert.equal(scope.PThread.unusedWorkers.length, threadPorts?.length ?? 0);
     if (threadPorts) {
       assert.deepEqual(scope.PThread.unusedWorkers, threadPorts);
@@ -250,7 +237,7 @@ async function exercise(
         frames.push(1, 2);
         assert.equal(firstPoll(), 3, 'Low audio must not defer polling behind queued images');
         scope.Module._ps2web_audio_queued_ms = () => 40;
-        assert.equal(firstPoll(), shareDisplay ? 12 : 3);
+        assert.equal(firstPoll(), 3);
         scope.Module._ps2web_audio_queued_ms = () => 39;
         frames.pop();
         assert.equal(firstPoll(), 1);
@@ -323,9 +310,8 @@ async function exercise(
   for (const agent of cases) {
     await exercise(agent, true);
     await exercise(agent, false);
-    await exercise(agent, false, false, undefined, false, true);
   }
-  await exercise('Firefox/162.0', true, false, undefined, false, true);
+  await exercise('Firefox/162.0', true);
   await exercise('Chrome/156.0', true, false, undefined, true);
   await exercise('Chrome/156.0', true, true);
   await exercise('Firefox/159.0', true, true);
@@ -336,7 +322,7 @@ async function exercise(
   await exercise('Chrome/156.0', true, false, mapped);
   await exercise('Firefox/159.0', true, false, mapped);
   console.log(
-    'PASS: 42 worker cases including status polling and pause acknowledgement; mapped/legacy presenter URLs, Chromium uncached Wasm streaming, MIME fallback and HTTP failures, Firefox/WebKit preservation, direct path and partial-startup cleanup'
+    'PASS: 30 worker cases including status polling and pause acknowledgement; mapped/legacy presenter URLs, Chromium uncached Wasm streaming, MIME fallback and HTTP failures, Firefox/WebKit preservation, direct path and partial-startup cleanup'
   );
 })().catch((error) => {
   console.error(error);

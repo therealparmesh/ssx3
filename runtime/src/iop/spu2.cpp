@@ -14,6 +14,10 @@
 #include <deque>
 #include <vector>
 
+#ifdef __wasm_simd128__
+#include <wasm_simd128.h>
+#endif
+
 namespace ps2::iop::spu2 {
 
 namespace {
@@ -87,9 +91,11 @@ struct Core {
     std::int16_t effect_coefficients[10] = {};
     std::int16_t effect_input[2][64] = {}, effect_output[2][64] = {};
     std::uint32_t effect_position = 0, effect_sample = 0;
+    std::uint32_t active_mask = 0;
+    unsigned effect_silent_output = 64, effect_silent_input = 64;
 };
 
-std::vector<std::uint16_t> g_ram(kRamWords);
+alignas(16) std::uint16_t g_ram[kRamWords];
 Core g_cores[2];
 bool g_block_end[2][24][2];
 
@@ -234,12 +240,104 @@ bool constant_sustain(Voice &v, std::int32_t (*dry)[2], std::int32_t (*wet)[2], 
     };
     auto position = v.position;
     const bool muted = !level || (!raw && (!routes || (!fixed_l && !fixed_r)));
-    if (muted && !step) {
+    constexpr std::uint32_t kBlockPos = 28u << 12;
+    if (muted) {
+        if (!step) {
+            advance_clock(kBatch);
+            return true;
+        }
+        unsigned remaining = kBatch;
+        unsigned done = 0;
+        while (remaining) {
+            if (position + step >= kBlockPos) {
+                position += step;
+                advance_block(v, position);
+                if (v.phase != kSustain) {
+                    advance_clock(done);
+                    update_envelope(v);
+                    return true;
+                }
+                ++done;
+                --remaining;
+                continue;
+            }
+            const unsigned until_wrap = (kBlockPos - 1 - position) / step;
+            const unsigned take = std::min(remaining, until_wrap);
+            position += step * take;
+            done += take;
+            remaining -= take;
+        }
+        v.position = position;
         advance_clock(kBatch);
         return true;
     }
-    for (unsigned n = 0; n < kBatch; ++n) {
-        const auto sample = muted ? 0 : interpolate(v, position);
+    unsigned n = 0;
+#ifdef __wasm_simd128__
+    if (!raw && step && position + step * 4 < kBlockPos) {
+        const v128_t vlevel = wasm_i32x4_splat(level);
+        const v128_t vfixed_l = wasm_i32x4_splat(fixed_l);
+        const v128_t vfixed_r = wasm_i32x4_splat(fixed_r);
+        while (n + 4 <= kBatch && position + step * 4 < kBlockPos) {
+            const std::uint32_t p0 = position;
+            const std::uint32_t p1 = p0 + step;
+            const std::uint32_t p2 = p1 + step;
+            const std::uint32_t p3 = p2 + step;
+            const std::uint32_t i0 = p0 >> 12, i1 = p1 >> 12, i2 = p2 >> 12, i3 = p3 >> 12;
+            const v128_t s0 = wasm_i32x4_make(v.buffer[i0], v.buffer[i1], v.buffer[i2], v.buffer[i3]);
+            const v128_t s1 = wasm_i32x4_make(v.buffer[i0 + 1], v.buffer[i1 + 1], v.buffer[i2 + 1], v.buffer[i3 + 1]);
+            const v128_t frac = wasm_i32x4_make(static_cast<std::int32_t>(p0 & 0xFFFu), static_cast<std::int32_t>(p1 & 0xFFFu),
+                                                static_cast<std::int32_t>(p2 & 0xFFFu), static_cast<std::int32_t>(p3 & 0xFFFu));
+            const v128_t sample = wasm_i32x4_add(s0, wasm_i32x4_shr(wasm_i32x4_mul(wasm_i32x4_sub(s1, s0), frac), 12));
+            const v128_t out = wasm_i32x4_shr(wasm_i32x4_mul(sample, vlevel), 15);
+            const v128_t left = wasm_i32x4_shr(wasm_i32x4_mul(out, vfixed_l), 15);
+            const v128_t right = wasm_i32x4_shr(wasm_i32x4_mul(out, vfixed_r), 15);
+            if ((routes & 3u) == 3u) {
+                const v128_t lr0 = wasm_i32x4_shuffle(left, right, 0, 4, 1, 5);
+                const v128_t lr1 = wasm_i32x4_shuffle(left, right, 2, 6, 3, 7);
+                std::int32_t *dst = &dry[n][0];
+                wasm_v128_store(dst, wasm_i32x4_add(wasm_v128_load(dst), lr0));
+                wasm_v128_store(dst + 4, wasm_i32x4_add(wasm_v128_load(dst + 4), lr1));
+            } else {
+                if (routes & 1u) {
+                    dry[n][0] += wasm_i32x4_extract_lane(left, 0);
+                    dry[n + 1][0] += wasm_i32x4_extract_lane(left, 1);
+                    dry[n + 2][0] += wasm_i32x4_extract_lane(left, 2);
+                    dry[n + 3][0] += wasm_i32x4_extract_lane(left, 3);
+                }
+                if (routes & 2u) {
+                    dry[n][1] += wasm_i32x4_extract_lane(right, 0);
+                    dry[n + 1][1] += wasm_i32x4_extract_lane(right, 1);
+                    dry[n + 2][1] += wasm_i32x4_extract_lane(right, 2);
+                    dry[n + 3][1] += wasm_i32x4_extract_lane(right, 3);
+                }
+            }
+            if ((routes & 12u) == 12u) {
+                const v128_t lr0 = wasm_i32x4_shuffle(left, right, 0, 4, 1, 5);
+                const v128_t lr1 = wasm_i32x4_shuffle(left, right, 2, 6, 3, 7);
+                std::int32_t *dst = &wet[n][0];
+                wasm_v128_store(dst, wasm_i32x4_add(wasm_v128_load(dst), lr0));
+                wasm_v128_store(dst + 4, wasm_i32x4_add(wasm_v128_load(dst + 4), lr1));
+            } else {
+                if (routes & 4u) {
+                    wet[n][0] += wasm_i32x4_extract_lane(left, 0);
+                    wet[n + 1][0] += wasm_i32x4_extract_lane(left, 1);
+                    wet[n + 2][0] += wasm_i32x4_extract_lane(left, 2);
+                    wet[n + 3][0] += wasm_i32x4_extract_lane(left, 3);
+                }
+                if (routes & 8u) {
+                    wet[n][1] += wasm_i32x4_extract_lane(right, 0);
+                    wet[n + 1][1] += wasm_i32x4_extract_lane(right, 1);
+                    wet[n + 2][1] += wasm_i32x4_extract_lane(right, 2);
+                    wet[n + 3][1] += wasm_i32x4_extract_lane(right, 3);
+                }
+            }
+            position += step * 4;
+            n += 4;
+        }
+    }
+#endif
+    for (; n < kBatch; ++n) {
+        const auto sample = interpolate(v, position);
         position += step;
         if ((position >> 12) >= 28) [[unlikely]] {
             advance_block(v, position);
@@ -251,7 +349,6 @@ bool constant_sustain(Voice &v, std::int32_t (*dry)[2], std::int32_t (*wet)[2], 
                 return true;
             }
         }
-        if (muted) continue;
         const auto out = (sample * level) >> 15;
         if (raw) raw[n] = clamp16(out);
         const auto left = out * fixed_l >> 15;
@@ -363,6 +460,9 @@ std::int32_t effect_multiply(std::int32_t sample, std::int32_t coefficient) {
     return static_cast<std::int32_t>((static_cast<std::int64_t>(sample) * coefficient) >> 15);
 }
 
+// Safe when both operands are known to be in [-32768, 32767]: (-32768)^2 fits in int32_t.
+inline std::int32_t effect_multiply16(std::int32_t sample, std::int32_t coefficient) { return (sample * coefficient) >> 15; }
+
 struct EffectPlan {
     std::uint32_t start = 0, length = 0;
     bool valid = false, writes = false, check_irq = false, silent = false;
@@ -391,12 +491,46 @@ EffectPlan make_effect_plan(int core) {
     return p;
 }
 
+void zero_effect_span(std::int16_t (&buf)[2][64], unsigned at, unsigned count) {
+    const unsigned first = std::min(count, 64u - at);
+    std::memset(&buf[0][at], 0, first * sizeof(std::int16_t));
+    std::memset(&buf[1][at], 0, first * sizeof(std::int16_t));
+    if (first < count) {
+        std::memset(&buf[0][0], 0, (count - first) * sizeof(std::int16_t));
+        std::memset(&buf[1][0], 0, (count - first) * sizeof(std::int16_t));
+    }
+}
+
+void advance_silent_effect(int core, const EffectPlan &p, bool zero_input) {
+    Core &k = g_cores[core];
+    if (!p.valid) return;
+    const unsigned at = k.effect_sample & 63;
+    if (k.effect_silent_output < 64) {
+        zero_effect_span(k.effect_output, at, kBatch);
+        k.effect_silent_output = std::min(64u, k.effect_silent_output + kBatch);
+    }
+    if (zero_input) {
+        if (k.effect_silent_input < 64) {
+            zero_effect_span(k.effect_input, at, kBatch);
+            k.effect_silent_input = std::min(64u, k.effect_silent_input + kBatch);
+        }
+    } else {
+        k.effect_silent_input = 0;
+    }
+    const unsigned advances = ((k.effect_sample & 1u) + kBatch) >> 1;
+    k.effect_position += advances;
+    if (k.effect_position >= p.length) k.effect_position %= p.length;
+    k.effect_sample += kBatch;
+}
+
 void render_effect(int core, const EffectPlan &p, const std::int32_t input[2], std::int16_t output[2]) {
     Core &k = g_cores[core];
     if (!p.valid) {
         output[0] = output[1] = 0;
         return;
     }
+    k.effect_silent_input = 0;
+    k.effect_silent_output = 0;
     const auto start = p.start, length = p.length;
     const unsigned at = k.effect_sample & 63;
     for (unsigned ch = 0; ch < 2; ++ch) {
@@ -447,13 +581,13 @@ void render_effect(int core, const EffectPlan &p, const std::int32_t input[2], s
             // Read reflection inputs before writing either destination.
             std::int32_t reflected[4];
             {
-                const auto in = effect_multiply(effect_filter(k.effect_input[ch], at, false), coef[8 + ch]);
+                const auto in = effect_multiply16(effect_filter(k.effect_input[ch], at, false), coef[8 + ch]);
                 for (unsigned cross = 0; cross < 2; ++cross) {
                     const auto target = taps[(cross ? 10 : 2) + ch];
                     const auto previous = load(target - 1);
                     const auto source = taps[cross ? 16 + (ch ^ 1) : 8 + ch];
-                    const auto delta = in + effect_multiply(load(source), coef[5]) - previous;
-                    // The -0x8000 IIR coefficient has the documented sign quirk.
+                    const auto delta = in + effect_multiply16(load(source), coef[5]) - previous;
+                    // The -0x8000 IIR coefficient has the documented sign quirk; delta can exceed 16 bits.
                     const auto value = previous + effect_multiply(delta, coef[0]);
                     reflected[cross * 2 + ch] = coef[0] == -32768 ? -value : value;
                 }
@@ -468,9 +602,9 @@ void render_effect(int core, const EffectPlan &p, const std::int32_t input[2], s
             for (unsigned stage = 0; stage < 2; ++stage) {
                 const auto target = taps[18 + stage * 2 + ch];
                 const auto delayed = load(target - taps[stage]);
-                const auto next = clamp16(value - effect_multiply(delayed, coef[6 + stage]));
+                const auto next = clamp16(value - effect_multiply16(delayed, coef[6 + stage]));
                 if (writes) store(target, next);
-                value = clamp16(effect_multiply(next, coef[6 + stage]) + delayed);
+                value = clamp16(effect_multiply16(next, coef[6 + stage]) + delayed);
             }
             k.effect_output[ch][at] = value;
         }
@@ -505,55 +639,81 @@ void tick() {
     static const bool count = kDiagnostics && std::getenv("PS2_SPU2_COUNT") != nullptr;
     static std::uint64_t ticks = 0, active = 0, phases[5] = {};
     for (int c = 0; c < 2; ++c) {
-        const std::uint32_t route_masks[4] = {register_pair(g_cores[c], 0x188), register_pair(g_cores[c], 0x190),
-                                              register_pair(g_cores[c], 0x18C), register_pair(g_cores[c], 0x194)};
-        for (int i = 0; i < 24; ++i) {
-            Voice &v = g_cores[c].voices[i];
-            if (!v.key_on && v.phase == kOff) continue;
-            if (count) {
-                ++active;
-                ++phases[v.phase];
+        std::uint32_t mask = g_cores[c].active_mask;
+        if (mask) {
+            const std::uint32_t route_masks[4] = {register_pair(g_cores[c], 0x188), register_pair(g_cores[c], 0x190),
+                                                  register_pair(g_cores[c], 0x18C), register_pair(g_cores[c], 0x194)};
+            while (mask) {
+                const int i = __builtin_ctz(mask);
+                mask &= mask - 1u;
+                Voice &v = g_cores[c].voices[i];
+                if (count) {
+                    ++active;
+                    ++phases[v.phase];
+                }
+                const std::uint32_t bit = 1u << i;
+                const unsigned routes = ((route_masks[0] & bit) ? 1u : 0u) | ((route_masks[1] & bit) ? 2u : 0u) |
+                                        ((route_masks[2] & bit) ? 4u : 0u) | ((route_masks[3] & bit) ? 8u : 0u);
+                render_voice(v, dry[c], wet[c], routes, i == 1 ? rings[c][2] : i == 3 ? rings[c][3] : nullptr);
+                if (!v.key_on && v.phase == kOff) g_cores[c].active_mask &= ~bit;
             }
-            const std::uint32_t bit = 1u << i;
-            const unsigned routes = ((route_masks[0] & bit) ? 1u : 0u) | ((route_masks[1] & bit) ? 2u : 0u) |
-                                    ((route_masks[2] & bit) ? 4u : 0u) | ((route_masks[3] & bit) ? 8u : 0u);
-            render_voice(v, dry[c], wet[c], routes, i == 1 ? rings[c][2] : i == 3 ? rings[c][3] : nullptr);
-        }
-        for (unsigned n = 0; n < kBatch; ++n) {
-            rings[c][4][n] = clamp16(dry[c][n][0]);
-            rings[c][5][n] = clamp16(dry[c][n][1]);
-            rings[c][6][n] = clamp16(wet[c][n][0]);
-            rings[c][7][n] = clamp16(wet[c][n][1]);
+            for (unsigned n = 0; n < kBatch; ++n) {
+                rings[c][4][n] = clamp16(dry[c][n][0]);
+                rings[c][5][n] = clamp16(dry[c][n][1]);
+                rings[c][6][n] = clamp16(wet[c][n][0]);
+                rings[c][7][n] = clamp16(wet[c][n][1]);
+            }
         }
         render_input_batch(c, inputs[c], c ? nullptr : rings[0][0], c ? nullptr : rings[0][1]);
     }
     const EffectPlan plans[2] = {make_effect_plan(0), make_effect_plan(1)};
+    const std::uint32_t base_effect_sample[2] = {g_cores[0].effect_sample, g_cores[1].effect_sample};
+    const bool silent_effect[2] = {plans[0].valid && plans[0].silent, plans[1].valid && plans[1].silent};
+    const bool effect_input_gated[2] = {(plans[0].gates & 0x333u) != 0, (plans[1].gates & 0x333u) != 0};
     for (unsigned n = 0; n < kBatch; ++n) {
         std::int32_t previous[2] = {};
         for (int c = 0; c < 2; ++c) {
             Core &k = g_cores[c];
             const auto gates = plans[c].gates;
             std::int32_t direct[2] = {}, effect[2] = {};
+            const bool need_effect = !silent_effect[c] || effect_input_gated[c];
             for (unsigned ch = 0; ch < 2; ++ch) {
-                const auto input = effect_multiply(inputs[c][n][ch], static_cast<std::int16_t>(k.bvol[ch]));
-                const auto external = effect_multiply(previous[ch], static_cast<std::int16_t>(k.avol[ch]));
+                const auto input = effect_multiply16(inputs[c][n][ch], static_cast<std::int16_t>(k.bvol[ch]));
+                const auto external = effect_multiply16(previous[ch], static_cast<std::int16_t>(k.avol[ch]));
                 if (gates & (0x800u >> ch)) direct[ch] += dry[c][n][ch];
-                if (gates & (0x200u >> ch)) effect[ch] += wet[c][n][ch];
                 if (gates & (0x80u >> ch)) direct[ch] += input;
-                if (gates & (0x20u >> ch)) effect[ch] += input;
                 if (gates & (0x8u >> ch)) direct[ch] += external;
-                if (gates & (0x2u >> ch)) effect[ch] += external;
+                if (need_effect) {
+                    if (gates & (0x200u >> ch)) effect[ch] += wet[c][n][ch];
+                    if (gates & (0x20u >> ch)) effect[ch] += input;
+                    if (gates & (0x2u >> ch)) effect[ch] += external;
+                }
             }
-            std::int16_t reverberated[2];
-            render_effect(c, plans[c], effect, reverberated);
-            for (unsigned ch = 0; ch < 2; ++ch) {
-                const auto mixed = direct[ch] + effect_multiply(reverberated[ch], static_cast<std::int16_t>(k.evol[ch]));
-                previous[ch] = clamp16(effect_multiply(clamp16(mixed), master(k.mvol[ch])));
-                if (!c) rings[1][ch][n] = static_cast<std::int16_t>(previous[ch]);
+            if (silent_effect[c]) {
+                if (effect_input_gated[c]) {
+                    const unsigned at = (base_effect_sample[c] + n) & 63u;
+                    k.effect_input[0][at] = clamp16(effect[0]);
+                    k.effect_input[1][at] = clamp16(effect[1]);
+                }
+                for (unsigned ch = 0; ch < 2; ++ch) {
+                    previous[ch] = clamp16(effect_multiply16(clamp16(direct[ch]), master(k.mvol[ch])));
+                    if (!c) rings[1][ch][n] = static_cast<std::int16_t>(previous[ch]);
+                }
+            } else {
+                std::int16_t reverberated[2];
+                render_effect(c, plans[c], effect, reverberated);
+                for (unsigned ch = 0; ch < 2; ++ch) {
+                    const auto mixed = direct[ch] + effect_multiply16(reverberated[ch], static_cast<std::int16_t>(k.evol[ch]));
+                    previous[ch] = clamp16(effect_multiply16(clamp16(mixed), master(k.mvol[ch])));
+                    if (!c) rings[1][ch][n] = static_cast<std::int16_t>(previous[ch]);
+                }
             }
         }
         out[n * 2] = static_cast<std::int16_t>(previous[0]);
         out[n * 2 + 1] = static_cast<std::int16_t>(previous[1]);
+    }
+    for (int c = 0; c < 2; ++c) {
+        if (silent_effect[c]) advance_silent_effect(c, plans[c], !effect_input_gated[c]);
     }
     write_rings(0, rings[0]);
     write_rings(1, rings[1]);
@@ -646,14 +806,18 @@ void write_voice(Core &k, std::uint32_t off, std::uint32_t value) {
 
 void key(Core &k, std::uint32_t mask, bool on) {
     for (int i = 0; i < 24; ++i) {
-        if (!(mask & (1u << i))) continue;
+        const std::uint32_t bit = 1u << i;
+        if (!(mask & bit)) continue;
         Voice &v = k.voices[i];
-        if (on)
+        if (on) {
             v.key_on = true;
-        else if (v.key_on)
+            k.active_mask |= bit;
+        } else if (v.key_on) {
             v.key_on = false;
-        else if (v.phase != kOff)
+            if (v.phase == kOff) k.active_mask &= ~bit;
+        } else if (v.phase != kOff) {
             v.phase = kRelease;
+        }
     }
 }
 
@@ -763,7 +927,7 @@ void write_global(std::uint32_t off, std::uint32_t value) {
 
 void reset() {
     kernel::register_job(kernel::kJobSpuTick, [](const kernel::Job &) { tick(); });
-    std::fill(g_ram.begin(), g_ram.end(), 0);
+    std::memset(g_ram, 0, sizeof g_ram);
     for (unsigned c = 0; c < 2; ++c) {
         Core &k = g_cores[c];
         k = Core{};
@@ -787,7 +951,7 @@ void reset() {
     g_tick_pending = false;
 }
 
-std::uint16_t *ram() { return g_ram.data(); }
+std::uint16_t *ram() { return g_ram; }
 
 void start_clock() { keep_ticking(); }
 
@@ -885,12 +1049,28 @@ namespace ps2::iop::spu2 {
 
 void state(ps2::state::Stream &s) {
     s.tag("spu2");
-    s.vec(g_ram);
+    const std::uint32_t ram_words = s.count(kRamWords);
+    if (ram_words != kRamWords) {
+#ifdef __cpp_exceptions
+        throw std::runtime_error("unexpected SPU2 RAM size");
+#else
+        std::fprintf(stderr, "[state] unexpected SPU2 RAM size\n");
+        std::abort();
+#endif
+    }
+    s.bytes(g_ram, sizeof g_ram);
     for (Core &k : g_cores) {
         s.pod(k.voices);
-        if (s.loading())
-            for (const Voice &v : k.voices)
-                for (int i = 0; i < 2; ++i) block_end(v)[i] = (g_ram[v.block[i] & kRamMask] >> 8) & 1u;
+        if (s.loading()) {
+            k.active_mask = 0;
+            for (int i = 0; i < 24; ++i) {
+                const Voice &v = k.voices[i];
+                for (int b = 0; b < 2; ++b) block_end(v)[b] = (g_ram[v.block[b] & kRamMask] >> 8) & 1u;
+                if (v.key_on || v.phase != kOff) k.active_mask |= 1u << i;
+            }
+            k.effect_silent_output = 0;
+            k.effect_silent_input = 0;
+        }
         s.pod(k.attr);
         s.pod(k.admas);
         s.pod(k.irqa);

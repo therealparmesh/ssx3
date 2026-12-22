@@ -65,13 +65,62 @@ template <typename Sink> void walk(Path &p, const std::uint8_t *data, std::uint3
         switch (p.flg) {
         case 0:
             if constexpr (!kDiagnostics && std::is_same_v<Sink, GsSink>) {
-                if (p.reg == 0 && p.nreg == 3 && (p.regs & 0xfffu) == 0x412 && qwc - i >= 3) {
-                    const auto run = std::min(p.nloop - p.loop, (qwc - i) / 3);
-                    gs::write_textured_vertices(at, run);
-                    i += 3 * run - 1;
-                    p.loop += run;
-                    p.active = p.loop < p.nloop;
-                    break;
+                if (p.reg == 0 && p.nreg == 3 && qwc - i >= 3) {
+                    const auto pattern = p.regs & 0xfffu;
+                    if (pattern == 0x412) {
+                        const auto run = std::min(p.nloop - p.loop, (qwc - i) / 3);
+                        gs::write_textured_vertices(at, run);
+                        i += 3 * run - 1;
+                        p.loop += run;
+                        p.active = p.loop < p.nloop;
+                        break;
+                    }
+                    if (pattern == 0x413) {
+                        const auto run = std::min(p.nloop - p.loop, (qwc - i) / 3);
+                        const std::uint8_t *cur = at;
+                        gs::State &s = gs::g_state;
+                        std::uint32_t qbits;
+                        std::memcpy(&qbits, &s.q, 4);
+                        const std::uint64_t qhi = static_cast<std::uint64_t>(qbits) << 32;
+                        for (std::uint32_t k = 0; k < run; ++k, cur += 48) {
+                            std::uint32_t uv[2], col[4];
+                            std::memcpy(uv, cur, 8);
+                            std::memcpy(col, cur + 16, 16);
+                            s.uv = (uv[0] & 0x3FFFu) | ((uv[1] & 0x3FFFu) << 16);
+                            s.rgbaq =
+                                (col[0] & 0xFFu) | ((col[1] & 0xFFu) << 8) | ((col[2] & 0xFFu) << 16) | ((col[3] & 0xFFu) << 24) | qhi;
+                            Reg128 q;
+                            std::memcpy(&q, cur + 32, 16);
+                            gs::write_packed(0x4, q);
+                        }
+                        i += 3 * run - 1;
+                        p.loop += run;
+                        p.active = p.loop < p.nloop;
+                        break;
+                    }
+                    if (pattern == 0x512) {
+                        const auto run = std::min(p.nloop - p.loop, (qwc - i) / 3);
+                        const std::uint8_t *cur = at;
+                        gs::State &s = gs::g_state;
+                        for (std::uint32_t k = 0; k < run; ++k, cur += 48) {
+                            std::uint64_t st;
+                            std::uint32_t qb, col[4];
+                            std::memcpy(&st, cur, 8);
+                            std::memcpy(&qb, cur + 8, 4);
+                            std::memcpy(col, cur + 16, 16);
+                            s.st = st;
+                            std::memcpy(&s.q, &qb, 4);
+                            s.rgbaq = (col[0] & 0xFFu) | ((col[1] & 0xFFu) << 8) | ((col[2] & 0xFFu) << 16) | ((col[3] & 0xFFu) << 24) |
+                                      (static_cast<std::uint64_t>(qb) << 32);
+                            Reg128 q;
+                            std::memcpy(&q, cur + 32, 16);
+                            gs::write_packed(0x5, q);
+                        }
+                        i += 3 * run - 1;
+                        p.loop += run;
+                        p.active = p.loop < p.nloop;
+                        break;
+                    }
                 }
                 if (p.nreg == 1 && (p.regs & 0xFu) == 0xEu) {
                     const auto run = std::min(p.nloop - p.loop, qwc - i);

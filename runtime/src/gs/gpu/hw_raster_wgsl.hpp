@@ -60,8 +60,7 @@ fn addr(f: Fmt, x: u32, y: u32) -> Loc {
 }
 )wgsl"
 
-inline constexpr char kHwImportColorShader[] =
-    PS2_HW_COMMON_WGSL
+inline constexpr char kHwImportColorShader[] = PS2_HW_COMMON_WGSL
     R"wgsl(
 @group(0) @binding(0) var<storage, read> vram: array<u32>;
 @group(0) @binding(1) var<storage, read> tables: array<u32>;
@@ -89,8 +88,7 @@ fn vram_to_rt_color(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 )wgsl";
 
-inline constexpr char kHwImportDepthShader[] =
-    PS2_HW_COMMON_WGSL
+inline constexpr char kHwImportDepthShader[] = PS2_HW_COMMON_WGSL
     R"wgsl(
 @group(0) @binding(0) var<storage, read> vram: array<u32>;
 @group(0) @binding(1) var<storage, read> tables: array<u32>;
@@ -120,8 +118,7 @@ fn vram_to_rt_depth_fs(@builtin(position) pos: vec4<f32>) -> @builtin(frag_depth
 }
 )wgsl";
 
-inline constexpr char kHwExportShader[] =
-    PS2_HW_COMMON_WGSL
+inline constexpr char kHwExportShader[] = PS2_HW_COMMON_WGSL
     R"wgsl(
 @group(0) @binding(0) var<storage, read_write> vram: array<atomic<u32>>;
 @group(0) @binding(1) var<storage, read> tables: array<u32>;
@@ -191,7 +188,7 @@ struct Params {
 
 @group(0) @binding(0) var<storage, read> data: array<u32>;
 @group(0) @binding(1) var<storage, read> decoded: array<u32>;
-@group(0) @binding(2) var<uniform> params: Params;
+@group(0) @binding(2) var<storage, read> params: array<vec4<u32>>;
 
 override SCALE: u32 = 1u;
 
@@ -207,26 +204,26 @@ const F_FBA: u32 = 4096u;
 const F_TCC: u32 = 8192u;
 const F_BILINEAR: u32 = 16384u;
 
-fn prm(i: u32) -> u32 {
-    return params.v[i / 4u][i % 4u];
-}
-
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) @interpolate(linear) color: vec4<f32>,
     @location(1) @interpolate(flat) flat_color: vec4<f32>,
     @location(2) @interpolate(linear) stqf: vec4<f32>,
     @location(3) @interpolate(flat) setup_and_mask: u32,
+    @location(4) @interpolate(flat) param_base: u32,
 }
 
 @vertex
-fn hw_vs(@builtin(vertex_index) vidx: u32) -> VsOut {
+fn hw_vs(@builtin(vertex_index) vidx: u32, @builtin(instance_index) inst: u32) -> VsOut {
+    let pbase = inst * 16u;
+    let pv0 = params[pbase];
+    let pv1 = params[pbase + 1u];
     let pid = vidx / 3u;
     let vid = vidx % 3u;
-    let p = prm(0u) + pid * PRIM_WORDS;
+    let p = pv0.x + pid * PRIM_WORDS;
     let packed = data[p];
     let setup_idx = packed & 0xFFFFu;
-    let setup_at = prm(1u) + setup_idx * SETUP_WORDS;
+    let setup_at = pv0.y + setup_idx * SETUP_WORDS;
     let s_flags = data[setup_at];
 
     let xy = data[p + 4u + vid];
@@ -234,8 +231,8 @@ fn hw_vs(@builtin(vertex_index) vidx: u32) -> VsOut {
     let vx = (f32(xy & 0xFFFFu) - f32(origin & 0xFFFFu)) * 0.0625;
     let vy = (f32(xy >> 16u) - f32(origin >> 16u)) * 0.0625;
 
-    let rt_w = f32(prm(3u));
-    let rt_h = f32(prm(4u));
+    let rt_w = f32(pv0.w);
+    let rt_h = f32(pv1.x);
     let x_ndc = ((vx * f32(SCALE) + 0.5) / rt_w) * 2.0 - 1.0;
     let y_ndc = 1.0 - ((vy * f32(SCALE) + 0.5) / rt_h) * 2.0;
 
@@ -246,10 +243,10 @@ fn hw_vs(@builtin(vertex_index) vidx: u32) -> VsOut {
     } else if (vid == 2u) {
         z_f = z_f + bitcast<f32>(data[p + 9u]);
     }
-    let zmax = f32(prm(5u));
+    let zmax = f32(pv1.y);
     let z_ndc = clamp(z_f, 0.0, zmax) / zmax;
 
-    let attr_base = prm(2u);
+    let attr_base = pv0.z;
     let pair = data[p + 12u];
     let a0 = attr_base + (pair & 0xFFFFu);
     let a1 = attr_base + (pair >> 16u);
@@ -303,6 +300,7 @@ fn hw_vs(@builtin(vertex_index) vidx: u32) -> VsOut {
     out.flat_color = flat_color;
     out.stqf = stqf;
     out.setup_and_mask = setup_idx | (const_mask << 16u);
+    out.param_base = pbase;
     return out;
 }
 
@@ -351,22 +349,8 @@ fn blend4(c00: u32, c10: u32, c01: u32, c11: u32, fx: f32, fy: f32) -> u32 {
     return pack4x8unorm(mix(top, bottom, fy));
 }
 
-@fragment
-fn hw_fs(in: VsOut) -> @location(0) vec4<f32> {
-    let setup_idx = in.setup_and_mask & 0xFFFFu;
+fn hw_shade_pre_ate(in: VsOut, setup_at: u32, s_flags: u32, s_modes: u32) -> vec4<f32> {
     let const_mask = in.setup_and_mask >> 16u;
-    let setup_at = prm(1u) + setup_idx * SETUP_WORDS;
-    let s_flags = data[setup_at];
-    let s_modes = data[setup_at + 7u];
-
-    let scanmsk = (s_modes >> 28u) & 3u;
-    if (scanmsk >= 2u) {
-        let y = u32(in.pos.y) / SCALE;
-        if ((scanmsk == 2u && (y & 1u) == 0u) || (scanmsk == 3u && (y & 1u) != 0u)) {
-            discard;
-        }
-    }
-
     let cx = select(in.color.x, in.flat_color.x, (const_mask & 1u) != 0u);
     let cy = select(in.color.y, in.flat_color.y, (const_mask & 2u) != 0u);
     let cz = select(in.color.z, in.flat_color.z, (const_mask & 4u) != 0u);
@@ -469,21 +453,16 @@ fn hw_fs(in: VsOut) -> @location(0) vec4<f32> {
             }
         }
     }
+    return vec4<f32>(f32(r), f32(g), f32(b), f32(a));
+}
 
-    if ((s_flags & F_ATE) != 0u) {
-        let av = u32(a);
-        let aref = data[setup_at + 8u];
-        let passing = select(select(0x3Au, 0xE2u, av > aref), 0x8Eu, av < aref);
-        if ((passing & (1u << (s_modes & 7u))) == 0u) {
-            let fail = (s_modes >> 4u) & 3u;
-            if (fail == 0u) {
-                discard;
-            }
-        }
-    }
-
+fn hw_finalize_color(c: vec4<f32>, fog_in: f32, setup_at: u32, s_flags: u32) -> vec4<f32> {
+    var r = i32(c.x);
+    var g = i32(c.y);
+    var b = i32(c.z);
+    let a = i32(c.w);
     if ((s_flags & F_FGE) != 0u) {
-        let f = clamp255(i32(in.stqf.w));
+        let f = clamp255(i32(fog_in));
         let fogcol = data[setup_at + 21u];
         let fr = i32(fogcol & 0xFFu);
         let fg = i32((fogcol >> 8u) & 0xFFu);
@@ -498,6 +477,47 @@ fn hw_fs(in: VsOut) -> @location(0) vec4<f32> {
         out_a = out_a | 0x80u;
     }
     return vec4<f32>(f32(r), f32(g), f32(b), f32(out_a)) / 255.0;
+}
+
+@fragment
+fn hw_fs_opaque(in: VsOut) -> @location(0) vec4<f32> {
+    let setup_idx = in.setup_and_mask & 0xFFFFu;
+    let setup_at = params[in.param_base].y + setup_idx * SETUP_WORDS;
+    let s_flags = data[setup_at];
+    let s_modes = data[setup_at + 7u];
+    let c = hw_shade_pre_ate(in, setup_at, s_flags, s_modes);
+    return hw_finalize_color(c, in.stqf.w, setup_at, s_flags);
+}
+
+@fragment
+fn hw_fs(in: VsOut) -> @location(0) vec4<f32> {
+    let setup_idx = in.setup_and_mask & 0xFFFFu;
+    let setup_at = params[in.param_base].y + setup_idx * SETUP_WORDS;
+    let s_flags = data[setup_at];
+    let s_modes = data[setup_at + 7u];
+
+    let scanmsk = (s_modes >> 28u) & 3u;
+    if (scanmsk >= 2u) {
+        let y = u32(in.pos.y) / SCALE;
+        if ((scanmsk == 2u && (y & 1u) == 0u) || (scanmsk == 3u && (y & 1u) != 0u)) {
+            discard;
+        }
+    }
+
+    let c = hw_shade_pre_ate(in, setup_at, s_flags, s_modes);
+    if ((s_flags & F_ATE) != 0u) {
+        let av = u32(c.w);
+        let aref = data[setup_at + 8u];
+        let passing = select(select(0x3Au, 0xE2u, av > aref), 0x8Eu, av < aref);
+        if ((passing & (1u << (s_modes & 7u))) == 0u) {
+            let fail = (s_modes >> 4u) & 3u;
+            if (fail == 0u) {
+                discard;
+            }
+        }
+    }
+
+    return hw_finalize_color(c, in.stqf.w, setup_at, s_flags);
 }
 )wgsl";
 

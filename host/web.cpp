@@ -37,6 +37,7 @@ EM_JS(void, ps2web_require_sync_worker, (), {
 void ps2web_require_sync_worker() {}
 #endif
 
+// clang-format off
 EM_JS(void, ps2web_fetch, (const char *url, double offset, int size, void *out, std::atomic<std::uint32_t> *state, std::atomic<std::uint32_t> *attempts), {
     const target = UTF8ToString(url);
     const stats = Module.discFetchStats ||= {attempts: 0, retries: 0, failures: 0, loadedBytes: 0};
@@ -76,8 +77,11 @@ EM_JS(void, ps2web_fetch, (const char *url, double offset, int size, void *out, 
                 // broken server sends an oversized body. Copy at most one chunk.
                 const reader = response.body?.getReader();
                 if (!reader) throw new Error('missing disc range body');
-                // Retain ordinary fetch chunks until validation, then copy
-                // once into Wasm. Bound references even for tiny fragments.
+                // Stream multi-sector reads directly into Wasm RAM to avoid a
+                // 256 KiB staging allocation and double-copy over HTTP/2.
+                // Re-read HEAPU8 after every await so memory growth cannot use
+                // a stale view, and zero partial bytes on any error or abort.
+                const direct = size >= 4096;
                 const parts = [];
                 const copyParts = (target, pos) => {
                     for (const fragment of parts) {
@@ -85,32 +89,54 @@ EM_JS(void, ps2web_fetch, (const char *url, double offset, int size, void *out, 
                         pos += fragment.byteLength;
                     }
                 };
+                const clearDirect = (count) => {
+                    if (direct && count > 0 && out >= 0 && out + count <= HEAPU8.byteLength && !HEAPU8.buffer.detached)
+                        HEAPU8.fill(0, out, out + count);
+                };
                 let bytes, written = 0, complete = false;
                 try {
+                    if (direct && (out < 0 || out + size > HEAPU8.byteLength || HEAPU8.buffer.detached))
+                        throw new Error('disc buffer out of bounds');
                     for (;;) {
                         const part = await reader.read();
                         if (part.done) { complete = true; break; }
                         if (part.value.byteLength > size - written) throw new Error('oversized disc range response');
                         if (!part.value.byteLength) continue;
-                        if (!bytes && parts.length === 16) {
-                            bytes = new Uint8Array(size);
-                            copyParts(bytes, 0);
-                            parts.length = 0;
+                        if (direct) {
+                            const heap = HEAPU8;
+                            if (out < 0 || out + written + part.value.byteLength > heap.byteLength || heap.buffer.detached)
+                                throw new Error('disc buffer out of bounds');
+                            heap.set(part.value, out + written);
+                        } else {
+                            if (!bytes && parts.length === 16) {
+                                bytes = new Uint8Array(size);
+                                copyParts(bytes, 0);
+                                parts.length = 0;
+                            }
+                            if (bytes) bytes.set(part.value, written);
+                            else parts.push(part.value);
                         }
-                        if (bytes) bytes.set(part.value, written);
-                        else parts.push(part.value);
                         written += part.value.byteLength;
                     }
+                } catch (error) {
+                    clearDirect(written);
+                    throw error;
                 } finally {
                     if (!complete) reader.cancel().catch(() => {});
                     reader.releaseLock();
                 }
-                if (written !== size) throw new Error('truncated disc range response');
+                if (written !== size) {
+                    clearDirect(written);
+                    throw new Error('truncated disc range response');
+                }
                 if (Module.stoppedForReload) {
+                    clearDirect(written);
                     Atomics.store(HEAP32, attempts >> 2, 4); finish(4); return;
                 }
-                if (bytes) HEAPU8.set(bytes, out);
-                else copyParts(HEAPU8, out);
+                if (!direct) {
+                    if (bytes) HEAPU8.set(bytes, out);
+                    else copyParts(HEAPU8, out);
+                }
                 stats.loadedBytes += size; finish(3); return;
             } catch (error) { failure = error; }
             finally { clearTimeout(timeout); }
@@ -125,6 +151,7 @@ EM_JS(void, ps2web_fetch, (const char *url, double offset, int size, void *out, 
         }
     })();
 });
+// clang-format on
 
 #ifdef PS2_DEVELOPER_TOOLS
 EM_JS(int, ps2web_save_program, (const char *name, const std::uint8_t *code, int size), {
@@ -362,7 +389,7 @@ web::PadInput g_pads[2]{{.buttons = {0x10000}}, {}};
 std::uint32_t g_pad_sequence[2]{};
 
 constexpr std::size_t kChunk = 256u << 10;
-constexpr std::uint32_t kSlots = 256;
+constexpr std::uint32_t kSlots = 128;
 constexpr std::uint64_t kReadAhead = 16;
 constexpr std::uint32_t kAudioFrames = 1u << 14;
 
@@ -394,11 +421,6 @@ std::uint64_t g_audio_source_frames = 0, g_audio_output_frames = 0, g_audio_clip
 double g_audio_ratio = 1.0, g_audio_peak_deviation = 0.0;
 double g_audio_target_frames = 1920.0;
 bool g_split_presenter = false;
-bool g_share_display = false;
-// Odd while the renderer is waiting for a full display queue to drain.
-// Each wait has its own generation so an old timeout cannot block a new frame.
-std::atomic<std::uint32_t> g_display_wait{0};
-std::atomic<double> g_last_capacity{0.0};
 std::atomic<bool> g_paused{false};
 std::atomic<std::uint32_t> g_pause_request{0}, g_pause_acknowledged{0};
 std::atomic<bool> g_emulation_active{false};
@@ -688,21 +710,6 @@ void push_audio(const std::int16_t *samples, std::size_t frames) {
                 usleep(1000);
             read = g_audio.read.load(std::memory_order_acquire);
         }
-        // This runs on the emulation worker at packet boundaries. With 80 ms
-        // of PCM in reserve, yield at most once near the next 60 Hz refresh.
-        // A slot release ends the wait immediately, even if it races the futex.
-        if (g_share_display && write - read >= 80 * 48) {
-            static std::uint32_t yielded = 0;
-            const auto wait = g_display_wait.load();
-            if ((wait & 1u) && wait != yielded) {
-                const double elapsed = emscripten_get_now() - g_last_capacity.load();
-                if (elapsed >= 14.0 && elapsed < 20.0) {
-                    yielded = wait;
-                    emscripten_futex_wait(&g_display_wait, wait, std::min(4.0, 20.0 - elapsed));
-                    read = g_audio.read.load(std::memory_order_acquire);
-                }
-            }
-        }
         const double target = g_audio_target_frames;
         // Normal field-to-field variation keeps the gentle clock correction.
         // Once more than a field is missing, recover the reserve faster so
@@ -743,16 +750,22 @@ void push_audio(const std::int16_t *samples, std::size_t frames) {
         g_audio.write.store(write, std::memory_order_release);
         // Independent atomic counters are diagnostic samples, not a coherent
         // multi-field snapshot. They add no worker messages or worklet work.
+        // Source count stays within one packet for tests; batch the remaining
+        // 9 64-bit atomic stores to ~85 ms (plus first packet and target change).
         g_audio_rate_stats[0].store(static_cast<double>(g_audio_source_frames), std::memory_order_relaxed);
-        g_audio_rate_stats[1].store(static_cast<double>(g_audio_output_frames), std::memory_order_relaxed);
-        g_audio_rate_stats[2].store(g_audio_ratio, std::memory_order_relaxed);
-        g_audio_rate_stats[3].store(g_audio_peak_deviation, std::memory_order_relaxed);
-        g_audio_rate_stats[4].store(static_cast<double>(g_audio_clipped_frames), std::memory_order_relaxed);
-        g_audio_rate_stats[5].store(static_cast<double>(g_audio_capacity_waits), std::memory_order_relaxed);
-        g_audio_rate_stats[6].store(g_audio_limiter.minimum_gain(), std::memory_order_relaxed);
-        g_audio_rate_stats[7].store(g_audio_limiter.maximum_input_peak(), std::memory_order_relaxed);
-        g_audio_rate_stats[8].store(static_cast<double>(g_audio_limiter.limited_frames()), std::memory_order_relaxed);
-        g_audio_rate_stats[9].store(target, std::memory_order_relaxed);
+        static double last_published_target = -1.0;
+        if (g_audio_source_frames == count || (g_audio_source_frames & 4095u) < count || target != last_published_target || waited) {
+            last_published_target = target;
+            g_audio_rate_stats[1].store(static_cast<double>(g_audio_output_frames), std::memory_order_relaxed);
+            g_audio_rate_stats[2].store(g_audio_ratio, std::memory_order_relaxed);
+            g_audio_rate_stats[3].store(g_audio_peak_deviation, std::memory_order_relaxed);
+            g_audio_rate_stats[4].store(static_cast<double>(g_audio_clipped_frames), std::memory_order_relaxed);
+            g_audio_rate_stats[5].store(static_cast<double>(g_audio_capacity_waits), std::memory_order_relaxed);
+            g_audio_rate_stats[6].store(g_audio_limiter.minimum_gain(), std::memory_order_relaxed);
+            g_audio_rate_stats[7].store(g_audio_limiter.maximum_input_peak(), std::memory_order_relaxed);
+            g_audio_rate_stats[8].store(static_cast<double>(g_audio_limiter.limited_frames()), std::memory_order_relaxed);
+            g_audio_rate_stats[9].store(target, std::memory_order_relaxed);
+        }
         offset += count;
     }
 }
@@ -987,7 +1000,6 @@ int main(int argc, char **argv) {
 #endif
     ps2::g_options.fast_boot = EM_ASM_INT({ return Module.fastBoot ? 1 : 0; }) != 0;
     ps2::g_options.full_visual_effects = EM_ASM_INT({ return Module.fullEffects ? 1 : 0; }) != 0;
-    g_share_display = EM_ASM_INT({ return Module.shareDisplay ? 1 : 0; }) != 0;
     ps2::g_options.on_vblank = on_vblank;
     ps2::set_pad_sampler([](int port) { g_pads[port].sample(port, g_pad_sequence[port]); });
 #ifdef PS2_DEVELOPER_TOOLS
@@ -1044,21 +1056,6 @@ int main(int argc, char **argv) {
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setstacksize(&attr, 4u << 20);
-    if (!std::getenv("PS2_NO_VU_THREAD")) {
-        ps2::start_vu_thread();
-        pthread_t vu_thread;
-        if (pthread_create(
-                &vu_thread, &attr,
-                [](void *) -> void * {
-                    ps2web_require_sync_worker();
-                    ps2::run_vu_thread();
-                    return nullptr;
-                },
-                nullptr) != 0) {
-            std::fprintf(stderr, "[web] cannot start the VU thread\n");
-            return 1;
-        }
-    }
     pthread_t thread;
     g_emulation_active.store(true);
     if (pthread_create(&thread, &attr, emulate, &launch) != 0) {
@@ -1079,14 +1076,7 @@ int main(int argc, char **argv) {
         if (capacity_only && !ps2web_wait_capacity_safe(audio_ms)) return;
         if (!capacity_only && !ps2web_should_wait_shown(audio_ms)) return;
         const double start = emscripten_get_now();
-        const bool full = g_share_display && audio_ms >= 80 && ps2web_wait_capacity_safe(audio_ms);
-        if (full) g_display_wait.fetch_add(1);
         ps2web_wait_shown(capacity_only ? 1 : 0);
-        if (full) {
-            g_last_capacity.store(emscripten_get_now());
-            g_display_wait.fetch_add(1);
-            emscripten_futex_wake(&g_display_wait, 1);
-        }
         g_render_idle.store(g_render_idle.load(std::memory_order_relaxed) + emscripten_get_now() - start,
                             std::memory_order_relaxed);
     };

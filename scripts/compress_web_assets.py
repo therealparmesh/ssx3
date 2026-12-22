@@ -41,7 +41,7 @@ for name in args.files:
         except (OSError, brotli.error):
             current = None
         if current != payload:
-            encoded.write_bytes(brotli.compress(payload, quality=9, lgwin=22))
+            encoded.write_bytes(brotli.compress(payload, quality=11, lgwin=22))
             brotli_changed += 1
 print(f"Compressed {changed}; reused {len(args.files) - changed} gzip assets")
 if args.brotli:

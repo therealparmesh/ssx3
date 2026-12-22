@@ -88,9 +88,19 @@ int read(int fd, std::uint8_t *out, std::uint32_t size) {
         const std::uint64_t start = f.position, end = f.position + n;
         const std::uint32_t first = static_cast<std::uint32_t>(start / disc::kSector);
         const std::uint32_t last = static_cast<std::uint32_t>((end + disc::kSector - 1) / disc::kSector);
-        std::vector<std::uint8_t> buffer(static_cast<std::size_t>(last - first) * disc::kSector);
-        disc::read(f.sector + first, last - first, buffer.data());
-        std::memcpy(out, buffer.data() + (start - static_cast<std::uint64_t>(first) * disc::kSector), n);
+        const std::size_t offset = static_cast<std::size_t>(start - static_cast<std::uint64_t>(first) * disc::kSector);
+        const std::uint32_t sectors = last - first;
+        if (offset == 0 && static_cast<std::size_t>(n) == static_cast<std::size_t>(sectors) * disc::kSector) {
+            disc::read(f.sector + first, sectors, out);
+        } else if (sectors == 1) {
+            std::uint8_t sector[disc::kSector];
+            disc::read(f.sector + first, 1, sector);
+            std::memcpy(out, sector + offset, n);
+        } else {
+            std::vector<std::uint8_t> buffer(static_cast<std::size_t>(sectors) * disc::kSector);
+            disc::read(f.sector + first, sectors, buffer.data());
+            std::memcpy(out, buffer.data() + offset, n);
+        }
     }
     f.position += n;
     return static_cast<int>(n);
@@ -145,9 +155,16 @@ void install_io() {
     def("ioman", 4, "open", [](Cpu &c) { c.r[2] = static_cast<std::uint32_t>(io::open(ram_string(arg(c, 0)), arg(c, 1))); });
     def("ioman", 5, "close", [](Cpu &c) { c.r[2] = static_cast<std::uint32_t>(io::close(static_cast<int>(arg(c, 0)))); });
     def("ioman", 6, "read", [](Cpu &c) {
-        std::vector<std::uint8_t> buffer(arg(c, 2));
-        const int n = io::read(static_cast<int>(arg(c, 0)), buffer.data(), arg(c, 2));
-        for (int i = 0; i < n; ++i) write8(arg(c, 1) + static_cast<std::uint32_t>(i), buffer[static_cast<std::size_t>(i)]);
+        const std::uint32_t dst = arg(c, 1), size = arg(c, 2);
+        const std::uint32_t p = phys(dst);
+        int n;
+        if (p <= kRamSize && size <= kRamSize - p) {
+            n = io::read(static_cast<int>(arg(c, 0)), ram_ptr(dst), size);
+        } else {
+            std::vector<std::uint8_t> buffer(size);
+            n = io::read(static_cast<int>(arg(c, 0)), buffer.data(), size);
+            for (int i = 0; i < n; ++i) write8(dst + static_cast<std::uint32_t>(i), buffer[static_cast<std::size_t>(i)]);
+        }
         c.r[2] = static_cast<std::uint32_t>(n);
     });
     def("ioman", 7, "write", [](Cpu &c) {

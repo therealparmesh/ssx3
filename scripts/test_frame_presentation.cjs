@@ -84,6 +84,9 @@ function makePresenter(kind) {
     uniforms = 0,
     writes = 0,
     bundles = 0,
+    texCreated = 0,
+    texDestroyed = 0,
+    texCopies = 0,
     params;
   const record = (value, width, height) => presented.push({ value, width, height, time: now });
   class ImageData {
@@ -132,7 +135,18 @@ function makePresenter(kind) {
   };
   const device = {
     createBuffer: () => (++uniforms, {}),
-    createBindGroup: ({ entries }) => entries[1].resource.buffer,
+    createTexture: (desc) => {
+      ++texCreated;
+      return {
+        desc,
+        createView: () => ({}),
+        destroy: () => ++texDestroyed,
+      };
+    },
+    createBindGroup: ({ entries }) => {
+      const uniform = entries.find((e) => e.binding === 1);
+      return uniform.resource.buffer;
+    },
     createRenderBundleEncoder({ colorFormats }) {
       assert.equal(colorFormats[0], 'bgra8unorm');
       let group;
@@ -150,7 +164,11 @@ function makePresenter(kind) {
         },
       };
     },
-    createCommandEncoder: () => ({ beginRenderPass: () => pass, finish: () => ({}) }),
+    createCommandEncoder: () => ({
+      copyBufferToTexture: () => ++texCopies,
+      beginRenderPass: () => pass,
+      finish: () => ({}),
+    }),
   };
   const queue = {
     writeBuffer(buffer, offset, data) {
@@ -161,7 +179,14 @@ function makePresenter(kind) {
       record(params[2], params[0], params[1]);
     },
   };
-  const objects = [device, queue, { getBindGroupLayout: () => ({}) }, {}];
+  const objects = [
+    device,
+    queue,
+    { getBindGroupLayout: () => ({}) },
+    {},
+    { getBindGroupLayout: () => ({}) },
+    {},
+  ];
   const Module = {
     bufferedSurface: gpu,
     canvas: { width: 8, height: 6, getContext: (name) => (name === 'webgpu' ? surface : copy) },
@@ -186,6 +211,7 @@ function makePresenter(kind) {
     OffscreenCanvas,
     WebGPU: { getJsObject: (pointer) => objects[pointer] },
     GPUBufferUsage: { UNIFORM: 1, COPY_DST: 2 },
+    GPUTextureUsage: { COPY_DST: 8, TEXTURE_BINDING: 4 },
     addToLibrary: (entries) => Object.assign(library, entries),
     requestAnimationFrame: (callback) => callbacks.push(callback),
   });
@@ -195,7 +221,7 @@ function makePresenter(kind) {
   if (kind === 'worker-clock') vm.runInContext(exportedClock, context);
   context.ps2webSubmitCommand = library.$ps2webSubmitCommand;
   const args = gpu
-    ? 'device_ptr,queue_ptr,pipeline_ptr,pixels_ptr,width,height,current,previous,blend,wide'
+    ? 'device_ptr,queue_ptr,pipeline_ptr,tex_pipeline_ptr,sampler_ptr,pixels_ptr,width,height,current,previous,blend,wide'
     : 'rgba,width,height,wide';
   const send = vm.runInContext('(function(' + args + '){' + body + '})', context);
   const host = fs.readFileSync(path.join(root, 'host/web.cpp'), 'utf8');
@@ -210,8 +236,8 @@ function makePresenter(kind) {
     presented,
     done,
     callbackCount: () => callbacks.length,
-    produce(value, width = 4, height = 3, wide = 0) {
-      if (gpu) send(0, 1, 2, 3, width, height, value, value - 1, 0, wide);
+    produce(value, width = 4, height = 3, wide = 0, previous = value - 1, blend = 0) {
+      if (gpu) send(0, 1, 2, 4, 5, 3, width, height, value, previous, blend, wide);
       else {
         heap.fill(value);
         send(0, width, height, wide);
@@ -256,7 +282,7 @@ function makePresenter(kind) {
       uniforms = 0;
     },
     sourceCanvases: () => canvases.length,
-    resources: () => ({ writes, bundles, params }),
+    resources: () => ({ writes, bundles, params, texCreated, texDestroyed, texCopies }),
     resize(w, h) {
       Module.canvas.width = w;
       Module.canvas.height = h;
@@ -778,6 +804,25 @@ for (const state of ['failed', 'paused', 'stoppedForReload']) {
   assert.equal(p.timers(), 1);
   p.runTimer();
   assert.equal(p.presented.at(-1).value, 41);
+}
+{
+  const p = makePresenter('gpu');
+  p.produce(10, 64, 32, 0, 9, 0);
+  p.produce(11, 64, 32, 0, 10, 1);
+  p.refresh(16.6, 16.6);
+  assert.equal(p.resources().texCreated, 2, 'Allocate ping-pong RGBA8 textures for 64-aligned width');
+  assert.equal(p.resources().texCopies, 1, 'Initial frame copies only current');
+  p.refresh(33.2, 33.2);
+  assert.equal(p.resources().texCopies, 2, 'Sequential blended frame reuses previous texture');
+  p.produce(15, 64, 32, 0, 14, 1);
+  p.refresh(49.8, 49.8);
+  assert.equal(p.resources().texCopies, 4, 'Dropped blended frame copies both current and previous');
+  p.produce(16, 128, 64, 0, 15, 0);
+  p.refresh(66.4, 66.4);
+  assert.equal(p.resources().texCreated, 4);
+  assert.equal(p.resources().texDestroyed, 2, 'Resize destroys old ping-pong textures');
+  p.retireSurface();
+  assert.equal(p.resources().texDestroyed, 4, 'Device loss destroys live presentation textures');
 }
 console.log(
   'Both presenters: FIFO pixels/fields, 24–240 Hz pacing, paired production, timestamp drift and display changes, bounded pool, pause/stall recovery, late callbacks, device retirement, resize and failure passed'

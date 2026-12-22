@@ -233,9 +233,11 @@ Upper upper(std::uint32_t hi, bool flags_live) {
         // Keep the usual delayed write, lane mask and flag updates below.
         const bool times_one = src == Bc && ft == 0 && bc == 3;
         // Only full accumulator writes with dead flags may be postponed.
-        if ((kind == Mul || kind == Madd) && (target != kAcc || (!flags_live && d == 0xF))) {
-            u.product = times_one ? std::format("(v4f)({})", ns) : std::format("(v4f)({}) * (v4f)({})", ns, nb);
-            u.accumulate = kind == Madd;
+        // MSUB negates the product (IEEE-754 sign flip is exact), reusing sum_products.
+        if ((kind == Mul || kind == Madd || kind == Msub) && (target != kAcc || (!flags_live && d == 0xF))) {
+            const std::string prod = times_one ? std::format("(v4f)({})", ns) : std::format("(v4f)({}) * (v4f)({})", ns, nb);
+            u.product = kind == Msub ? std::format("-({})", prod) : prod;
+            u.accumulate = kind != Mul;
         }
         std::string result;
         switch (kind) {
@@ -310,7 +312,7 @@ std::string lanes_store(unsigned dest, const std::string &qword_expr, const std:
 struct Lower {
     std::string code;
     int writes = -1;
-    bool reads_flags = false, reads_status = false;
+    bool reads_flags = false, reads_status = false, reads_clip = false;
     bool branch = false, jump = false, kick = false;
     std::uint32_t target = 0;
     bool supported = true;
@@ -492,10 +494,19 @@ Lower lower(std::uint32_t w, std::uint32_t pc) {
         break;
     case 0x08: c = std::format("set_vi(r, {}, r.vi[{}] + {}u); ", it, is, imm15); break;
     case 0x09: c = std::format("set_vi(r, {}, r.vi[{}] - {}u); ", it, is, imm15); break;
-    case 0x10: c = std::format("set_vi(r, 1, (fl.clip() & 0xFFFFFFu) == {}u ? 1u : 0u); ", w & 0xFFFFFFu); break;
+    case 0x10:
+        c = std::format("set_vi(r, 1, (fl.clip() & 0xFFFFFFu) == {}u ? 1u : 0u); ", w & 0xFFFFFFu);
+        l.reads_clip = true;
+        break;
     case 0x11: c = std::format("r.clip = {}u; fl.set_clip(r.clip, fl.t - 4u); ", w & 0xFFFFFFu); break;
-    case 0x12: c = std::format("set_vi(r, 1, (fl.clip() & {}u) ? 1u : 0u); ", w & 0xFFFFFFu); break;
-    case 0x13: c = std::format("set_vi(r, 1, ((fl.clip() | {}u) & 0xFFFFFFu) == 0xFFFFFFu ? 1u : 0u); ", w & 0xFFFFFFu); break;
+    case 0x12:
+        c = std::format("set_vi(r, 1, (fl.clip() & {}u) ? 1u : 0u); ", w & 0xFFFFFFu);
+        l.reads_clip = true;
+        break;
+    case 0x13:
+        c = std::format("set_vi(r, 1, ((fl.clip() | {}u) & 0xFFFFFFu) == 0xFFFFFFu ? 1u : 0u); ", w & 0xFFFFFFu);
+        l.reads_clip = true;
+        break;
     case 0x14:
         c = std::format("set_vi(r, {}, (fl.status() & 0xFFFu) == {}u ? 1u : 0u); ", it, imm12);
         l.reads_flags = l.reads_status = true;
@@ -524,7 +535,10 @@ Lower lower(std::uint32_t w, std::uint32_t pc) {
         c = std::format("set_vi(r, {}, ((fl.mac() | r.vi[{}]) & 0xFFFFu) == 0xFFFFu ? 1u : 0u); ", it, is);
         l.reads_flags = true;
         break;
-    case 0x1C: c = std::format("set_vi(r, {}, fl.clip() & 0xFFFu); ", it); break;
+    case 0x1C:
+        c = std::format("set_vi(r, {}, fl.clip() & 0xFFFu); ", it);
+        l.reads_clip = true;
+        break;
     case 0x20:
         c = "pend = true; ";
         l.branch = true;
@@ -638,7 +652,7 @@ struct ProductChain {
         // straight-line region. Limit live temporaries for long reductions.
         const bool initial = terms.front()->accumulate;
         const unsigned count = static_cast<unsigned>(terms.size()) + 1;
-        if (count + initial >= 4 && count + initial <= 10) {
+        if (count + initial >= 3 && count + initial <= 10) {
             temporaries = std::max(temporaries, count);
             std::string args = initial ? ", (v4f)nacc" : "";
             for (unsigned i = 0; i < count; ++i) {
@@ -679,7 +693,7 @@ std::string generate(const Program &p, std::string &name, bool vu0 = false, std:
     if (pcs.empty()) pcs = ps2::vu::reachable(p.code.data(), mask, p.entry);
     std::set<std::uint32_t> in(pcs.begin(), pcs.end());
     std::map<std::uint32_t, Lower> lowers;
-    bool any_status = false, any_flags = false, any_q = false;
+    bool any_status = false, any_flags = false, any_clip = false, any_q = false;
     for (std::uint32_t pc : pcs) {
         const std::uint32_t lo = word(p.code, pc), hi = word(p.code, pc + 4);
         Lower l;
@@ -689,6 +703,7 @@ std::string generate(const Program &p, std::string &name, bool vu0 = false, std:
                         std::format("fl.end_q(r, qb, {}u)", ps2::vu::q_delay(p.code.data(), mask, pc, latency)));
         any_status = any_status || l.reads_status;
         any_flags = any_flags || l.reads_flags;
+        any_clip = any_clip || l.reads_clip;
         any_q = any_q || l.code.find("fl.end_q(") != std::string::npos;
         lowers[pc] = l;
         // A verified VU0 caller stays compiled across a local JR. Keep
@@ -780,7 +795,6 @@ std::string generate(const Program &p, std::string &name, bool vu0 = false, std:
         if (lowers[pc].supported && lowers[pc].writes >= 0) defined[pc] |= bit(lowers[pc].writes);
         if (u.target >= 0 && (!u.normalized || u.mask == 0xF)) defined[pc] |= bit(u.target);
 
-        if (vu0) continue;
         // A branch target can enter midway through a chain. Keep both the
         // control transfer and its delay slot outside the folded region.
         if (pc == (p.entry & mask) || targets.count(pc) || !in.count((pc - 8u) & mask)) products.terms.clear();
@@ -803,10 +817,15 @@ std::string generate(const Program &p, std::string &name, bool vu0 = false, std:
             }
         }
     }
+    const bool track_mac = vu0 ? image_flags : (any_flags || any_status);
+    const bool need_flag_start = track_mac || any_clip;
+    const bool need_clock = need_flag_start || any_q || !returns.empty();
     name = std::format("vu{}_{:016X}", vu0 ? 0 : 1, p.key);
     std::string o = std::format(
-        "void {}(Vu0Regs &r, std::uint8_t *mem) {{\n    if (!mem) return; // compilation warm-up, before any guest state access\n    FlagPipe fl;\n    fl.start(r);\n    bool pend = false, pendj = false, ending = false;\n    std::uint32_t jpc = 0;\n    (void)pend;\n    (void)pendj;\n    (void)ending;\n    (void)jpc;\n",
-        name);
+        "void {}(Vu0Regs &r, std::uint8_t *mem) {{\n    if (!mem) return; // compilation warm-up, before any guest state access\n    "
+        "FlagPipe fl;\n{}    bool pend = false, pendj = false, ending = false;\n    std::uint32_t jpc = 0;\n    (void)fl;\n    (void)pend;\n    "
+        "(void)pendj;\n    (void)ending;\n    (void)jpc;\n",
+        name, need_flag_start ? "    fl.start(r);\n" : "");
     if (!delay.empty())
         o += "    std::uint16_t bk = 0, next_bk = 0;\n    unsigned bi = 0;\n    (void)bk;\n    (void)next_bk;\n    (void)bi;\n";
     for (int reg : shadowed) {
@@ -843,8 +862,14 @@ std::string generate(const Program &p, std::string &name, bool vu0 = false, std:
         if (set_bi.count(pc)) body += std::format("bi = {}u; ", std::max(def[pc], 0));
         body += u.post;
         o += std::format("{}: {{ ", label(pc));
-        if (!returns.empty()) o += "if (fl.t == FlagPipe::kInitialTime + vu::kIssueLimit) goto budget; ";
-        o += "++fl.t; ";
+        if (!any_clip) {
+            replace_all(body, "fl.set_clip(uclip, fl.t); ", "");
+            replace_all(body, "fl.set_clip(r.clip, fl.t - 4u); ", "");
+        }
+        if (need_clock) {
+            if (!returns.empty()) o += "if (fl.t == FlagPipe::kInitialTime + vu::kIssueLimit) goto budget; ";
+            o += "++fl.t; ";
+        }
         if (any_q && ps2::vu::reads_q(hi)) {
             const ps2::vu::QRead kind = ps2::vu::q_read_kind(p.code.data(), mask, pc);
             if (kind == ps2::vu::kQNew)

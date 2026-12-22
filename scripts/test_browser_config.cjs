@@ -31,7 +31,6 @@ let browser;
     state: process.env.SSX3_TEST_STATE || 'test.state',
     nocard: '',
     PS2_GPU_PROFILE: '0,1,' + sentinel,
-    PS2_NO_VU_THREAD: '1',
   }).toString();
   await page.goto(url.href);
   await page.waitForFunction(() => !document.querySelector('#start').disabled, null, { timeout: 60000 });
@@ -41,7 +40,6 @@ let browser;
   }, sentinel);
   const env = await page.evaluate(() => ({
     profile: Module.ENV.PS2_GPU_PROFILE,
-    threads: Module.ENV.PS2_NO_VU_THREAD,
     scale: Module.ENV.PS2_SCALE,
   }));
   await page.locator('#start').click();
@@ -54,7 +52,6 @@ let browser;
   console.log(JSON.stringify(result));
   assert.equal(contents, 'preserve this player file');
   assert.equal(env.profile, undefined);
-  assert.equal(env.threads, undefined);
   assert.equal(env.scale, '1');
   assert.equal(errors.length, 0);
   await browser.close();
