@@ -1117,6 +1117,94 @@ void check_hw_device_loss(std::uint32_t scale) {
     EM_ASM({ window.qaHwLossPhase = null; });
 }
 
+void check_hw_fix_blends_and_dirty_export(std::uint32_t scale) {
+    // Background: R=0x20, G=0x40, B=0x80, A=0x80 (ABGR word 0x80804020).
+    fill_color(0x80804020u);
+    {
+        ps2::gs::State state{};
+        state.prim = 3u | 8u | 0x40u; // Triangle, IIP=1, ABE=1.
+        state.prmodecont = state.colclamp = 1;
+        auto &ctx = state.ctx[0];
+        ctx.frame = 1ull << 16; // PSMCT32 at fbp=0, fbmsk=0.
+        ctx.zbuf = 1ull << 32;  // ZMSK=1.
+        auto emit_quad = [&](int x0, int y0, int x1, int y1, std::uint8_t r, std::uint8_t g, std::uint8_t b, std::uint8_t a) {
+            ps2::gs::Vertex q[4]{};
+            const int xs[4] = {x0, x1, x1, x0}, ys[4] = {y0, y0, y1, y1};
+            for (int i = 0; i < 4; ++i) {
+                q[i].x = xs[i] << 4;
+                q[i].y = ys[i] << 4;
+                q[i].r = r;
+                q[i].g = g;
+                q[i].b = b;
+                q[i].a = a;
+                q[i].q = 1;
+            }
+            const ps2::gs::Vertex t0[3] = {q[0], q[1], q[2]};
+            const ps2::gs::Vertex t1[3] = {q[0], q[2], q[3]};
+            ps2::gs::gpu::draw(state, t0, 3);
+            ps2::gs::gpu::draw(state, t1, 3);
+        };
+        auto set_alpha = [&](std::uint64_t a, std::uint64_t b, std::uint64_t c, std::uint64_t d, std::uint64_t fix, std::uint64_t sx0,
+                             std::uint64_t sx1) {
+            ctx.alpha = a | (b << 2) | (c << 4) | (d << 6) | (fix << 32);
+            ctx.scissor = sx0 | (sx1 << 16) | (15ull << 48);
+            ++ps2::gs::g_setup_generation;
+        };
+        // Emit >= 16 triangles in one batch with non-zero scissor origin (x >= 8) to exercise
+        // HW FIX blend pipelines and dirty-rect kHwExport. Keep test row y=6 blended once.
+        // 1. bm=1: (Cs - Cd) * 0x40/128 + Cd => (0xA0,0x80,0x40) over (0x20,0x40,0x80) = (0x60,0x60,0x60)
+        set_alpha(0, 1, 2, 1, 0x40, 8, 12);
+        emit_quad(8, 4, 12, 12, 0xA0, 0x80, 0x40, 0x55);
+        for (int i = 0; i < 7; ++i) emit_quad(8, 0, 10, 2, 0xA0, 0x80, 0x40, 0x55);
+        // 2. bm=1 reversed: (Cd - Cs) * 0x40/128 + Cs => same (0x60,0x60,0x60)
+        set_alpha(1, 0, 2, 0, 0x40, 13, 17);
+        emit_quad(13, 4, 17, 12, 0xA0, 0x80, 0x40, 0x66);
+        // 3. bm=2: Cs * 0x40/128 + Cd => (0x40*0.5+0x20, 0x40*0.5+0x40, 0x80*0.5+0x80) = (0x40,0x60,0xC0)
+        set_alpha(0, 2, 2, 1, 0x40, 18, 22);
+        emit_quad(18, 4, 22, 12, 0x40, 0x40, 0x80, 0x77);
+        // 4. bm=3: Cd - Cs * 0x40/128 => (0x20-0x10, 0x40-0x20, 0x80-0x40) = (0x10,0x20,0x40)
+        set_alpha(2, 0, 2, 1, 0x40, 23, 26);
+        emit_quad(23, 4, 26, 12, 0x20, 0x40, 0x80, 0x44);
+        // 5. bm=4: Cs * 0x40/128 => (0x50,0x40,0x20)
+        set_alpha(0, 2, 2, 2, 0x40, 27, 30);
+        emit_quad(27, 4, 30, 12, 0xA0, 0x80, 0x40, 0x33);
+    }
+    // Force dirty-rect kHwExport to VRAM via download().
+    std::vector<std::uint8_t> vram(ps2::gs::kMemorySize);
+    ps2::gs::gpu::download(vram.data(), 0, 8192, 0);
+    // Also verify scaled output via display() (reuses exported VRAM cleanly).
+    std::vector<std::uint32_t> output;
+    std::uint32_t width = 0, height = 0;
+    check(ps2::gs::gpu::display(color_source, output, width, height), "HW FIX blend display");
+    auto near = [](std::uint32_t actual, std::uint32_t expected) {
+        for (int s = 0; s < 32; s += 8) {
+            const int a = static_cast<int>((actual >> s) & 0xFFu);
+            const int e = static_cast<int>((expected >> s) & 0xFFu);
+            if (std::abs(a - e) > 1) return false;
+        }
+        return true;
+    };
+    const struct {
+        unsigned x, y;
+        std::uint32_t abgr;
+        const char *label;
+    } samples[] = {
+        {2, 6, 0x80804020u, "Untouched background outside dirty-rect kHwExport"}, {10, 6, 0x55606060u, "HW FIX blend mode 1 (Cs-Cd)*f+Cd"},
+        {15, 6, 0x66606060u, "HW FIX blend mode 1 reversed (Cd-Cs)*f+Cs"},        {20, 6, 0x77C06040u, "HW FIX blend mode 2 Cs*f+Cd"},
+        {24, 6, 0x44402010u, "HW FIX blend mode 3 Cd-Cs*f (ReverseSubtract)"},    {28, 6, 0x33204050u, "HW FIX blend mode 4 Cs*f"},
+    };
+    for (const auto &s : samples) {
+        std::uint32_t vpx = 0;
+        std::memcpy(&vpx, vram.data() + ps2::gs::address32(0, 1, s.x, s.y), 4);
+        check(near(vpx, s.abgr), s.label);
+        for (unsigned dy = 0; dy < scale; ++dy)
+            for (unsigned dx = 0; dx < scale; ++dx) {
+                const auto dpx = output[(s.y * scale + dy) * width + (s.x * scale + dx)] & 0xFFFFFFu;
+                check(near(dpx, s.abgr & 0xFFFFFFu), s.label);
+            }
+    }
+}
+
 } // namespace
 int main() {
     const bool loss = EM_ASM_INT({ return !!window.qaTestDeviceLoss; });
@@ -1276,6 +1364,7 @@ int main() {
     check_clipped_depth(scale);
     check_hw_triangles(scale);
     check_hw_direct_display(scale);
+    check_hw_fix_blends_and_dirty_export(scale);
     if (hw_loss) check_hw_device_loss(scale);
     ps2::gs::gpu::wait_idle();
     EM_ASM({window.qaProbe.result=({passed:true,frames:$0,pixels:$1,hash:$2>>>0,scale:$3,synchronous:true,nonzeroSourceOffset:$4,modulationCases:4,fadeCases:3,constantAlphaCases:1,varyingColorCases:3,varyingLineCases:3,failedReadbackCases:$5,disjointSetupSamples:6,coveragePixels:$6,combinedFadeTint:true,decodedTextureCases:5});},received,pixels,hash,scale,offset,failed_readback_cases,coverage_pixels);
